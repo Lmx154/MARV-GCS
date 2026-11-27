@@ -283,14 +283,33 @@ fn learn_run(session: &Session, op: Learn, out: &mut dyn Write, echo: &mut Echo)
         Learn::Save => ("learn save", learn::OP_SAVE),
         _ => ("learn clear", learn::OP_CLEAR),
     };
-    let acks = ack_count(&session.state());
+    let (acks, previous) = {
+        let state = session.state();
+        (ack_count(&state), state.command.as_ref().map(|r| r.started))
+    };
+    let params = [p1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     send(
         session,
         SessionCommand::SendCommand {
             command: MavCmd::MAV_CMD_USER_1,
-            params: [p1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            params,
         },
     )?;
+    // The session takes the send asynchronously: until it has made this command's record, the state still holds the
+    // previous (finished) one, which `follow_command` would take for this command's answer and return at once.
+    let begun = wait_with(
+        COMMAND_DEADLINE,
+        || {
+            let state = session.state();
+            if let Some(fail) = closed(&state) {
+                return Some(Err(fail));
+            }
+            let record = state.command.as_ref()?;
+            (record.params == params && Some(record.started) != previous).then_some(Ok(()))
+        },
+        &mut || echo.pump(session),
+    );
+    begun.unwrap_or_else(|| Err(Fail::new(exit::FAILED, format!("{label}: gave up waiting"))))?;
     let answered = follow_command(session, label, out, echo);
     let code = last_result_param2(&session.state(), acks);
     if let Err(fail) = answered {
