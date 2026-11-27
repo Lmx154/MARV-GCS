@@ -34,6 +34,15 @@ Commands:
   device restart <NAME>            NAME: IMU1 IMU2 BARO MAG GNSS BATT (RC SD PSRAM LED ESC are sent and the vehicle decides)
   device selftest <NAME>
   reboot --yes
+  learn show                       the motor learner's map, disarmed: per motor and knot the saved theta (or the card
+                                   prior when none is saved) and coverage, the live theta and coverage, the difference
+                                   in %, `*` on a covered knot that changed by more than 5 %; the saved map's state
+                                   and the K_Fs (about 160 command round trips; USB or TCP)
+  learn save                       disarmed: the live map's covered knots replace the saved ones and are written to
+                                   flash; prints the vehicle's answer, re-reads the map and prints `verified` (exit 1
+                                   when refused, e.g. armed, or when the read-back differs). Used from the next boot as
+                                   the learner's starting point only
+  learn clear --yes                disarmed: the saved map back to the card prior (written to flash), re-read, `verified`
   record <FILE> [--for <s>]        record the link to a .tlog (default 60 s)
   logs list                        the logs on the vehicle's card: NUMBER<TAB>SIZE, then last<TAB>N (USB or TCP only)
   logs get <N> [-o FILE] [--force] download log N (default file NNNNNNNN.BIN here; an existing file is kept without --force)
@@ -82,7 +91,7 @@ Options:
   --connect <endpoint>   where the vehicle is (required)
   --timeout <s>          wait this long for the vehicle's heartbeat (default 5)
   --for <s>              how long a collecting command runs
-  --yes                  confirm reset-all, reset-calibration and reboot
+  --yes                  confirm reset-all, reset-calibration, reboot and learn clear
   --debug                allow param set of a field a sensor preset sets
   -o, --output <file>    where logs get writes the log
   --name <name>          session export: the session's name; log survey: the list's name
@@ -127,6 +136,14 @@ pub enum Action {
     SelfTest,
 }
 
+/// `learn show | save | clear`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Learn {
+    Show,
+    Save,
+    Clear,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
     Reload,
@@ -152,6 +169,8 @@ pub enum Command {
         name: String,
     },
     Reboot,
+    /// `learn show | save | clear --yes`: the motor learner's saved map (firmware `MAV_CMD_USER_1`).
+    Learn(Learn),
     Record(PathBuf),
     LogsList,
     LogsGet {
@@ -369,11 +388,14 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     if yes
         && !matches!(
             &command,
-            Command::Param(Storage::ResetAll | Storage::ResetCalibration) | Command::Reboot
+            Command::Param(Storage::ResetAll | Storage::ResetCalibration)
+                | Command::Reboot
+                | Command::Learn(Learn::Clear)
         )
     {
         return Err(
-            "--yes only applies to param reset-all, param reset-calibration and reboot".to_string(),
+            "--yes only applies to param reset-all, param reset-calibration, reboot and learn clear"
+                .to_string(),
         );
     }
     if duration.is_some() && !takes_for {
@@ -705,6 +727,17 @@ fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
                 [_, extra, ..] => Err(format!("unexpected argument {extra:?}")),
             }
         }
+        "learn" => match rest {
+            ["show"] => Ok((Command::Learn(Learn::Show), false)),
+            ["save"] => Ok((Command::Learn(Learn::Save), false)),
+            ["clear"] if !yes => Err(
+                "learn clear refused: it needs --yes (it discards the saved motor map)".to_string(),
+            ),
+            ["clear"] => Ok((Command::Learn(Learn::Clear), false)),
+            [_, extra, ..] => Err(format!("unexpected argument {extra:?}")),
+            [] => Err("learn needs show, save or clear".to_string()),
+            [other] => Err(format!("unknown learn command {other:?}: show, save or clear")),
+        },
         "reboot" => {
             if !yes {
                 return Err("reboot refused: it needs --yes (the vehicle restarts)".to_string());

@@ -8,6 +8,7 @@ use std::io::Write;
 
 pub mod args;
 pub mod commands;
+pub mod learn;
 pub mod log_report;
 pub mod log_survey;
 pub mod log_tune;

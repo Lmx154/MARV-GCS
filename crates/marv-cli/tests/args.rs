@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gcs_mavlink::FlightCommand;
 use marv_cli::args::{
-    Action, Calibration, Command, Parsed, Storage, USAGE, device_id, mav_command, parse,
+    Action, Calibration, Command, Learn, Parsed, Storage, USAGE, device_id, mav_command, parse,
 };
 
 fn args(words: &str) -> Vec<String> {
@@ -500,4 +500,19 @@ fn the_mission_errors() {
     );
     assert!(e("mission download -o a").contains("only applies to logs get"));
     assert!(e("mission clear --for 3").contains("only applies to"));
+}
+
+#[test]
+fn learn_parses_and_clear_needs_yes() {
+    assert_eq!(command("learn show"), Command::Learn(Learn::Show));
+    assert_eq!(command("learn save"), Command::Learn(Learn::Save));
+    assert_eq!(command("learn clear --yes"), Command::Learn(Learn::Clear));
+    let c = "--connect tcp:127.0.0.1:5760";
+    assert!(error(&format!("{c} learn clear")).contains("needs --yes"));
+    assert!(error(&format!("{c} learn save --yes")).contains("--yes only applies"));
+    assert!(error(&format!("{c} learn")).contains("show, save or clear"));
+    assert!(error(&format!("{c} learn wipe")).contains("unknown learn command"));
+    assert!(error(&format!("{c} learn show extra")).contains("unexpected argument"));
+    assert_eq!(mav_command(&Command::Learn(Learn::Save)), None, "sent by the learn runner, not the generic path");
+    assert!(USAGE.contains("learn show") && USAGE.contains("learn clear --yes"));
 }
