@@ -147,6 +147,8 @@ impl Vehicle {
 struct Rig {
     vehicle: Rc<RefCell<Vehicle>>,
     harness: Harness<'static>,
+    /// While set, the frame calls the view's `tick` only: its tab is not shown.
+    hidden: Rc<Cell<bool>>,
 }
 
 fn rig(plan: Plan, armed: bool, access: Access) -> Rig {
@@ -167,17 +169,23 @@ fn rig(plan: Plan, armed: bool, access: Access) -> Rig {
     let mut view = views::all().into_iter().find(|v| v.name() == "Learning").expect("Learning view is registered");
     let tick = Rc::new(Cell::new(1u64));
     let v = Rc::clone(&vehicle);
+    let hidden = Rc::new(Cell::new(false));
+    let h = Rc::clone(&hidden);
     let harness = Harness::builder().with_size(eframe::egui::vec2(1000.0, 900.0)).build_ui(move |ui| {
         let mut commands = Vec::new();
         {
             let v = v.borrow();
-            let mut cx = ViewCtx { state: &v.state, commands: &mut commands, now: Some(Duration::from_millis(20 * tick.get())), access };
-            view.ui(ui, &mut cx);
+            let now = Some(Duration::from_millis(20 * tick.get()));
+            view.tick(&v.state, now, &mut commands);
+            if !h.get() {
+                let mut cx = ViewCtx { state: &v.state, commands: &mut commands, now, access };
+                view.ui(ui, &mut cx);
+            }
         }
         tick.set(tick.get() + 1);
         v.borrow_mut().tick(commands);
     });
-    Rig { vehicle, harness }
+    Rig { vehicle, harness, hidden }
 }
 
 impl Rig {
@@ -271,4 +279,19 @@ fn armed_and_operate_links_disable_the_buttons_with_the_reason() {
     r.harness.get_by_label_contains("Configure needs a serial or TCP link");
     assert!(r.harness.get_by_label("Save").accesskit_node().is_disabled());
     assert!(r.vehicle.borrow().sent.is_empty());
+}
+
+#[test]
+fn a_save_goes_on_while_the_tab_is_not_shown() {
+    let mut r = rig(Plan::Accept, false, Access::Configure);
+    r.harness.run_steps(2);
+    r.click("Save");
+    r.until("learn save: 50 %", 600);
+    r.hidden.set(true);
+    r.harness.run_steps(1500);
+    assert_eq!(r.vehicle.borrow().saved, Some(1.07));
+    let n = gcs_mavlink::learn::indices().len();
+    assert_eq!(r.vehicle.borrow().sent.len(), 2 * n + 1, "the read-back ran with no ui() call");
+    r.hidden.set(false);
+    r.until("learn save: 4 knots written, verified", 10);
 }

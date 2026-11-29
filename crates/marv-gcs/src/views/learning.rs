@@ -259,9 +259,14 @@ impl View for Learning {
         *self = Self::default();
     }
 
+    fn tick(&mut self, state: &VehicleState, now: Option<Duration>, commands: &mut Vec<Command>) {
+        if let (Some(now), true) = (now, self.job.is_some()) {
+            self.drive(state, now, commands);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx) {
-        if let (Some(now), true) = (cx.now, self.job.is_some()) {
-            self.drive(cx.state, now, cx.commands);
+        if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(20));
         }
         let busy = self.job.is_some();
