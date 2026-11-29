@@ -134,20 +134,29 @@ fn reference(maps: &Maps, m: usize, k: usize) -> Option<(f64, &'static str)> {
     }
 }
 
-/// `learn show`: per motor and knot the saved (or prior) theta and coverage, the live theta and coverage, the
-/// difference in %, and `*` on a covered live knot that differs by more than 5 %.
-pub fn show_lines(maps: &Maps) -> Vec<String> {
-    let mut out = vec![
-        format!("saved map\t{}", status_text(maps.status)),
-        format!(
-            "KF\tcard {:.3e}\tsaved {}\tlive {:.3e}",
-            maps.card_kf,
-            if maps.saved_kf == 0.0 { "-".to_string() } else { format!("{:.3e}", maps.saved_kf) },
-            maps.live_kf
-        ),
-        "motor\tknot\tlevel\tsaved\tsaved cov\tlive\tlive cov\tdiff %\tflag".to_string(),
-    ];
-    let mut flagged = 0;
+/// One knot of one motor in the table of `learn show`: the cells as text, and the difference as a fraction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub motor: usize,
+    pub knot: usize,
+    /// The command level of the knot.
+    pub level: u32,
+    /// The saved theta, else the card prior with " prior", else "-".
+    pub saved: String,
+    pub saved_cov: String,
+    pub live: String,
+    pub live_cov: String,
+    /// The live theta against the saved (else prior) one, in %, signed.
+    pub diff: String,
+    /// The same as a fraction; `None` with nothing to compare.
+    pub diff_frac: Option<f64>,
+    /// A covered live knot that differs by more than [`FLAG_FRAC`].
+    pub flag: bool,
+}
+
+/// The table of `learn show`, motor by motor and knot by knot.
+pub fn rows(maps: &Maps) -> Vec<Row> {
+    let mut out = Vec::with_capacity(MOTORS * KNOTS);
     for m in 0..MOTORS {
         for k in 0..KNOTS {
             let saved = match (maps.saved[m][k], maps.prior[k]) {
@@ -155,24 +164,66 @@ pub fn show_lines(maps: &Maps) -> Vec<String> {
                 (None, Some(p)) => (format!("{:.2} prior", p.theta), "-".to_string()),
                 _ => ("-".to_string(), "-".to_string()),
             };
-            let (live, live_cov, diff, flag) = match (maps.live[m][k], reference(maps, m, k)) {
+            let (live, live_cov, diff, diff_frac, flag) = match (maps.live[m][k], reference(maps, m, k)) {
                 (Some(l), Some((r, _))) => {
                     let d = (l.theta - r) / r;
                     let flag = l.covered() && d.abs() > FLAG_FRAC;
-                    flagged += usize::from(flag);
                     let cov = format!("{}{}", l.samples(), if l.covered() { "" } else { " (not covered)" });
-                    (format!("{:.2}", l.theta), cov, format!("{:+.2}", 100.0 * d), if flag { "*" } else { "" })
+                    (format!("{:.2}", l.theta), cov, format!("{:+.2}", 100.0 * d), Some(d), flag)
                 }
-                (Some(l), None) => (format!("{:.2}", l.theta), l.samples().to_string(), "-".to_string(), ""),
-                _ => ("-".to_string(), "-".to_string(), "-".to_string(), ""),
+                (Some(l), None) => (format!("{:.2}", l.theta), l.samples().to_string(), "-".to_string(), None, false),
+                _ => ("-".to_string(), "-".to_string(), "-".to_string(), None, false),
             };
-            out.push(format!(
-                "M{m}\t{k}\t{}\t{}\t{}\t{live}\t{live_cov}\t{diff}\t{flag}",
-                k as u32 * KNOT_STEP,
-                saved.0,
-                saved.1
-            ));
+            out.push(Row {
+                motor: m,
+                knot: k,
+                level: k as u32 * KNOT_STEP,
+                saved: saved.0,
+                saved_cov: saved.1,
+                live,
+                live_cov,
+                diff,
+                diff_frac,
+                flag,
+            });
         }
+    }
+    out
+}
+
+/// The K_F line of `learn show`: card, saved (`-` when none) and live.
+pub fn kf_text(maps: &Maps) -> String {
+    format!(
+        "card {:.3e}\tsaved {}\tlive {:.3e}",
+        maps.card_kf,
+        if maps.saved_kf == 0.0 { "-".to_string() } else { format!("{:.3e}", maps.saved_kf) },
+        maps.live_kf
+    )
+}
+
+/// `learn show`: per motor and knot the saved (or prior) theta and coverage, the live theta and coverage, the
+/// difference in %, and `*` on a covered live knot that differs by more than 5 %.
+pub fn show_lines(maps: &Maps) -> Vec<String> {
+    let mut out = vec![
+        format!("saved map\t{}", status_text(maps.status)),
+        format!("KF\t{}", kf_text(maps)),
+        "motor\tknot\tlevel\tsaved\tsaved cov\tlive\tlive cov\tdiff %\tflag".to_string(),
+    ];
+    let mut flagged = 0;
+    for r in rows(maps) {
+        flagged += usize::from(r.flag);
+        out.push(format!(
+            "M{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.motor,
+            r.knot,
+            r.level,
+            r.saved,
+            r.saved_cov,
+            r.live,
+            r.live_cov,
+            r.diff,
+            if r.flag { "*" } else { "" }
+        ));
     }
     out.push(format!("{flagged} covered knots changed by more than {:.0} %", FLAG_FRAC * 100.0));
     out
@@ -279,6 +330,18 @@ mod tests {
         assert_eq!(k6, "M3\t6\t750\t35.70\t3000\t36.38\t4400\t+1.90\t");
     }
 
+    #[test]
+    fn rows_carry_the_cells_and_the_fraction_of_show() {
+        let rows = rows(&maps_of(None));
+        assert_eq!(rows.len(), MOTORS * KNOTS);
+        let r = &rows[KNOTS + 6];
+        assert_eq!((r.motor, r.knot, r.level, r.flag), (1, 6, 750, true));
+        assert_eq!((r.saved.as_str(), r.live.as_str(), r.diff.as_str()), ("34.00 prior", "36.38", "+7.00"));
+        assert!((r.diff_frac.unwrap() - 0.07).abs() < 1e-9);
+        assert_eq!(rows.iter().filter(|r| r.flag).count(), 4);
+        assert_eq!(kf_text(&maps_of(None)), "card 4.040e-6\tsaved -\tlive 3.930e-6");
+    }
+
     fn maps_of(saved: Option<f64>) -> Maps {
         maps(vehicle(saved))
     }
@@ -315,10 +378,10 @@ mod tests {
     /// The value comes back through the station's message store as the field `result_param2`.
     #[test]
     fn result_param2_is_a_field_of_the_stored_command_ack() {
-        use gcs_mavlink::dialect::{COMMAND_ACK_DATA, MavCmd, MavResult};
-        use gcs_mavlink::services::messages::{FieldValue, fields_of};
+        use crate::dialect::{COMMAND_ACK_DATA, MavCmd, MavResult};
+        use crate::services::messages::{FieldValue, fields_of};
         let v = knot(62.53, 4400);
-        let fields = fields_of(&gcs_mavlink::Message::COMMAND_ACK(COMMAND_ACK_DATA {
+        let fields = fields_of(&crate::Message::COMMAND_ACK(COMMAND_ACK_DATA {
             command: MavCmd::MAV_CMD_USER_1,
             result: MavResult::MAV_RESULT_ACCEPTED,
             progress: 0,

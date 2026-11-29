@@ -10,6 +10,7 @@ mod compass;
 mod compass_quad;
 mod devices;
 pub mod hud;
+mod learning;
 mod link;
 mod log;
 mod log_review;
@@ -78,6 +79,7 @@ fn registry(tiles: bool) -> Vec<Box<dyn View>> {
         Box::<link::Link>::default(),
         Box::new(map::MapView::new(tiles)),
         Box::<motors::Motors>::default(),
+        Box::<learning::Learning>::default(),
         // Box::new(<module>::<View>),
     ]
 }

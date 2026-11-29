@@ -5,6 +5,7 @@
 //! to this layer.
 
 pub mod flight;
+pub mod learn;
 mod frame;
 pub mod param_file;
 pub mod param_info;

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gcs_mavlink::dialect::MavCmd;
+use gcs_mavlink::learn::{self, Maps};
 use gcs_mavlink::services::logs::{DownloadStatus, ListStatus, LogList};
 use gcs_mavlink::services::messages::{FieldValue, MessageEntry, flags_text};
 use gcs_mavlink::services::missions::{
@@ -24,7 +25,6 @@ use crate::args::{
     Invocation, Learn, mav_command,
 };
 use crate::exit;
-use crate::learn::{self, Maps};
 use crate::waypoints;
 
 const POLL: Duration = Duration::from_millis(10);
