@@ -10,7 +10,6 @@ mod compass;
 mod compass_quad;
 mod devices;
 pub mod hud;
-mod learning;
 mod link;
 mod log;
 mod log_review;
@@ -48,9 +47,6 @@ pub trait View {
     /// Called every frame for every view, selected or not, with the state of the frame: a view that
     /// keeps a history of its own (the Map's track) takes in what arrived while it was hidden.
     fn update(&mut self, _state: &VehicleState, _now: Option<Duration>) {}
-    /// Called every frame for every view, selected or not, after `update`: a view with a job that sends commands
-    /// (the Learning tab's reads and save) advances it here, so it goes on while another tab is shown.
-    fn tick(&mut self, _state: &VehicleState, _now: Option<Duration>, _commands: &mut Vec<Command>) {}
 }
 
 /// The registry for the window: the Map fetches OpenFreeMap vector tiles over HTTPS.
@@ -82,7 +78,6 @@ fn registry(tiles: bool) -> Vec<Box<dyn View>> {
         Box::<link::Link>::default(),
         Box::new(map::MapView::new(tiles)),
         Box::<motors::Motors>::default(),
-        Box::<learning::Learning>::default(),
         // Box::new(<module>::<View>),
     ]
 }

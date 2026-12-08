@@ -5,8 +5,6 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gcs_mavlink::dialect::MavCmd;
-use gcs_mavlink::learn::{self, Maps};
 use gcs_mavlink::services::logs::{DownloadStatus, ListStatus, LogList};
 use gcs_mavlink::services::messages::{FieldValue, MessageEntry, flags_text};
 use gcs_mavlink::services::missions::{
@@ -22,7 +20,7 @@ use gcs_mavlink::{
 
 use crate::args::{
     Calibration, Command, DEFAULT_DEVICES, DEFAULT_RECORD, DEFAULT_TEXTS, DEFAULT_WATCH,
-    Invocation, Learn, mav_command,
+    Invocation, mav_command,
 };
 use crate::exit;
 use crate::waypoints;
@@ -247,7 +245,6 @@ fn run_command(
             Ok(())
         }
         Command::Flight(flight) => flight_run(session, *flight, out, echo),
-        Command::Learn(op) => learn_run(session, *op, out, echo),
         command => {
             let Some((label, mav, params)) = mav_command(command) else {
                 return Err(Fail::new(exit::FAILED, "internal error: no such command"));
@@ -268,126 +265,6 @@ fn run_command(
             follow_command(session, &label, out, echo)
         }
     }
-}
-
-/// `learn show | save | clear`: see `crate::learn` and the usage text.
-fn learn_run(session: &Session, op: Learn, out: &mut dyn Write, echo: &mut Echo) -> Outcome {
-    let before = learn_maps(session, echo)?;
-    if op == Learn::Show {
-        for line in learn::show_lines(&before) {
-            writeln!(out, "{line}")?;
-        }
-        return Ok(());
-    }
-    let (label, p1) = match op {
-        Learn::Save => ("learn save", learn::OP_SAVE),
-        _ => ("learn clear", learn::OP_CLEAR),
-    };
-    let (acks, previous) = {
-        let state = session.state();
-        (ack_count(&state), state.command.as_ref().map(|r| r.started))
-    };
-    let params = [p1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    send(
-        session,
-        SessionCommand::SendCommand {
-            command: MavCmd::MAV_CMD_USER_1,
-            params,
-        },
-    )?;
-    // The session takes the send asynchronously: until it has made this command's record, the state still holds the
-    // previous (finished) one, which `follow_command` would take for this command's answer and return at once.
-    let begun = wait_with(
-        COMMAND_DEADLINE,
-        || {
-            let state = session.state();
-            if let Some(fail) = closed(&state) {
-                return Some(Err(fail));
-            }
-            let record = state.command.as_ref()?;
-            (record.params == params && Some(record.started) != previous).then_some(Ok(()))
-        },
-        &mut || echo.pump(session),
-    );
-    begun.unwrap_or_else(|| Err(Fail::new(exit::FAILED, format!("{label}: gave up waiting"))))?;
-    let answered = follow_command(session, label, out, echo);
-    let code = last_result_param2(&session.state(), acks);
-    if let Err(fail) = answered {
-        let why = code.map_or("no answer", learn::refusal_text);
-        return Err(Fail::new(fail.code, format!("{}: {why}", fail.message)));
-    }
-    if op == Learn::Save {
-        writeln!(out, "{label}: {} knots written", code.unwrap_or(0))?;
-    }
-    let after = learn_maps(session, echo)?;
-    let checked = match op {
-        Learn::Save => learn::check_saved(&before, &after).map(|_| ()),
-        _ => learn::check_cleared(&after),
-    };
-    checked.map_err(|why| Fail::new(exit::FAILED, format!("{label}: read-back differs: {why}")))?;
-    writeln!(out, "verified")?;
-    Ok(())
-}
-
-/// The COMMAND_ACKs seen so far.
-fn ack_count(state: &VehicleState) -> u64 {
-    state.messages.entry("COMMAND_ACK", 0).map_or(0, |entry| entry.count)
-}
-
-/// `result_param2` of the latest COMMAND_ACK, if one arrived after `acks` were counted.
-fn last_result_param2(state: &VehicleState, acks: u64) -> Option<i32> {
-    let entry = state.messages.entry("COMMAND_ACK", 0).filter(|e| e.count > acks)?;
-    entry.number("result_param2").map(|v| v as i32)
-}
-
-/// Every value `learn show` needs, one read each.
-fn learn_maps(session: &Session, echo: &mut Echo) -> Result<Maps, Fail> {
-    let mut values = std::collections::HashMap::new();
-    for index in learn::indices() {
-        values.insert(index, learn_read(session, index, echo)?);
-    }
-    Ok(learn::maps(|i| values.get(&i).copied().unwrap_or(0)))
-}
-
-/// One `MAV_CMD_USER_1` read: the value in `COMMAND_ACK.result_param2`. Only the record of this send counts (its first
-/// send after the previous record's).
-fn learn_read(session: &Session, index: u16, echo: &mut Echo) -> Result<i32, Fail> {
-    let (acks, previous) = {
-        let state = session.state();
-        (ack_count(&state), state.command.as_ref().map(|r| r.started))
-    };
-    let params = [learn::OP_READ, f32::from(index), 0.0, 0.0, 0.0, 0.0, 0.0];
-    send(
-        session,
-        SessionCommand::SendCommand {
-            command: MavCmd::MAV_CMD_USER_1,
-            params,
-        },
-    )?;
-    let end = wait_with(
-        COMMAND_DEADLINE,
-        || {
-            let state = session.state();
-            if let Some(fail) = closed(&state) {
-                return Some(Err(fail));
-            }
-            let record = state.command.as_ref()?;
-            if record.params != params || Some(record.started) == previous || record.outstanding() {
-                return None;
-            }
-            let code = last_result_param2(&state, acks);
-            Some(match (&record.status, code) {
-                (CommandStatus::Finished { accepted: true, .. }, Some(v)) => Ok(v),
-                (CommandStatus::Finished { accepted: false, text }, code) => Err(Fail::new(
-                    exit::FAILED,
-                    format!("learn read {index}: {text}: {}", code.map_or("refused", learn::refusal_text)),
-                )),
-                _ => Err(Fail::new(exit::FAILED, format!("learn read {index}: {}", describe(record)))),
-            })
-        },
-        &mut || echo.pump(session),
-    );
-    end.unwrap_or_else(|| Err(Fail::new(exit::FAILED, format!("learn read {index}: gave up waiting"))))
 }
 
 /// Sends one flight command and waits for its result: the service ends it by itself (three sends, 1.5 s apart).

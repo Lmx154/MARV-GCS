@@ -215,7 +215,6 @@ impl App {
                 .map(|_| self.session_started.elapsed());
             for view in &mut self.views {
                 view.update(state, now);
-                view.tick(state, now, &mut commands);
             }
             let status = match now {
                 Some(now) => {
