@@ -189,6 +189,21 @@ fn log_dir_id() -> egui::Id {
     egui::Id::unique("marv_gcs_log_dir")
 }
 
+fn fast_link_id() -> egui::Id {
+    egui::Id::unique("marv_gcs_log_fast_link")
+}
+
+/// The app tells the Log view whether the session's link is a serial port, where a download asks the vehicle
+/// for its fast USB mode first.
+pub fn set_fast_link(ctx: &egui::Context, serial: bool) {
+    ctx.data_mut(|d| d.insert_temp(fast_link_id(), serial));
+}
+
+pub fn fast_link(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(fast_link_id()))
+        .unwrap_or(false)
+}
+
 /// The app tells the Log view the window's log directory, the default folder of a downloaded log.
 pub fn set_log_dir(ctx: &egui::Context, dir: &Path) {
     ctx.data_mut(|d| d.insert_temp(log_dir_id(), dir.display().to_string()));

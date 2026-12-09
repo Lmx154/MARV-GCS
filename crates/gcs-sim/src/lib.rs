@@ -23,6 +23,7 @@ mod fwparams;
 mod logs;
 mod missions;
 mod params;
+mod rawdl;
 mod server;
 mod vehicle;
 

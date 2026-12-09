@@ -252,6 +252,13 @@ pub enum Command {
         size: u32,
         sink: LogSink,
     },
+    /// As `DownloadLog`, in the vehicle's fast mode on its USB link (`crate::rawdl`) when it accepts it; else, or
+    /// with no answer, the `DownloadLog` way. `VehicleState.logs.mode` and `logs.fallback` say which and why.
+    DownloadLogFast {
+        number: u16,
+        size: u32,
+        sink: LogSink,
+    },
     /// Abandon the running download and tell the vehicle to stop sending.
     CancelLogDownload,
     /// Send this waypoint list and the return height (metres above home) to the vehicle and read it back
@@ -288,6 +295,7 @@ impl Command {
             // The vehicle offers log download on its USB link only (section 11).
             Command::ListLogs => Access::Configure,
             Command::DownloadLog { .. } => Access::Configure,
+            Command::DownloadLogFast { .. } => Access::Configure,
             Command::CancelLogDownload => Access::Configure,
             // A mission write changes no setting of the vehicle (section 9, the mission amendment).
             Command::UploadMission { .. } => Access::Operate,
@@ -310,6 +318,7 @@ impl Command {
             Command::SendCommand { .. } => "SendCommand",
             Command::ListLogs => "ListLogs",
             Command::DownloadLog { .. } => "DownloadLog",
+            Command::DownloadLogFast { .. } => "DownloadLogFast",
             Command::CancelLogDownload => "CancelLogDownload",
             Command::UploadMission { .. } => "UploadMission",
             Command::DownloadMission => "DownloadMission",

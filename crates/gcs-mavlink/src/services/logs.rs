@@ -1,5 +1,7 @@
 //! Log download service: lists the logs on the vehicle's card and pulls one of them, in windows, to a
-//! writer (docs/link-contract.md, section 11). Sans-IO: the time comes from `cx.now`.
+//! writer (docs/link-contract.md, section 11), or in the vehicle's fast mode on its USB link
+//! (`crate::rawdl`), falling back to the windows when the vehicle does not enter it. Sans-IO: the time
+//! comes from `cx.now`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,8 +11,9 @@ use std::time::Duration;
 use super::{Ctx, Service};
 use crate::dialect::{
     LOG_DATA_DATA, LOG_ENTRY_DATA, LOG_REQUEST_DATA_DATA, LOG_REQUEST_END_DATA,
-    LOG_REQUEST_LIST_DATA,
+    LOG_REQUEST_LIST_DATA, MavResult,
 };
+use crate::rawdl::{self, Accepted, Event, Lane, ReadError, Reader, ReplyDeframer};
 use crate::{Body, Command, Frame, LinkStatus, Message};
 
 /// The most bytes one LOG_DATA carries.
@@ -29,6 +32,13 @@ pub const LIST_QUIET: Duration = Duration::from_secs(1);
 pub const LIST_ASKS: u8 = 4;
 /// The last log number of a request for all of them.
 const ALL_LOGS: u16 = 0xFFFF;
+/// With no answer to the fast-mode request for this long, the download goes the MAVLink way.
+pub const ENTER_WAIT: Duration = Duration::from_millis(1500);
+/// A fast download with no reply for this long has failed.
+pub const FAST_STALL: Duration = Duration::from_secs(3);
+/// After EXIT, the link goes back to MAVLink at the EXIT reply or after this long (the vehicle leaves by
+/// itself after 5 s without a request).
+pub const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// One log on the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +103,8 @@ pub enum DownloadError {
     LinkLost { offset: u32 },
     /// The writer failed; the text is its error.
     Sink(String),
+    /// The fast mode failed after the vehicle entered it.
+    Fast(ReadError),
 }
 
 impl fmt::Display for DownloadError {
@@ -107,6 +119,7 @@ impl fmt::Display for DownloadError {
                 write!(f, "link lost at byte {offset}")
             }
             DownloadError::Sink(why) => write!(f, "cannot write the log: {why}"),
+            DownloadError::Fast(why) => write!(f, "fast download failed: {why}"),
         }
     }
 }
@@ -137,6 +150,29 @@ pub struct DownloadState {
     pub ended: Option<Duration>,
 }
 
+/// How the current or last download moves its bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DownloadMode {
+    /// LOG_REQUEST_DATA and LOG_DATA.
+    #[default]
+    Mavlink,
+    /// The fast-mode request is out; no answer yet.
+    Entering,
+    /// The vehicle's fast mode on its USB link.
+    Fast,
+}
+
+impl DownloadMode {
+    /// The mode in words, as the window and the command line show it.
+    pub fn name(self) -> &'static str {
+        match self {
+            DownloadMode::Mavlink => "MAVLink",
+            DownloadMode::Entering => "fast USB (asking the vehicle)",
+            DownloadMode::Fast => "fast USB",
+        }
+    }
+}
+
 /// What the window shows of this service.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogsState {
@@ -148,6 +184,10 @@ pub struct LogsState {
     /// waits for its counter to move before it believes the status.
     pub lists: u32,
     pub downloads: u32,
+    /// How the current or last download moves its bytes.
+    pub mode: DownloadMode,
+    /// Why the current or last download asked for the fast mode and went the MAVLink way.
+    pub fallback: Option<String>,
 }
 
 struct ListTrack {
@@ -177,10 +217,37 @@ struct Transfer {
     retries: u8,
 }
 
+/// Where a fast download stands.
+enum Phase {
+    /// The enter command is out; waiting for its COMMAND_ACK.
+    Entering,
+    Reading(Reader),
+    /// EXIT is out; the download ends with this status at the EXIT reply.
+    Leaving(DownloadStatus),
+}
+
+struct Fast {
+    target: (u8, u8),
+    number: u16,
+    size: u32,
+    phase: Phase,
+    /// Dropped when the bytes are complete or the download fails, before the EXIT.
+    writer: Option<Box<dyn Write + Send>>,
+    deframer: ReplyDeframer,
+    /// Session time of the enter command, of the last reply while reading, of the EXIT while leaving.
+    since: Duration,
+    /// An IN_PROGRESS answer restarted the enter wait once.
+    extended: bool,
+}
+
 #[derive(Default)]
 pub struct Logs {
     list: Option<ListTrack>,
     transfer: Option<Transfer>,
+    fast: Option<Fast>,
+    lane: Lane,
+    /// Raw bytes for the session to write.
+    raw_out: Vec<u8>,
 }
 
 impl Logs {
@@ -204,8 +271,12 @@ impl Logs {
             }));
     }
 
+    fn busy(&self) -> bool {
+        self.list.is_some() || self.transfer.is_some() || self.fast.is_some()
+    }
+
     fn start_list(&mut self, cx: &mut Ctx) {
-        if self.list.is_some() || self.transfer.is_some() {
+        if self.busy() {
             cx.state.logs.refused += 1;
             cx.changed = true;
             return;
@@ -310,9 +381,10 @@ impl Logs {
         number: u16,
         size: u32,
         writer: Option<Box<dyn Write + Send>>,
+        fast: bool,
         cx: &mut Ctx,
     ) {
-        if self.list.is_some() || self.transfer.is_some() {
+        if self.busy() {
             cx.state.logs.refused += 1;
             cx.changed = true;
             return;
@@ -328,6 +400,8 @@ impl Logs {
         };
         cx.changed = true;
         cx.state.logs.downloads += 1;
+        cx.state.logs.mode = DownloadMode::Mavlink;
+        cx.state.logs.fallback = None;
         let target = Self::target(cx);
         let failure = match (&target, &writer) {
             (None, _) => Some(DownloadError::NoVehicle),
@@ -346,6 +420,34 @@ impl Logs {
             return;
         };
         cx.state.logs.download = Some(state);
+        if fast && size > 0 {
+            cx.state.logs.mode = DownloadMode::Entering;
+            cx.out.push(rawdl::enter_command(target));
+            self.lane = Lane::Entering;
+            self.fast = Some(Fast {
+                target,
+                number,
+                size,
+                phase: Phase::Entering,
+                writer: Some(writer),
+                deframer: ReplyDeframer::new(),
+                since: cx.now,
+                extended: false,
+            });
+            return;
+        }
+        self.begin_mavlink(target, number, size, writer, cx);
+    }
+
+    /// Starts the MAVLink transfer of a download whose state is set.
+    fn begin_mavlink(
+        &mut self,
+        target: (u8, u8),
+        number: u16,
+        size: u32,
+        writer: Box<dyn Write + Send>,
+        cx: &mut Ctx,
+    ) {
         let transfer = Transfer {
             target,
             number,
@@ -519,6 +621,211 @@ impl Logs {
     }
 }
 
+/// The name of a MAV_RESULT without its prefix: `DENIED`, `TEMPORARILY_REJECTED`.
+fn result_name(result: MavResult) -> String {
+    let name = format!("{result:?}");
+    name.strip_prefix("MAV_RESULT_")
+        .unwrap_or(&name)
+        .to_string()
+}
+
+impl Logs {
+    fn on_enter_answer(&mut self, result: MavResult, cx: &mut Ctx) {
+        match result {
+            MavResult::MAV_RESULT_IN_PROGRESS => {
+                if let Some(fast) = self.fast.as_mut()
+                    && matches!(fast.phase, Phase::Entering)
+                    && !fast.extended
+                {
+                    fast.extended = true;
+                    fast.since = cx.now;
+                }
+            }
+            MavResult::MAV_RESULT_ACCEPTED => {
+                let Some(fast) = self.fast.as_mut() else {
+                    return;
+                };
+                fast.phase = Phase::Reading(Reader::new(fast.number, fast.size));
+                fast.since = cx.now;
+                self.lane = Lane::Raw;
+                cx.state.logs.mode = DownloadMode::Fast;
+                cx.changed = true;
+                self.ask_fast(cx);
+            }
+            other => self.fall_back(format!("the vehicle answered {}", result_name(other)), cx),
+        }
+    }
+
+    /// The fast mode is not used: the download goes the MAVLink way with the same writer.
+    fn fall_back(&mut self, why: String, cx: &mut Ctx) {
+        let Some(mut fast) = self.fast.take() else {
+            return;
+        };
+        self.lane = Lane::Mavlink;
+        cx.state.logs.mode = DownloadMode::Mavlink;
+        cx.state.logs.fallback = Some(why);
+        cx.changed = true;
+        if let Some(writer) = fast.writer.take() {
+            self.begin_mavlink(fast.target, fast.number, fast.size, writer, cx);
+        }
+    }
+
+    /// Sends the READ requests that keep the reader's pipeline full.
+    fn ask_fast(&mut self, cx: &mut Ctx) {
+        let Some(Fast {
+            phase: Phase::Reading(reader),
+            ..
+        }) = self.fast.as_mut()
+        else {
+            return;
+        };
+        let requests = reader.requests();
+        for request in &requests {
+            self.raw_out.extend_from_slice(request);
+        }
+        if let Some(download) = cx.state.logs.download.as_mut() {
+            download.requests += requests.len() as u32;
+        }
+    }
+
+    fn on_fast_event(&mut self, event: Event, cx: &mut Ctx) {
+        let Some(fast) = self.fast.as_mut() else {
+            return;
+        };
+        match (&mut fast.phase, event) {
+            (Phase::Entering, _) => {}
+            (Phase::Leaving(_), Event::Reply(reply)) if reply.op == rawdl::OP_EXIT => {
+                self.finish_fast(cx);
+            }
+            (Phase::Leaving(_), _) => {}
+            (Phase::Reading(_), Event::Corrupt { offset, .. }) => {
+                self.leave(
+                    DownloadStatus::Failed(DownloadError::Fast(ReadError::Corrupt { offset })),
+                    cx,
+                );
+            }
+            (Phase::Reading(reader), Event::Reply(reply)) => match reader.accept(&reply) {
+                Ok(Accepted::Ignored) => {}
+                Ok(Accepted::Data(n)) => {
+                    let done = reader.done();
+                    let complete = reader.complete();
+                    fast.since = cx.now;
+                    // A reply that passed its CRC is the vehicle alive: no HEARTBEAT comes while the link is raw.
+                    cx.state.link.last_heartbeat = Some(cx.now);
+                    cx.changed = true;
+                    let written = fast
+                        .writer
+                        .as_mut()
+                        .map_or(Ok(()), |w| w.write_all(&reply.payload[..n]));
+                    if let Err(error) = written {
+                        let why = DownloadError::Sink(error.to_string());
+                        self.leave(DownloadStatus::Failed(why), cx);
+                        return;
+                    }
+                    if let Some(download) = cx.state.logs.download.as_mut() {
+                        download.done = done;
+                    }
+                    if complete {
+                        let flushed = fast.writer.as_mut().map_or(Ok(()), |w| w.flush());
+                        let status = match flushed {
+                            Ok(()) => DownloadStatus::Done,
+                            Err(error) => {
+                                DownloadStatus::Failed(DownloadError::Sink(error.to_string()))
+                            }
+                        };
+                        self.leave(status, cx);
+                    } else {
+                        self.ask_fast(cx);
+                    }
+                }
+                Err(error) => self.leave(DownloadStatus::Failed(DownloadError::Fast(error)), cx),
+            },
+        }
+    }
+
+    /// Ends the reading with `status`: the writer is dropped (its owner finishes or deletes its file) and
+    /// EXIT is sent; the state says the download ended at the EXIT reply.
+    fn leave(&mut self, status: DownloadStatus, cx: &mut Ctx) {
+        let Some(fast) = self.fast.as_mut() else {
+            return;
+        };
+        drop(fast.writer.take());
+        fast.phase = Phase::Leaving(status);
+        fast.since = cx.now;
+        self.raw_out
+            .extend_from_slice(&rawdl::request(rawdl::OP_EXIT, 0, 0, 0));
+        cx.changed = true;
+    }
+
+    /// Back on MAVLink: the download ends with the status `leave` gave it.
+    fn finish_fast(&mut self, cx: &mut Ctx) {
+        let Some(fast) = self.fast.take() else {
+            return;
+        };
+        self.lane = Lane::Mavlink;
+        if let Phase::Leaving(status) = fast.phase {
+            Self::end(status, cx);
+        }
+    }
+
+    fn end(status: DownloadStatus, cx: &mut Ctx) {
+        if let Some(download) = cx.state.logs.download.as_mut() {
+            download.status = status;
+            download.ended = Some(cx.now);
+        }
+        cx.changed = true;
+    }
+
+    fn cancel_fast(&mut self, cx: &mut Ctx) {
+        let entering = match self.fast.as_ref().map(|f| &f.phase) {
+            None | Some(Phase::Leaving(_)) => return,
+            Some(Phase::Entering) => true,
+            Some(Phase::Reading(_)) => false,
+        };
+        if entering {
+            // The vehicle may enter after all: EXIT costs nothing on MAVLink.
+            self.raw_out
+                .extend_from_slice(&rawdl::request(rawdl::OP_EXIT, 0, 0, 0));
+            self.fast = None;
+            self.lane = Lane::Mavlink;
+            cx.state.logs.mode = DownloadMode::Mavlink;
+            Self::end(DownloadStatus::Cancelled, cx);
+        } else {
+            self.leave(DownloadStatus::Cancelled, cx);
+        }
+    }
+
+    fn tick_fast(&mut self, cx: &mut Ctx) {
+        let Some(fast) = self.fast.as_ref() else {
+            return;
+        };
+        let quiet = cx.now.saturating_sub(fast.since);
+        match &fast.phase {
+            Phase::Entering if quiet >= ENTER_WAIT => {
+                // A late ACCEPTED would leave the vehicle raw: EXIT costs nothing on MAVLink.
+                self.raw_out
+                    .extend_from_slice(&rawdl::request(rawdl::OP_EXIT, 0, 0, 0));
+                self.fall_back(
+                    format!(
+                        "no answer to the fast-mode request within {:.1} s",
+                        ENTER_WAIT.as_secs_f64()
+                    ),
+                    cx,
+                );
+            }
+            Phase::Reading(reader) if quiet >= FAST_STALL => {
+                let offset = reader.done();
+                self.leave(
+                    DownloadStatus::Failed(DownloadError::Fast(ReadError::Stalled { offset })),
+                    cx,
+                );
+            }
+            Phase::Leaving(_) if quiet >= EXIT_WAIT => self.finish_fast(cx),
+            _ => {}
+        }
+    }
+}
+
 impl Service for Logs {
     fn on_frame(&mut self, frame: &Frame, cx: &mut Ctx) {
         let Body::Known(message) = &frame.body else {
@@ -539,6 +846,17 @@ impl Service for Logs {
             {
                 self.on_data(data, cx);
             }
+            // From any sender, as the session's reader decides the lane (`rawdl::enters_raw`).
+            Message::COMMAND_ACK(_)
+                if self
+                    .fast
+                    .as_ref()
+                    .is_some_and(|f| matches!(f.phase, Phase::Entering)) =>
+            {
+                if let Some(result) = rawdl::enter_answer(frame) {
+                    self.on_enter_answer(result, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -546,9 +864,41 @@ impl Service for Logs {
     fn on_tick(&mut self, cx: &mut Ctx) {
         self.tick_list(cx);
         self.tick_transfer(cx);
+        self.tick_fast(cx);
+    }
+
+    fn on_raw(&mut self, bytes: &[u8], cx: &mut Ctx) {
+        let Some(fast) = self.fast.as_mut() else {
+            return;
+        };
+        let mut events = Vec::new();
+        fast.deframer.push(bytes, &mut events);
+        for event in events {
+            if self.fast.is_none() {
+                break;
+            }
+            self.on_fast_event(event, cx);
+        }
+    }
+
+    fn lane(&mut self, out: &mut Vec<u8>) -> Option<Lane> {
+        out.append(&mut self.raw_out);
+        Some(self.lane)
     }
 
     fn on_close(&mut self, cx: &mut Ctx) {
+        if let Some(fast) = self.fast.take() {
+            self.lane = Lane::Mavlink;
+            let status = match fast.phase {
+                Phase::Leaving(status) => status,
+                Phase::Entering | Phase::Reading(_) => {
+                    let offset = cx.state.logs.download.as_ref().map_or(0, |d| d.done);
+                    DownloadStatus::Failed(DownloadError::LinkLost { offset })
+                }
+            };
+            drop(fast.writer);
+            Self::end(status, cx);
+        }
         if let Some(transfer) = &self.transfer {
             let offset = transfer.next;
             self.abandon(
@@ -562,9 +912,15 @@ impl Service for Logs {
         match command {
             Command::ListLogs => self.start_list(cx),
             Command::DownloadLog { number, size, sink } => {
-                self.start_download(*number, *size, sink.take(), cx)
+                self.start_download(*number, *size, sink.take(), false, cx)
             }
-            Command::CancelLogDownload => self.abandon(DownloadStatus::Cancelled, cx),
+            Command::DownloadLogFast { number, size, sink } => {
+                self.start_download(*number, *size, sink.take(), true, cx)
+            }
+            Command::CancelLogDownload => {
+                self.abandon(DownloadStatus::Cancelled, cx);
+                self.cancel_fast(cx);
+            }
             _ => {}
         }
     }

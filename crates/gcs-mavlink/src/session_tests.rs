@@ -665,6 +665,117 @@ fn on_sent_receives_exactly_the_written_frames_in_order() {
     ));
 }
 
+/// Drives the lane like the log service: asks for `Entering` on the first tick, queues a HEARTBEAT on the
+/// second after a pause in which the test delivers the ACCEPTED ACK, asks for `Raw` at the ACK.
+struct LaneProbe {
+    ticks: usize,
+    want: Lane,
+    in_tick: Arc<AtomicBool>,
+    raw: Arc<Mutex<Vec<u8>>>,
+    replies: Arc<Mutex<Vec<rawdl::Event>>>,
+    deframer: rawdl::ReplyDeframer,
+}
+
+impl Service for LaneProbe {
+    fn on_tick(&mut self, cx: &mut Ctx) {
+        self.ticks += 1;
+        if self.ticks == 1 {
+            self.want = Lane::Entering;
+        } else if self.ticks == 2 {
+            self.in_tick.store(true, Ordering::SeqCst);
+            // The reader thread reads the ACK and the first reply meanwhile.
+            std::thread::sleep(Duration::from_millis(300));
+            cx.out.push(heartbeat(MavType::MAV_TYPE_GCS));
+        }
+    }
+
+    fn on_frame(&mut self, frame: &Frame, _cx: &mut Ctx) {
+        if rawdl::enters_raw(frame) {
+            self.want = Lane::Raw;
+        }
+    }
+
+    fn on_raw(&mut self, bytes: &[u8], _cx: &mut Ctx) {
+        self.raw.lock().unwrap().extend_from_slice(bytes);
+        let mut events = Vec::new();
+        self.deframer.push(bytes, &mut events);
+        self.replies.lock().unwrap().extend(events);
+    }
+
+    fn lane(&mut self, _out: &mut Vec<u8>) -> Option<Lane> {
+        Some(self.want)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_accepted_ack_and_the_first_raw_reply_in_one_read_and_no_mavlink_after_the_ack() {
+    use crate::dialect::COMMAND_ACK_DATA;
+    let (mut far_tx, reader) = pipe();
+    let sink = Sink::default();
+    let in_tick = Arc::new(AtomicBool::new(false));
+    let raw = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let probe = LaneProbe {
+        ticks: 0,
+        want: Lane::Mavlink,
+        in_tick: Arc::clone(&in_tick),
+        raw: Arc::clone(&raw),
+        replies: Arc::clone(&replies),
+        deframer: rawdl::ReplyDeframer::new(),
+    };
+    let _session = start_with(vec![Box::new(probe)], reader, sink.clone(), nop());
+    assert!(wait_until(Duration::from_secs(2), || in_tick.load(Ordering::SeqCst)));
+
+    let mut chunk = library_frame(
+        1,
+        0,
+        &Message::COMMAND_ACK(COMMAND_ACK_DATA {
+            command: rawdl::ENTER_COMMAND,
+            result: crate::dialect::MavResult::MAV_RESULT_ACCEPTED,
+            ..COMMAND_ACK_DATA::default()
+        }),
+    );
+    let mut first = Vec::new();
+    first.extend_from_slice(&rawdl::REPLY_MAGIC);
+    first.extend_from_slice(&[rawdl::OP_READ, 0, 7, 0, 0, 0, 0, 0]);
+    first.extend_from_slice(&5u32.to_le_bytes());
+    first.extend_from_slice(b"hello");
+    let crc = rawdl::crc32(&first);
+    first.extend_from_slice(&crc.to_le_bytes());
+    chunk.extend_from_slice(&first);
+    far_tx.write_all(&chunk).unwrap();
+
+    assert!(wait_until(Duration::from_secs(2), || !replies
+        .lock()
+        .unwrap()
+        .is_empty()));
+    std::thread::sleep(Duration::from_millis(400));
+    let replies = replies.lock().unwrap();
+    assert!(
+        matches!(&replies[..], [rawdl::Event::Reply(r)] if r.payload == b"hello"),
+        "{replies:?}"
+    );
+    assert_eq!(
+        *sink.0.lock().unwrap(),
+        Vec::<u8>::new(),
+        "MAVLink went out after the ACCEPTED ACK"
+    );
+}
+
 #[test]
 fn ctx_times_are_session_relative_and_wall_clock() {
     let (_keep_tx, reader) = pipe();
@@ -1115,9 +1226,10 @@ mod access {
             Command::DownloadMission => 11,
             Command::ClearMission => 12,
             Command::Flight(_) => 13,
+            Command::DownloadLogFast { .. } => 14,
         }
     }
-    const COUNT: usize = 14;
+    const COUNT: usize = 15;
 
     #[test]
     fn every_command_has_its_class_in_the_table() {
@@ -1143,6 +1255,15 @@ mod access {
                 },
                 Access::Configure,
                 "DownloadLog",
+            ),
+            (
+                Command::DownloadLogFast {
+                    number: 1,
+                    size: 0,
+                    sink: crate::tlog::LogSink::new(Vec::new()),
+                },
+                Access::Configure,
+                "DownloadLogFast",
             ),
             (
                 Command::CancelLogDownload,

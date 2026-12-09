@@ -6,7 +6,8 @@ use std::time::Duration;
 use eframe::egui::{self, Color32};
 use egui_extras::{Column, TableBuilder};
 use gcs_mavlink::services::logs::{
-    DownloadError, DownloadState, DownloadStatus, ListError, ListStatus, LogList,
+    DownloadError, DownloadMode, DownloadState, DownloadStatus, ListError, ListStatus, LogList,
+    LogsState,
 };
 use gcs_mavlink::services::texts::Severity;
 use gcs_mavlink::tlog::LogState;
@@ -43,6 +44,8 @@ struct OnBoard {
     start_error: Option<String>,
     /// The file the last download writes to, with the log's number.
     target: Option<(u16, String)>,
+    /// Why the last download did not ask for the fast USB mode; `None` when it did.
+    not_fast: Option<&'static str>,
     /// The file a finished download asked to have reviewed (its Review button).
     review: Option<String>,
 }
@@ -68,6 +71,7 @@ impl View for Log {
         self.choices.cleared_until = None;
         self.on_board.start_error = None;
         self.on_board.target = None;
+        self.on_board.not_fast = None;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx) {
@@ -132,6 +136,7 @@ const TEXTS_HEIGHT: f32 = 260.0;
 const LIST_BUSY: &str = "the list is being read";
 const KEEP_CONNECTED: &str = "Keep the USB cable connected until the download finishes.";
 const DOWNLOAD_BUSY: &str = "a download is running";
+const NOT_SERIAL: &str = "the link is not a USB serial port";
 const MARKER_HELP: &str = "The vehicle's last log number: the log being written, or the highest present when none is open. Its size is as of the last flush.";
 
 /// Why a logs button is disabled, or `None`: configure-only, a session, and nothing else running.
@@ -241,6 +246,36 @@ fn rate_kb_s(done: u32, started: Duration, until: Duration) -> Option<f64> {
     (seconds > 0.0).then(|| f64::from(done) / 1000.0 / seconds)
 }
 
+/// The mode line of a download: the mode, MB/s (1 000 000 bytes) and why the fast mode was not used.
+fn mode_line(
+    d: &DownloadState,
+    logs: &LogsState,
+    not_fast: Option<&str>,
+    now: Option<Duration>,
+) -> String {
+    let until = d.ended.or(now).unwrap_or(d.started);
+    let rate = rate_kb_s(d.done, d.started, until)
+        .map_or_else(String::new, |r| format!(", {:.2} MB/s", r / 1000.0));
+    let why = match (&logs.fallback, not_fast) {
+        (Some(why), _) => format!(" (fast mode not used: {why})"),
+        (None, Some(why)) if logs.mode == DownloadMode::Mavlink => {
+            format!(" (fast mode not asked for: {why})")
+        }
+        _ => String::new(),
+    };
+    format!("Mode: {}{rate}{why}", logs.mode.name())
+}
+
+/// The command of a Download button: the fast USB mode first on a serial link.
+fn download_route(command: Command, fast: bool) -> Command {
+    match command {
+        Command::DownloadLog { number, size, sink } if fast => {
+            Command::DownloadLogFast { number, size, sink }
+        }
+        other => other,
+    }
+}
+
 fn rate_text(rate: Option<f64>) -> String {
     rate.map_or_else(String::new, |r| format!(", {r:.1} kB/s"))
 }
@@ -312,6 +347,13 @@ fn download_line(
         ),
         DownloadStatus::Failed(DownloadError::NoVehicle) => (
             format!("Log {}: the vehicle is not connected", d.number),
+            status::RED,
+        ),
+        DownloadStatus::Failed(DownloadError::Fast(why)) => (
+            format!(
+                "Fast download of log {} failed at byte {} of {}: {why}; the partial file was deleted, download again",
+                d.number, d.done, d.size
+            ),
             status::RED,
         ),
     }
@@ -416,9 +458,11 @@ fn list_table(
                     if actions::button(ui, "Download", gate) {
                         match logfile::download_command(Path::new(folder), info.number, info.size) {
                             Ok((command, path)) => {
+                                let fast = logfile::fast_link(ui.ctx());
                                 on_board.start_error = None;
                                 on_board.target = Some((info.number, path.display().to_string()));
-                                cx.commands.push(command);
+                                on_board.not_fast = (!fast).then_some(NOT_SERIAL);
+                                cx.commands.push(download_route(command, fast));
                             }
                             Err(e) => on_board.start_error = Some(e),
                         }
@@ -455,6 +499,12 @@ fn download_part(ui: &mut egui::Ui, cx: &mut ViewCtx, on_board: &mut OnBoard) {
         });
         ui.label(KEEP_CONNECTED);
     }
+    ui.label(mode_line(
+        download,
+        &cx.state.logs,
+        on_board.not_fast,
+        cx.now,
+    ));
     let (text, colour) = download_line(download, target, cx.now);
     let review = (download.status == DownloadStatus::Done)
         .then(|| target.map(str::to_string))
@@ -754,6 +804,73 @@ mod tests {
             rate_kb_s(10, Duration::from_secs(1), Duration::from_secs(1)),
             None
         );
+    }
+
+    #[test]
+    fn the_mode_line_has_the_mode_the_rate_in_mb_s_and_why_not_fast() {
+        let mut logs = LogsState::default();
+        let mut d = download(4_700_000, DownloadStatus::Done, Some(20));
+        logs.mode = DownloadMode::Fast;
+        assert_eq!(
+            mode_line(&d, &logs, None, None),
+            "Mode: fast USB, 0.47 MB/s"
+        );
+        logs.mode = DownloadMode::Mavlink;
+        logs.fallback = Some("the vehicle answered DENIED".into());
+        assert_eq!(
+            mode_line(&d, &logs, None, None),
+            "Mode: MAVLink, 0.47 MB/s (fast mode not used: the vehicle answered DENIED)"
+        );
+        logs.fallback = None;
+        assert_eq!(
+            mode_line(&d, &logs, Some(NOT_SERIAL), None),
+            "Mode: MAVLink, 0.47 MB/s (fast mode not asked for: the link is not a USB serial port)"
+        );
+        logs.mode = DownloadMode::Entering;
+        d = download(0, DownloadStatus::Running, None);
+        assert_eq!(
+            mode_line(&d, &logs, None, None),
+            "Mode: fast USB (asking the vehicle)"
+        );
+        let fast = download(
+            7_680,
+            DownloadStatus::Failed(DownloadError::Fast(
+                gcs_mavlink::rawdl::ReadError::Stalled { offset: 7_680 },
+            )),
+            Some(14),
+        );
+        let (text, colour) = download_line(&fast, None, None);
+        assert_eq!(
+            text,
+            "Fast download of log 7 failed at byte 7680 of 2000000: no data from the vehicle at byte 7680; the partial file was deleted, download again"
+        );
+        assert_eq!(colour, status::RED);
+    }
+
+    #[test]
+    fn a_download_on_a_serial_link_asks_for_the_fast_mode() {
+        let sink = || gcs_mavlink::tlog::LogSink::new(Vec::new());
+        let plain = || Command::DownloadLog {
+            number: 3,
+            size: 9,
+            sink: sink(),
+        };
+        assert!(matches!(
+            download_route(plain(), true),
+            Command::DownloadLogFast {
+                number: 3,
+                size: 9,
+                ..
+            }
+        ));
+        assert!(matches!(
+            download_route(plain(), false),
+            Command::DownloadLog {
+                number: 3,
+                size: 9,
+                ..
+            }
+        ));
     }
 
     #[test]

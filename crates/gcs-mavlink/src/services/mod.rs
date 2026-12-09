@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::rawdl::Lane;
 use crate::session::SessionConfig;
 use crate::{Command, Frame, Message, VehicleState};
 
@@ -34,6 +35,13 @@ pub trait Service: Send {
     fn on_command(&mut self, _command: &Command, _cx: &mut Ctx) {}
     /// Once, when the link has closed (the state says why): nothing more is received or sent.
     fn on_close(&mut self, _cx: &mut Ctx) {}
+    /// The bytes of one read while the lane is not `Lane::Mavlink`, as read, after the frames of that read.
+    fn on_raw(&mut self, _bytes: &[u8], _cx: &mut Ctx) {}
+    /// For the one service that drives the lane (the fast log download): the lane it needs now, after it
+    /// appended the raw bytes to write to `out`. Asked after every call; `None` for every other service.
+    fn lane(&mut self, _out: &mut Vec<u8>) -> Option<Lane> {
+        None
+    }
 }
 
 /// The registry: the one line to touch when a service is added.

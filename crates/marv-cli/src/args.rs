@@ -36,7 +36,11 @@ Commands:
   reboot --yes
   record <FILE> [--for <s>]        record the link to a .tlog (default 60 s)
   logs list                        the logs on the vehicle's card: NUMBER<TAB>SIZE, then last<TAB>N (USB or TCP only)
-  logs get <N> [-o FILE] [--force] download log N (default file NNNNNNNN.BIN here; an existing file is kept without --force)
+  logs get <N> [-o FILE] [--force] [--fast | --mavlink]
+                                   download log N (default file NNNNNNNN.BIN here; an existing file is kept without --force).
+                                   On a serial link the vehicle's fast USB mode is asked for first, and the MAVLink way is
+                                   used when it refuses or does not answer within 1.5 s; --fast asks for it on any link,
+                                   --mavlink never. stderr ends with the bytes, the seconds, MB/s and the mode used
   mission upload <file.waypoints> [--return-height <m>]
                                    send the waypoints of a QGC WPL 110 file (row 0, the home placeholder, is skipped) and the
                                    return item (the file's last row, command 20, altitude = the return height in m above
@@ -97,6 +101,7 @@ Options:
   --json                 log tune: print the analysis as JSON on stdout instead of text (a flag, no file)
   --return-height <m>    mission upload: the return height, m above home, for a file with no command-20 row
   --force                let logs get, mission download and log survey overwrite an existing file
+  --fast, --mavlink      logs get: ask for the fast USB mode on any link / never (default: on a serial link)
   --alt <m>, --channel <n>  log survey: the height of the points above take-off (default 5), the RC channel (default 9)
   --from <s>, --to <s>   log tune: only the part of the log between these log times (TimeUS seconds)
   --help                 this text
@@ -224,6 +229,29 @@ pub struct SurveyCommand {
     pub force: bool,
 }
 
+/// How `logs get` moves the bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogsRoute {
+    /// The fast USB mode on a serial link, MAVLink on the others.
+    #[default]
+    Auto,
+    /// Ask for the fast mode on any link (`--fast`).
+    Fast,
+    /// MAVLink only (`--mavlink`).
+    Mavlink,
+}
+
+impl LogsRoute {
+    /// Whether to ask the vehicle for the fast mode on `endpoint`.
+    pub fn asks_fast(self, endpoint: &Endpoint) -> bool {
+        match self {
+            LogsRoute::Auto => matches!(endpoint, Endpoint::Serial { .. }),
+            LogsRoute::Fast => true,
+            LogsRoute::Mavlink => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Invocation {
     pub endpoint: Endpoint,
@@ -231,6 +259,8 @@ pub struct Invocation {
     /// How long a collecting command runs; the command's own default when `None`.
     pub duration: Option<Duration>,
     pub command: Command,
+    /// `logs get` only.
+    pub logs_route: LogsRoute,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,6 +320,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut output = None;
     let mut force = false;
     let mut return_height = None;
+    let mut logs_route = LogsRoute::Auto;
     let mut words: Vec<&str> = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -321,6 +352,17 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             "--debug" => debug = true,
             "-o" | "--output" => output = Some(PathBuf::from(value(arg)?)),
             "--force" => force = true,
+            "--fast" | "--mavlink" => {
+                let route = if arg == "--fast" {
+                    LogsRoute::Fast
+                } else {
+                    LogsRoute::Mavlink
+                };
+                if logs_route != LogsRoute::Auto && logs_route != route {
+                    return Err("--fast and --mavlink exclude each other".to_string());
+                }
+                logs_route = route;
+            }
             option if option.starts_with("--") => return Err(format!("unknown option {option}")),
             word => words.push(word),
         }
@@ -369,14 +411,15 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     if yes
         && !matches!(
             &command,
-            Command::Param(Storage::ResetAll | Storage::ResetCalibration)
-                | Command::Reboot
+            Command::Param(Storage::ResetAll | Storage::ResetCalibration) | Command::Reboot
         )
     {
         return Err(
-            "--yes only applies to param reset-all, param reset-calibration and reboot"
-                .to_string(),
+            "--yes only applies to param reset-all, param reset-calibration and reboot".to_string(),
         );
+    }
+    if logs_route != LogsRoute::Auto && !matches!(command, Command::LogsGet { .. }) {
+        return Err("--fast and --mavlink only apply to logs get".to_string());
     }
     if duration.is_some() && !takes_for {
         return Err("--for only applies to status, devices, texts, watch and record".to_string());
@@ -386,6 +429,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
         timeout,
         duration,
         command,
+        logs_route,
     }))
 }
 

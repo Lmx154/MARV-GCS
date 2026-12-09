@@ -42,6 +42,7 @@ use crate::mag::{self, MagEnvironment};
 use crate::missions::{self, Missions, Slot};
 use crate::params::{ParamEncoding, ParamValue, SimParam, default_params, other_type_params};
 use crate::presets::{self, Verdict};
+use crate::rawdl::{self, Outcome, RawMode};
 use crate::script::CalibrationUser;
 use crate::{fwparams, rcmap, signals};
 
@@ -108,6 +109,9 @@ pub struct SimConfig {
     pub logs: Vec<SimLog>,
     /// LOG_DATA frames to lose, by offset, to test a ground station's re-requests.
     pub drop_log_data: Vec<LogDataDrop>,
+    /// Whether COMMAND_LONG 31011 enters the fast log download (`crate::rawdl`); `false` answers it
+    /// UNSUPPORTED like any unknown command.
+    pub raw_download: bool,
     /// What the magnetometer is in ([`crate::mag`]): the vehicle's true soft and hard iron, noise, a magnet,
     /// an anomaly site. The default is a clean sensor.
     pub mag: MagEnvironment,
@@ -205,6 +209,7 @@ impl Default for SimConfig {
             stale_echo_delay_ms: 0,
             logs: logs::default_logs(),
             drop_log_data: Vec::new(),
+            raw_download: true,
             mag: MagEnvironment::default(),
             user: None,
             refuse_params: Vec::new(),
@@ -307,6 +312,12 @@ pub struct SimVehicle {
     mission_rx_count: u32,
     /// Mission frames the vehicle sent, counted for `drop_mission_tx_every`.
     mission_tx_count: u32,
+    /// The fast log download while the link is raw.
+    raw: Option<RawMode>,
+    /// Bytes received while raw that were not requests, over every raw period.
+    raw_noise: u64,
+    /// Raw periods begun.
+    raw_entries: u32,
 }
 
 /// A COMMAND_LONG read from its bytes: the command is a number, not a dialect enum.
@@ -398,6 +409,9 @@ impl SimVehicle {
             mission_slot: Slot::default(),
             mission_rx_count: 0,
             mission_tx_count: 0,
+            raw: None,
+            raw_noise: 0,
+            raw_entries: 0,
         }
     }
 
@@ -405,6 +419,29 @@ impl SimVehicle {
     /// Nothing else changes (a test double, to stop a calibration in the middle).
     pub fn set_armed(&mut self, armed: bool) {
         self.armed = armed;
+        if armed {
+            self.leave_raw();
+        }
+    }
+
+    /// Whether the link is raw (the fast log download).
+    pub fn raw_active(&self) -> bool {
+        self.raw.is_some()
+    }
+
+    /// Raw periods begun, and the bytes received while raw that were not requests (MAVLink a station
+    /// should not have sent then), over all of them.
+    pub fn raw_stats(&self) -> (u32, u64) {
+        (
+            self.raw_entries,
+            self.raw_noise + self.raw.as_ref().map_or(0, |r| r.noise),
+        )
+    }
+
+    fn leave_raw(&mut self) {
+        if let Some(raw) = self.raw.take() {
+            self.raw_noise += raw.noise;
+        }
     }
 
     /// Sets or forgets the home the vehicle holds. While it is armed and holds a home it sends HOME_POSITION every
@@ -418,6 +455,7 @@ impl SimVehicle {
     pub fn link_down(&mut self) {
         self.missions.link_down();
         self.mission_slot.clear();
+        self.leave_raw();
     }
 
     /// Current value of the parameter `name`.
@@ -447,8 +485,19 @@ impl SimVehicle {
             self.booted = true;
             self.push_text(BOOT_TEXT, &mut out);
         }
+        if let Some(raw) = self.raw.as_mut() {
+            // Raw: requests in, replies out, and no MAVLink at all.
+            if let Outcome::Left = raw.step(now_ms, received, &self.config.logs, &mut out) {
+                self.leave_raw();
+            }
+            return out;
+        }
         self.run_missions(now_ms, &mut out);
         self.ingest(received, &mut out);
+        if self.raw.is_some() {
+            // Nothing follows the ACCEPTED COMMAND_ACK on a raw link.
+            return out;
+        }
         self.emit_params(&mut out);
         self.emit_held_echo(&mut out);
         self.emit_action(now_ms, &mut out);
@@ -823,6 +872,12 @@ impl SimVehicle {
                                 }
                                 Incoming::Command(command) => {
                                     self.handle_long(system_id, component_id, &command, out);
+                                    if let Some(raw) = self.raw.as_mut() {
+                                        // The rest of what arrived is the raw link's.
+                                        raw.rx.extend_from_slice(&self.rx[pos..]);
+                                        pos = self.rx.len();
+                                        break;
+                                    }
                                 }
                                 Incoming::Mission(target, message) => {
                                     self.handle_mission((system_id, component_id), target, message);
@@ -1094,6 +1149,10 @@ impl SimVehicle {
             return;
         }
         let from = (system_id, component_id);
+        if d.command == rawdl::COMMAND {
+            self.enter_raw(d, from, out);
+            return;
+        }
         if d.command == MAV_CMD_REQUEST_MESSAGE {
             self.handle_request_message(d, from, out);
             return;
@@ -1103,6 +1162,25 @@ impl SimVehicle {
             return;
         }
         self.handle_action_command(d, from, out);
+    }
+
+    /// COMMAND_LONG 31011, the fast log download, in the firmware's order: DENIED for param1 other than 1 or
+    /// armed, TEMPORARILY_REJECTED with no log on the card, else ACCEPTED and the link is raw after the ACK.
+    fn enter_raw(&mut self, d: &RawCommand, from: (u8, u8), out: &mut Vec<u8>) {
+        let result = if !self.config.raw_download {
+            MavResult::MAV_RESULT_UNSUPPORTED
+        } else if d.params[0] != 1.0 || self.armed {
+            MavResult::MAV_RESULT_DENIED
+        } else if self.config.logs.is_empty() {
+            MavResult::MAV_RESULT_TEMPORARILY_REJECTED
+        } else {
+            MavResult::MAV_RESULT_ACCEPTED
+        };
+        self.push_ack(d.command, result, 0, from, out);
+        if result == MavResult::MAV_RESULT_ACCEPTED {
+            self.raw = Some(RawMode::new(self.now_ms));
+            self.raw_entries += 1;
+        }
     }
 
     /// MAV_CMD_REQUEST_MESSAGE: the message and an ACK; anything not served is UNSUPPORTED.

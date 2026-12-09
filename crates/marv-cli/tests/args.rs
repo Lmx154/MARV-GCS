@@ -501,3 +501,43 @@ fn the_mission_errors() {
     assert!(e("mission download -o a").contains("only applies to logs get"));
     assert!(e("mission clear --for 3").contains("only applies to"));
 }
+
+#[test]
+fn logs_get_takes_fast_or_mavlink_and_auto_asks_fast_on_serial_only() {
+    use marv_cli::args::LogsRoute;
+    let route = |words: &str| match parse(&args(words)) {
+        Ok(Parsed::Run(invocation)) => invocation.logs_route,
+        other => panic!("{words}: {other:?}"),
+    };
+    assert_eq!(
+        route("--connect tcp:127.0.0.1:5760 logs get 7"),
+        LogsRoute::Auto
+    );
+    assert_eq!(
+        route("--connect tcp:127.0.0.1:5760 logs get 7 --fast"),
+        LogsRoute::Fast
+    );
+    assert_eq!(
+        route("--mavlink --connect serial:/dev/ttyACM0 logs get 7"),
+        LogsRoute::Mavlink
+    );
+    let serial = "serial:/dev/ttyACM0".parse().unwrap();
+    let tcp = "tcp:127.0.0.1:5760".parse().unwrap();
+    let udp = "udp:0.0.0.0:14550".parse().unwrap();
+    assert!(LogsRoute::Auto.asks_fast(&serial));
+    assert!(!LogsRoute::Auto.asks_fast(&tcp));
+    assert!(!LogsRoute::Auto.asks_fast(&udp));
+    assert!(LogsRoute::Fast.asks_fast(&tcp));
+    assert!(!LogsRoute::Mavlink.asks_fast(&serial));
+    assert!(
+        error("--connect tcp:127.0.0.1:5760 logs get 7 --fast --mavlink")
+            .contains("exclude each other")
+    );
+    assert!(
+        error("--connect tcp:127.0.0.1:5760 logs list --fast").contains("only apply to logs get")
+    );
+    assert!(
+        error("--connect tcp:127.0.0.1:5760 status --mavlink").contains("only apply to logs get")
+    );
+    assert!(USAGE.contains("--fast | --mavlink"));
+}

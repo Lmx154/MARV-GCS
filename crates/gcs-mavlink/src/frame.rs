@@ -85,6 +85,11 @@ impl Deframer {
         self.stats
     }
 
+    /// Forgets the bytes held for an unfinished frame; the statistics stay.
+    pub(crate) fn clear(&mut self) {
+        self.buf.clear();
+    }
+
     #[cfg(test)]
     fn buffered_len(&self) -> usize {
         self.buf.len()

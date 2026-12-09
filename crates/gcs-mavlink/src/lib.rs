@@ -9,6 +9,7 @@ mod frame;
 pub mod param_file;
 pub mod param_info;
 pub mod presets;
+pub mod rawdl;
 pub mod services;
 mod session;
 mod state;

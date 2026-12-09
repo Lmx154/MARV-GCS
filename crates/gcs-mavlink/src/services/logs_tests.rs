@@ -824,3 +824,399 @@ fn a_final_flush_that_fails_ends_the_download_and_stops_the_vehicle() {
     assert_eq!(rig.requests().len(), 1);
     assert_eq!(rig.ends().len(), 1);
 }
+
+// The fast mode (crate::rawdl): the service against a vehicle played by hand.
+
+use crate::dialect::{COMMAND_ACK_DATA, MavCmd};
+use crate::rawdl::{OP_EXIT, OP_READ, PIECE, REPLY_MAGIC, REQUEST_LEN, crc32};
+
+/// A reply as the vehicle frames it.
+fn raw_reply(op: u8, status: u8, id: u16, offset: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = REPLY_MAGIC.to_vec();
+    out.push(op);
+    out.push(status);
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(&offset.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    let crc = crc32(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+/// (op, id, offset, length) of each request in raw bytes the service wrote.
+fn raw_requests(bytes: &[u8]) -> Vec<(u8, u16, u32, u32)> {
+    assert_eq!(bytes.len() % REQUEST_LEN, 0, "whole requests only");
+    bytes
+        .chunks(REQUEST_LEN)
+        .map(|r| {
+            assert_eq!(&r[..4], b"MRVQ");
+            assert_eq!(
+                u32::from_le_bytes([r[15], r[16], r[17], r[18]]),
+                crc32(&r[..15])
+            );
+            (
+                r[4],
+                u16::from_le_bytes([r[5], r[6]]),
+                u32::from_le_bytes([r[7], r[8], r[9], r[10]]),
+                u32::from_le_bytes([r[11], r[12], r[13], r[14]]),
+            )
+        })
+        .collect()
+}
+
+impl Rig {
+    fn get_fast(&mut self, number: u16, size: u32, now_ms: u64) {
+        let sink = LogSink::new(self.sink.clone());
+        self.command(Command::DownloadLogFast { number, size, sink }, now_ms);
+    }
+
+    /// The lane and the raw bytes written since the last call.
+    fn lane(&mut self) -> (Lane, Vec<u8>) {
+        let mut out = Vec::new();
+        let lane = self
+            .service
+            .lane(&mut out)
+            .expect("the logs service drives the lane");
+        (lane, out)
+    }
+
+    fn ack(&mut self, command: MavCmd, result: MavResult, now_ms: u64) {
+        let ack = Message::COMMAND_ACK(COMMAND_ACK_DATA {
+            command,
+            result,
+            ..COMMAND_ACK_DATA::default()
+        });
+        self.deliver(1, ack, now_ms);
+    }
+
+    fn raw(&mut self, bytes: &[u8], now_ms: u64) {
+        self.call(now_ms, |s, cx| s.on_raw(bytes, cx));
+    }
+
+    fn enter_commands(&self) -> usize {
+        self.log
+            .iter()
+            .filter(|(_, m)| {
+                matches!(m, Message::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_USER_2 && c.param1 == 1.0)
+            })
+            .count()
+    }
+}
+
+/// Serves every READ in `asked` from `data` in replies of at most 7680 bytes, all in one piece of bytes.
+fn serve_raw(id: u16, data: &[u8], asked: &[(u8, u16, u32, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &(op, rid, offset, length) in asked {
+        assert_eq!((op, rid), (OP_READ, id));
+        let end = (offset + length).min(data.len() as u32);
+        let mut at = offset;
+        while at < end {
+            let n = (end - at).min(7680);
+            out.extend(raw_reply(
+                OP_READ,
+                0,
+                id,
+                at,
+                &data[at as usize..(at + n) as usize],
+            ));
+            at += n;
+        }
+    }
+    out
+}
+
+#[test]
+fn a_fast_download_reads_in_pipelined_pieces_exits_and_ends_at_the_exit_reply() {
+    let mut rig = Rig::new();
+    let size = 3 * PIECE + 1234;
+    let data = log_bytes(size as usize);
+    rig.get_fast(9, size, 0);
+    assert_eq!(rig.enter_commands(), 1);
+    assert_eq!(rig.state.logs.mode, DownloadMode::Entering);
+    assert_eq!(rig.lane(), (Lane::Entering, Vec::new()));
+    assert_eq!(rig.status(), DownloadStatus::Running);
+
+    rig.ack(MavCmd::MAV_CMD_USER_2, MavResult::MAV_RESULT_ACCEPTED, 40);
+    assert_eq!(rig.state.logs.mode, DownloadMode::Fast);
+    let (lane, bytes) = rig.lane();
+    assert_eq!(lane, Lane::Raw);
+    let first = raw_requests(&bytes);
+    assert_eq!(
+        first,
+        vec![
+            (OP_READ, 9, 0, PIECE),
+            (OP_READ, 9, PIECE, PIECE),
+            (OP_READ, 9, 2 * PIECE, PIECE)
+        ]
+    );
+    // The first piece arrives with MAVLink noise in front: the fourth request follows.
+    let mut stream = b"\xFD\x10 a heartbeat tail".to_vec();
+    stream.extend(serve_raw(9, &data, &first[..1]));
+    rig.raw(&stream, 100);
+    assert_eq!(rig.download().done, PIECE);
+    assert_eq!(
+        rig.state.link.last_heartbeat,
+        Some(Duration::from_millis(100))
+    );
+    let (_, bytes) = rig.lane();
+    let more = raw_requests(&bytes);
+    assert_eq!(more, vec![(OP_READ, 9, 3 * PIECE, 1234)]);
+    // The rest, in pieces that cut replies anywhere.
+    let rest = serve_raw(9, &data, &[first[1], first[2], more[0]]);
+    for (i, piece) in rest.chunks(1000).enumerate() {
+        rig.raw(piece, 200 + i as u64 / 100);
+    }
+    assert_eq!(rig.sink.bytes(), data);
+    assert!(rig.sink.flushes() >= 1);
+    // Every byte is in; the EXIT is out and the download still runs until its reply.
+    let (lane, bytes) = rig.lane();
+    assert_eq!(lane, Lane::Raw);
+    assert_eq!(raw_requests(&bytes), vec![(OP_EXIT, 0, 0, 0)]);
+    assert_eq!(rig.status(), DownloadStatus::Running);
+    rig.raw(&raw_reply(OP_EXIT, 0, 0, 0, &[]), 700);
+    assert_eq!(rig.status(), DownloadStatus::Done);
+    assert_eq!(rig.download().ended, Some(Duration::from_millis(700)));
+    assert_eq!(rig.download().requests, 4);
+    assert_eq!(rig.lane(), (Lane::Mavlink, Vec::new()));
+    assert!(rig.requests().is_empty(), "no LOG_REQUEST_DATA");
+    assert_eq!(rig.state.logs.fallback, None);
+    // A new download is accepted again.
+    rig.get(2, 10, 800);
+    assert_eq!(rig.state.logs.mode, DownloadMode::Mavlink);
+    assert_eq!(rig.requests().len(), 1);
+}
+
+#[test]
+fn a_refusal_or_no_answer_falls_back_to_mavlink_with_the_reason() {
+    for (answer, why) in [
+        (
+            Some(MavResult::MAV_RESULT_DENIED),
+            "the vehicle answered DENIED",
+        ),
+        (
+            Some(MavResult::MAV_RESULT_TEMPORARILY_REJECTED),
+            "the vehicle answered TEMPORARILY_REJECTED",
+        ),
+        (
+            Some(MavResult::MAV_RESULT_UNSUPPORTED),
+            "the vehicle answered UNSUPPORTED",
+        ),
+        (None, "no answer to the fast-mode request within 1.5 s"),
+    ] {
+        let mut rig = Rig::new();
+        let data = log_bytes(500);
+        rig.get_fast(3, 500, 0);
+        let at = match answer {
+            Some(result) => {
+                // IN_PROGRESS is not an answer yet; another command's ACK is not this one's.
+                rig.ack(
+                    MavCmd::MAV_CMD_USER_2,
+                    MavResult::MAV_RESULT_IN_PROGRESS,
+                    10,
+                );
+                rig.ack(MavCmd::MAV_CMD_USER_1, MavResult::MAV_RESULT_ACCEPTED, 20);
+                assert_eq!(rig.state.logs.mode, DownloadMode::Entering);
+                rig.ack(MavCmd::MAV_CMD_USER_2, result, 30);
+                30
+            }
+            None => {
+                rig.tick_range(0, 1450);
+                assert_eq!(rig.state.logs.mode, DownloadMode::Entering, "{why}");
+                assert!(rig.requests().is_empty());
+                rig.tick(1500);
+                1500
+            }
+        };
+        assert_eq!(rig.state.logs.mode, DownloadMode::Mavlink, "{why}");
+        assert_eq!(rig.state.logs.fallback.as_deref(), Some(why));
+        let (lane, bytes) = rig.lane();
+        assert_eq!(lane, Lane::Mavlink, "{why}");
+        // After silence the EXIT goes out in case the vehicle entered late.
+        let expected = if answer.is_none() {
+            vec![(OP_EXIT, 0, 0, 0)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(raw_requests(&bytes), expected, "{why}");
+        assert_eq!(rig.requests(), vec![(at, 3, 0, 500)], "{why}");
+        rig.serve_last(&data, &[], at + 10);
+        assert_eq!(rig.status(), DownloadStatus::Done, "{why}");
+        assert_eq!(rig.sink.bytes(), data, "{why}");
+        assert_eq!(rig.download().done, 500);
+    }
+}
+
+#[test]
+fn an_in_progress_answer_extends_the_enter_wait_once() {
+    let mut rig = Rig::new();
+    rig.get_fast(3, 500, 0);
+    rig.ack(
+        MavCmd::MAV_CMD_USER_2,
+        MavResult::MAV_RESULT_IN_PROGRESS,
+        1000,
+    );
+    rig.ack(
+        MavCmd::MAV_CMD_USER_2,
+        MavResult::MAV_RESULT_IN_PROGRESS,
+        1400,
+    );
+    rig.tick_range(1500, 2450);
+    assert_eq!(rig.state.logs.mode, DownloadMode::Entering);
+    rig.tick(2500);
+    assert_eq!(rig.state.logs.mode, DownloadMode::Mavlink);
+    assert!(rig.state.logs.fallback.is_some());
+}
+
+#[test]
+fn cancel_while_reading_sends_exit_and_ends_cancelled_at_the_exit_reply() {
+    let mut rig = Rig::new();
+    let data = log_bytes(20_000);
+    rig.get_fast(5, 20_000, 0);
+    rig.ack(MavCmd::MAV_CMD_USER_2, MavResult::MAV_RESULT_ACCEPTED, 10);
+    let (_, bytes) = rig.lane();
+    let asked = raw_requests(&bytes);
+    let stream = serve_raw(5, &data, &asked);
+    rig.raw(&stream[..8000], 20);
+    rig.command(Command::CancelLogDownload, 30);
+    let (lane, bytes) = rig.lane();
+    assert_eq!(
+        (lane, raw_requests(&bytes)),
+        (Lane::Raw, vec![(OP_EXIT, 0, 0, 0)])
+    );
+    assert!(rig.ends().is_empty(), "no LOG_REQUEST_END on a raw link");
+    // Replies still in flight are passed over; the EXIT reply ends it.
+    let mut tail = stream[8000..].to_vec();
+    tail.extend(raw_reply(OP_EXIT, 0, 0, 0, &[]));
+    rig.raw(&tail, 40);
+    assert_eq!(rig.status(), DownloadStatus::Cancelled);
+    assert_eq!(rig.lane().0, Lane::Mavlink);
+    assert_eq!(
+        rig.sink.bytes().len(),
+        7680,
+        "nothing written after the cancel"
+    );
+}
+
+#[test]
+fn cancel_before_the_answer_ends_at_once_and_exits_in_case() {
+    let mut rig = Rig::new();
+    rig.get_fast(5, 100, 0);
+    rig.command(Command::CancelLogDownload, 10);
+    assert_eq!(rig.status(), DownloadStatus::Cancelled);
+    let (lane, bytes) = rig.lane();
+    assert_eq!(
+        (lane, raw_requests(&bytes)),
+        (Lane::Mavlink, vec![(OP_EXIT, 0, 0, 0)])
+    );
+    // A late ACCEPTED changes nothing.
+    rig.ack(MavCmd::MAV_CMD_USER_2, MavResult::MAV_RESULT_ACCEPTED, 20);
+    assert_eq!(rig.lane(), (Lane::Mavlink, Vec::new()));
+    assert_eq!(rig.status(), DownloadStatus::Cancelled);
+}
+
+#[test]
+fn a_refused_read_a_corrupt_reply_and_silence_fail_the_download_after_exit() {
+    use crate::rawdl::{ReadError, Status};
+    type Act = Box<dyn Fn(&mut Rig, &[u8])>;
+    let cases: Vec<(&str, Act, ReadError)> = vec![
+        (
+            "SD error",
+            Box::new(|rig, _| rig.raw(&raw_reply(OP_READ, 4, 6, 0, &[]), 50)),
+            ReadError::Status {
+                status: Status::Io,
+                offset: 0,
+            },
+        ),
+        (
+            "corrupt",
+            Box::new(|rig, data| {
+                let mut bad = raw_reply(OP_READ, 0, 6, 0, &data[..100]);
+                bad[20] ^= 1;
+                rig.raw(&bad, 50);
+            }),
+            ReadError::Corrupt { offset: 0 },
+        ),
+        (
+            "gap",
+            Box::new(|rig, data| rig.raw(&raw_reply(OP_READ, 0, 6, 100, &data[100..200]), 50)),
+            ReadError::OutOfOrder {
+                expected: 0,
+                got: 100,
+            },
+        ),
+        (
+            "silence",
+            Box::new(|rig, _| {
+                rig.tick_range(50, 3000);
+                assert_eq!(rig.status(), DownloadStatus::Running);
+                rig.tick(3010);
+            }),
+            ReadError::Stalled { offset: 0 },
+        ),
+    ];
+    for (name, act, error) in cases {
+        let mut rig = Rig::new();
+        let data = log_bytes(1000);
+        rig.get_fast(6, 1000, 0);
+        rig.ack(MavCmd::MAV_CMD_USER_2, MavResult::MAV_RESULT_ACCEPTED, 10);
+        let _ = rig.lane();
+        act(&mut rig, &data);
+        let (lane, bytes) = rig.lane();
+        assert_eq!(
+            (lane, raw_requests(&bytes)),
+            (Lane::Raw, vec![(OP_EXIT, 0, 0, 0)]),
+            "{name}"
+        );
+        assert_eq!(
+            rig.status(),
+            DownloadStatus::Running,
+            "{name}: until the EXIT ends"
+        );
+        // No EXIT reply: back on MAVLink after EXIT_WAIT from the EXIT.
+        let exit_at = if name == "silence" { 3010 } else { 50 };
+        rig.tick_range(exit_at + 50, exit_at + 2950);
+        assert_eq!(rig.lane().0, Lane::Raw, "{name}");
+        rig.tick(exit_at + 3000);
+        assert_eq!(rig.lane().0, Lane::Mavlink, "{name}");
+        assert_eq!(
+            rig.status(),
+            DownloadStatus::Failed(DownloadError::Fast(error.clone())),
+            "{name}"
+        );
+        assert!(
+            rig.requests().is_empty(),
+            "{name}: no fallback after the vehicle entered"
+        );
+    }
+}
+
+#[test]
+fn the_link_closing_during_a_fast_download_is_link_lost_and_nothing_else_starts_meanwhile() {
+    let mut rig = Rig::new();
+    let data = log_bytes(9000);
+    rig.get_fast(7, 9000, 0);
+    rig.ack(MavCmd::MAV_CMD_USER_2, MavResult::MAV_RESULT_ACCEPTED, 10);
+    let (_, bytes) = rig.lane();
+    let stream = serve_raw(7, &data, &raw_requests(&bytes));
+    rig.raw(&stream[..7700], 20);
+    rig.list(30);
+    rig.get(2, 10, 30);
+    assert_eq!(rig.state.logs.refused, 2);
+    assert!(rig.list_asks().is_empty());
+    rig.call(40, |s, cx| s.on_close(cx));
+    assert_eq!(
+        rig.status(),
+        DownloadStatus::Failed(DownloadError::LinkLost { offset: 7680 })
+    );
+    assert_eq!(rig.lane().0, Lane::Mavlink);
+}
+
+#[test]
+fn an_empty_log_asked_fast_needs_no_mode_and_no_vehicle_answer() {
+    let mut rig = Rig::new();
+    rig.get_fast(3, 0, 0);
+    assert_eq!(rig.status(), DownloadStatus::Done);
+    assert_eq!(rig.enter_commands(), 0);
+    assert_eq!(rig.state.logs.mode, DownloadMode::Mavlink);
+}

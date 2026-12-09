@@ -3,12 +3,13 @@
 use std::any::Any;
 use std::io::{ErrorKind, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::rawdl::{self, Lane};
 use crate::services::{Ctx, Service, default_services};
 use crate::{
     Access, Command, Deframer, Encoder, Frame, LinkStatus, Refused, RxStats, VehicleState,
@@ -41,8 +42,9 @@ impl Default for SessionConfig {
 }
 
 enum Input {
-    /// What the reader thread got from one `read`: frames, and the deframer statistics after it.
-    Received(Vec<Frame>, RxStats),
+    /// What the reader thread got from one `read`: frames, the deframer statistics after it, and the bytes
+    /// as read while the lane is not `Lane::Mavlink`.
+    Received(Vec<Frame>, RxStats, Option<Vec<u8>>),
     /// The reader thread ended because the link is down.
     LinkDown(String),
     Command(Command),
@@ -77,15 +79,17 @@ impl Session {
     ) -> Session {
         let state = Arc::new(Mutex::new(VehicleState::default()));
         let stop = Arc::new(AtomicBool::new(false));
+        let lane = Arc::new(AtomicU8::new(lane_code(Lane::Mavlink)));
         let access = config.access;
         let (input, inbox) = mpsc::channel();
 
         let reader_thread = {
             let input = input.clone();
             let stop = Arc::clone(&stop);
+            let lane = Arc::clone(&lane);
             std::thread::Builder::new()
                 .name("gcs-reader".into())
-                .spawn(move || read_loop(reader, &input, &stop))
+                .spawn(move || read_loop(reader, &input, &stop, &lane))
                 .expect("spawn gcs-reader thread")
         };
         let session_thread = {
@@ -99,6 +103,8 @@ impl Session {
                 changed: false,
                 started: Instant::now(),
                 wake,
+                lane: Lane::Mavlink,
+                shared_lane: lane,
             };
             std::thread::Builder::new()
                 .name("gcs-session".into())
@@ -159,7 +165,31 @@ fn lock(state: &Mutex<VehicleState>) -> MutexGuard<'_, VehicleState> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read_loop(mut reader: Box<dyn Read + Send>, input: &Sender<Input>, stop: &AtomicBool) {
+fn lane_code(lane: Lane) -> u8 {
+    match lane {
+        Lane::Mavlink => 0,
+        Lane::Entering => 1,
+        Lane::Raw => 2,
+    }
+}
+
+fn lane_of(code: u8) -> Lane {
+    match code {
+        1 => Lane::Entering,
+        2 => Lane::Raw,
+        _ => Lane::Mavlink,
+    }
+}
+
+/// The reader thread. The lane says who gets the bytes; the worker sets it, except the switch from
+/// `Entering` to `Raw`, which is made here at the vehicle's ACCEPTED frame: the frames after it in the same
+/// read are raw bytes taken for MAVLink and are dropped.
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    input: &Sender<Input>,
+    stop: &AtomicBool,
+    lane: &AtomicU8,
+) {
     let mut deframer = Deframer::new();
     let mut buffer = [0u8; READ_BUFFER];
     let mut frames = Vec::new();
@@ -168,12 +198,29 @@ fn read_loop(mut reader: Box<dyn Read + Send>, input: &Sender<Input>, stop: &Ato
         let reason = match reader.read(&mut buffer) {
             Ok(0) => "link closed by the other end".to_owned(),
             Ok(n) => {
-                deframer.push(&buffer[..n], &mut frames);
+                let bytes = &buffer[..n];
+                let now = lane_of(lane.load(Ordering::Acquire));
+                if now != Lane::Raw {
+                    deframer.push(bytes, &mut frames);
+                }
+                if now == Lane::Entering
+                    && let Some(at) = frames.iter().position(rawdl::enters_raw)
+                {
+                    frames.truncate(at + 1);
+                    deframer.clear();
+                    let _ = lane.compare_exchange(
+                        lane_code(Lane::Entering),
+                        lane_code(Lane::Raw),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                let raw = (now != Lane::Mavlink).then(|| bytes.to_vec());
                 let stats = deframer.stats();
-                if !frames.is_empty() || stats != reported {
+                if !frames.is_empty() || stats != reported || raw.is_some() {
                     reported = stats;
                     if input
-                        .send(Input::Received(std::mem::take(&mut frames), stats))
+                        .send(Input::Received(std::mem::take(&mut frames), stats, raw))
                         .is_err()
                     {
                         return;
@@ -200,6 +247,10 @@ struct Worker {
     changed: bool,
     started: Instant,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// The lane the services asked for last; `Raw` writes no MAVLink.
+    lane: Lane,
+    /// The lane the reader thread reads with.
+    shared_lane: Arc<AtomicU8>,
 }
 
 impl Worker {
@@ -271,13 +322,18 @@ impl Worker {
     /// `Err` when the session has to end (link down or write failed); the state says why.
     fn handle(&mut self, input: Input) -> Result<(), ()> {
         match input {
-            Input::Received(frames, rx) => {
+            Input::Received(frames, rx, raw) => {
                 self.changed = true;
                 self.with_ctx(|services, cx| {
                     cx.state.link.rx = rx;
                     for frame in &frames {
                         for service in services.iter_mut() {
                             service.on_frame(frame, cx);
+                        }
+                    }
+                    if let Some(raw) = &raw {
+                        for service in services.iter_mut() {
+                            service.on_raw(raw, cx);
                         }
                     }
                 });
@@ -298,8 +354,44 @@ impl Worker {
         }
     }
 
-    /// Encodes and writes what the services queued, then tells them what went out.
+    /// Writes the raw bytes the lane's service queued and sets the lane it asks for: before the MAVLink of
+    /// the same call, so the reader is on `Entering` before the enter command goes out.
+    fn flush_raw(&mut self) -> Result<(), ()> {
+        let mut raw = Vec::new();
+        let mut wanted = None;
+        for service in &mut self.services {
+            if let Some(lane) = service.lane(&mut raw) {
+                wanted = Some(lane);
+            }
+        }
+        if !raw.is_empty()
+            && let Err(error) = self
+                .writer
+                .write_all(&raw)
+                .and_then(|()| self.writer.flush())
+        {
+            self.close(format!("write failed: {error}"));
+            return Err(());
+        }
+        if let Some(lane) = wanted
+            && lane != self.lane
+        {
+            self.lane = lane;
+            self.shared_lane.store(lane_code(lane), Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Encodes and writes what the services queued, then tells them what went out. While the lane is raw
+    /// the MAVLink is dropped unsent: the vehicle reads raw requests only. The reader thread makes the
+    /// switch to raw at the ACCEPTED frame, before the worker has handled it, so the shared lane counts too.
     fn flush(&mut self) -> Result<(), ()> {
+        self.flush_raw()?;
+        if self.lane == Lane::Raw || lane_of(self.shared_lane.load(Ordering::Acquire)) == Lane::Raw
+        {
+            self.out.clear();
+            return Ok(());
+        }
         while !self.out.is_empty() && !self.stop.load(Ordering::Relaxed) {
             let messages = std::mem::take(&mut self.out);
             let mut sent = Vec::with_capacity(messages.len());

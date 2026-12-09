@@ -5,7 +5,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gcs_mavlink::services::logs::{DownloadStatus, ListStatus, LogList};
+use gcs_mavlink::services::logs::{DownloadStatus, EXIT_WAIT, ListStatus, LogList};
 use gcs_mavlink::services::messages::{FieldValue, MessageEntry, flags_text};
 use gcs_mavlink::services::missions::{
     MissionFailure, MissionPhase, MissionPoint, MissionStatus, MissionsState, result_meaning,
@@ -183,7 +183,10 @@ fn run_command(
             number,
             output,
             force,
-        } => logs_get(session, *number, output.as_deref(), *force, out, echo),
+        } => {
+            let fast = invocation.logs_route.asks_fast(&invocation.endpoint);
+            logs_get(session, *number, output.as_deref(), *force, fast, out, echo)
+        }
         Command::MissionUpload { .. } => {
             let (points, return_height) = upload.unwrap_or_default();
             let state = mission_run(
@@ -1097,11 +1100,39 @@ fn log_file_name(number: u16) -> PathBuf {
     PathBuf::from(format!("{number:08}.BIN"))
 }
 
+/// The last line of `logs get` on stderr: bytes, seconds, MB/s and the mode, and why the fast mode was not
+/// used when it was asked for.
+fn download_summary(number: u16, state: &VehicleState) -> String {
+    let Some(download) = state.logs.download.as_ref() else {
+        return String::new();
+    };
+    let seconds = download
+        .ended
+        .unwrap_or(download.started)
+        .saturating_sub(download.started)
+        .as_secs_f64();
+    let rate = if seconds > 0.0 {
+        f64::from(download.done) / 1e6 / seconds
+    } else {
+        0.0
+    };
+    let mut line = format!(
+        "speed of log {number}: {} bytes in {seconds:.2} s = {rate:.3} MB/s, mode {}",
+        download.done,
+        state.logs.mode.name()
+    );
+    if let Some(why) = &state.logs.fallback {
+        line.push_str(&format!(" (fast mode not used: {why})"));
+    }
+    line
+}
+
 fn logs_get(
     session: &Session,
     number: u16,
     output: Option<&Path>,
     force: bool,
+    fast: bool,
     out: &mut dyn Write,
     echo: &mut Echo,
 ) -> Outcome {
@@ -1139,12 +1170,13 @@ fn logs_get(
         )
     })?;
     let before = session.state().logs.downloads;
+    let sink = LogSink::new(BufWriter::with_capacity(FILE_BUFFER, file));
     send(
         session,
-        SessionCommand::DownloadLog {
-            number,
-            size,
-            sink: LogSink::new(BufWriter::with_capacity(FILE_BUFFER, file)),
+        if fast {
+            SessionCommand::DownloadLogFast { number, size, sink }
+        } else {
+            SessionCommand::DownloadLog { number, size, sink }
         },
     )?;
     let deadline = LOGS_GET_BASE + Duration::from_secs(u64::from(size) / LOGS_GET_BYTES_PER_S);
@@ -1202,6 +1234,20 @@ fn logs_get(
     );
     let result = result.unwrap_or_else(|| {
         session.send(SessionCommand::CancelLogDownload);
+        // The fast mode's EXIT is written when the download leaves it: wait for that before the link goes.
+        let _ = wait_with(
+            EXIT_WAIT + Duration::from_secs(1),
+            || {
+                let state = session.state();
+                let ended = state
+                    .logs
+                    .download
+                    .as_ref()
+                    .is_some_and(|download| download.status != DownloadStatus::Running);
+                (ended || closed(&state).is_some()).then_some(())
+            },
+            &mut || {},
+        );
         let done = session.state().logs.download.as_ref().map_or(0, |d| d.done);
         Err(Fail::new(
             exit::FAILED,
@@ -1211,6 +1257,7 @@ fn logs_get(
             ),
         ))
     });
+    let _ = writeln!(echo.err, "{}", download_summary(number, &session.state()));
     result?;
     writeln!(out, "downloaded\t{}\t{size} bytes", path.display())?;
     Ok(())

@@ -619,3 +619,48 @@ fn a_download_lost_with_the_link_is_a_red_failure_and_the_buttons_work_again() {
     });
     assert!(commands.is_empty(), "{commands:?}");
 }
+
+#[test]
+fn on_a_serial_link_download_asks_for_the_fast_mode() {
+    let dir = temp_dir("dl-fast");
+    let commands = run_with(
+        &card_state(),
+        Access::Configure,
+        NOW,
+        dir.to_str().unwrap(),
+        |h| {
+            logfile::set_fast_link(&h.ctx, true);
+            h.run();
+            h.get_all_by_label("Download").nth(1).unwrap().click();
+        },
+    );
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    let Command::DownloadLogFast { number, size, .. } = &commands[0] else {
+        panic!("{:?}", commands[0])
+    };
+    assert_eq!((*number, *size), (4, 2_097_152));
+    assert!(dir.join("00000004.BIN.part").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_download_shows_its_mode_rate_and_why_it_is_not_fast() {
+    use gcs_mavlink::services::logs::DownloadMode;
+    let mut state = downloading(DownloadStatus::Running, None);
+    state.logs.mode = DownloadMode::Fast;
+    let commands = run_with(&state, Access::Configure, NOW, "logs", |h| {
+        h.get_by_label("Mode: fast USB, 0.00 MB/s");
+        h.get_by_label("Cancel").click();
+    });
+    assert!(
+        matches!(commands[..], [Command::CancelLogDownload]),
+        "{commands:?}"
+    );
+    let mut state = downloading(DownloadStatus::Done, Some(9));
+    state.logs.fallback = Some("the vehicle answered TEMPORARILY_REJECTED".into());
+    run_with(&state, Access::Configure, NOW, "logs", |h| {
+        h.get_by_label(
+            "Mode: MAVLink, 0.00 MB/s (fast mode not used: the vehicle answered TEMPORARILY_REJECTED)",
+        );
+    });
+}

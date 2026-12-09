@@ -151,6 +151,7 @@ impl App {
                 self.session_started = Instant::now();
                 self.session = Some(session);
                 self.replaying = false;
+                logfile::set_fast_link(ctx, matches!(endpoint, Endpoint::Serial { .. }));
                 self.session_changed(ctx);
                 if self.auto_log {
                     self.start_recording(ctx);
@@ -170,6 +171,7 @@ impl App {
                 self.session_started = Instant::now();
                 self.session = Some(session);
                 self.replaying = true;
+                logfile::set_fast_link(ctx, false);
                 self.session_changed(ctx);
             }
             Err(e) => self.bar.error = Some(e),
