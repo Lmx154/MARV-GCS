@@ -288,6 +288,12 @@ impl App {
                 });
         }
 
+        if let Some(Action::Connect(endpoint)) = connection::take_request(&ctx)
+            && action.is_none()
+        {
+            self.bar.set_endpoint(&endpoint);
+            action = Some(Action::Connect(endpoint));
+        }
         match action {
             Some(Action::Connect(endpoint)) => self.connect(&endpoint, &ctx),
             Some(Action::Replay(path, speed)) => self.replay(&path, speed, &ctx),

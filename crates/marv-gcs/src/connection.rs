@@ -289,6 +289,20 @@ pub fn port_label(port: &PortInfo) -> String {
     }
 }
 
+fn request_id() -> egui::Id {
+    egui::Id::unique("marv_gcs_connect_request")
+}
+
+pub fn request_connect(ctx: &egui::Context, endpoint: Endpoint) {
+    ctx.data_mut(|d| d.insert_temp(request_id(), Some(endpoint)));
+}
+
+pub fn take_request(ctx: &egui::Context) -> Option<Action> {
+    ctx.data_mut(|d| d.remove_temp::<Option<Endpoint>>(request_id()))
+        .flatten()
+        .map(Action::Connect)
+}
+
 /// A log-file replay has no vehicle to configure.
 pub const REPLAY_ACCESS: Access = Access::Operate;
 
@@ -328,5 +342,18 @@ mod tests {
     #[test]
     fn a_replay_is_operate_only() {
         assert_eq!(REPLAY_ACCESS, Access::Operate);
+    }
+
+    #[test]
+    fn a_connect_request_is_taken_once() {
+        let ctx = egui::Context::default();
+        assert_eq!(take_request(&ctx), None);
+        let endpoint = Endpoint::Serial {
+            path: "/dev/serial/by-id/board-if00".to_string(),
+            baud: DEFAULT_BAUD,
+        };
+        request_connect(&ctx, endpoint.clone());
+        assert_eq!(take_request(&ctx), Some(Action::Connect(endpoint)));
+        assert_eq!(take_request(&ctx), None);
     }
 }

@@ -10,6 +10,7 @@ use eframe::egui;
 pub mod app;
 pub mod cli;
 pub mod connection;
+pub mod development;
 pub mod link_test;
 pub mod logfile;
 pub mod missions;

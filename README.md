@@ -40,7 +40,7 @@ Building needs Rust 1.99 or newer and, on Linux, the libudev development package
 |---|---|
 | [architecture](docs/architecture.md) | Eight crates, layer rules, the interfaces between them |
 | [ui](docs/ui.md) | The window: connection bar, HUD, sidebar, tab index, start-up options, AppImage |
-| [ui-tabs](docs/ui-tabs.md) | Sensors, Messages, Parameters, Link and Motors tabs |
+| [ui-tabs](docs/ui-tabs.md) | Sensors, Messages, Parameters, Link, Motors and Development tabs |
 | [ui-radio-devices](docs/ui-radio-devices.md) | Radio calibration and mapping; Devices, sensor presets, compass calibration |
 | [ui-map](docs/ui-map.md) | Map tab, waypoint lists, mission upload, flight commands, tiles and privacy |
 | [marv-cli](docs/marv-cli.md) | Every command, output format, exit status, Raspberry Pi build |

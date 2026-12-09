@@ -11,7 +11,7 @@ radio link test that builds `MARV_TEST` with `marv-dialect`. Only this crate dep
 | `connection.rs`, `status.rs` | Connection bar, link status line | [ui](../../docs/ui.md) |
 | `theme.rs`, `screenshot.rs` | Look and drawing helpers; `--screenshot` | [ui](../../docs/ui.md) |
 | `views/hud.rs`, `views/sidebar.rs` | HUD and status cards | [ui](../../docs/ui.md) |
-| `views/sensors.rs`, `plot.rs`, `messages.rs`, `params.rs`, `link.rs`, `motors.rs` | Tabs | [ui-tabs](../../docs/ui-tabs.md) |
+| `views/sensors.rs`, `plot.rs`, `messages.rs`, `params.rs`, `link.rs`, `motors.rs`, `development.rs`, `development/` | Tabs; the Development tab's process and parse logic is `development.rs` | [ui-tabs](../../docs/ui-tabs.md) |
 | `views/radio.rs`, `devices.rs`, `compass.rs`, `compass_quad.rs`, `presets.rs` | Radio and Devices tabs | [ui-radio-devices](../../docs/ui-radio-devices.md) |
 | `views/map.rs`, `views/map/mission.rs`, `views/map/flight.rs`, `missions.rs` | Map, waypoint lists, flight buttons | [ui-map](../../docs/ui-map.md) |
 | `views/log.rs`, `views/log_review.rs`, `sessions.rs`, `logfile.rs` | Log tab, sessions, recording files | [sessions-and-logs](../../docs/sessions-and-logs.md) |

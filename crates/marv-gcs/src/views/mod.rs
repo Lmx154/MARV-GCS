@@ -8,6 +8,7 @@ use gcs_mavlink::{Access, Command, VehicleState};
 mod actions;
 mod compass;
 mod compass_quad;
+mod development;
 mod devices;
 pub mod hud;
 mod link;
@@ -78,6 +79,7 @@ fn registry(tiles: bool) -> Vec<Box<dyn View>> {
         Box::<link::Link>::default(),
         Box::new(map::MapView::new(tiles)),
         Box::<motors::Motors>::default(),
+        Box::<development::DevelopmentView>::default(),
         // Box::new(<module>::<View>),
     ]
 }
