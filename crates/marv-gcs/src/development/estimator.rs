@@ -39,19 +39,19 @@ pub const ESTIMATORS: [Estimator; 5] = [
         name: "ESKF1",
         feature: Some("est-eskf1"),
         sensors: "IMU",
-        provides: "",
-        modes: "",
-        notes: "",
-        availability: Availability::Coming,
+        provides: "attitude (tilt), rates and gyro and accelerometer biases; no heading, velocity, position or height",
+        modes: "Angle only",
+        notes: "An error-state Kalman filter on the IMU alone. The Altitude and Position switch positions fly Angle. Missions and return to launch are refused. Radio loss in the air makes the board descend blind.",
+        availability: Availability::Available,
     },
     Estimator {
         name: "ESKF2",
         feature: Some("est-eskf2"),
         sensors: "IMU, barometer",
-        provides: "",
+        provides: "attitude (tilt), rates, height and vertical speed; no heading, horizontal velocity or position",
         modes: "Angle, Altitude",
-        notes: "",
-        availability: Availability::Coming,
+        notes: "An error-state Kalman filter on the IMU and barometer. The Position switch position flies Altitude. Missions and return to launch are refused.",
+        availability: Availability::Available,
     },
     Estimator {
         name: "MahonyBaro",
@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_data_with_the_default_first_and_only_two_available() {
+    fn the_list_is_data_with_the_default_first_and_four_available() {
         assert_eq!(ESTIMATORS[0].name, "ESKF3");
         assert_eq!(ESTIMATORS[0].feature, None);
         let available: Vec<&str> = ESTIMATORS
@@ -158,7 +158,7 @@ mod tests {
             .filter(|e| e.available())
             .map(|e| e.name)
             .collect();
-        assert_eq!(available, ["ESKF3", "Mahony"]);
+        assert_eq!(available, ["ESKF3", "Mahony", "ESKF1", "ESKF2"]);
         let mut features: Vec<&str> = ESTIMATORS.iter().filter_map(|e| e.feature).collect();
         features.sort_unstable();
         features.dedup();

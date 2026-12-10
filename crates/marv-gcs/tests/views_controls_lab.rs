@@ -61,30 +61,25 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
     for name in ["ESKF3", "Mahony", "ESKF1", "ESKF2", "MahonyBaro"] {
         h.get_by_role_and_label(Role::RadioButton, name);
     }
-    assert!(
-        !h.get_by_role_and_label(Role::RadioButton, "ESKF3")
-            .accesskit_node()
-            .is_disabled()
-    );
-    assert!(
-        !h.get_by_role_and_label(Role::RadioButton, "Mahony")
-            .accesskit_node()
-            .is_disabled()
-    );
-    for name in ["ESKF1", "ESKF2", "MahonyBaro"] {
+    for name in ["ESKF3", "Mahony", "ESKF1", "ESKF2"] {
         assert!(
-            h.get_by_role_and_label(Role::RadioButton, name)
+            !h.get_by_role_and_label(Role::RadioButton, name)
                 .accesskit_node()
-                .is_disabled(),
-            "{name} is coming, not selectable"
+                .is_disabled()
         );
     }
-    assert_eq!(h.query_all_by_label("Coming").count(), 3);
-    assert_eq!(h.query_all_by_label("Available").count(), 2);
+    assert!(
+        h.get_by_role_and_label(Role::RadioButton, "MahonyBaro")
+            .accesskit_node()
+            .is_disabled(),
+        "MahonyBaro is coming, not selectable"
+    );
+    assert_eq!(h.query_all_by_label("Coming").count(), 1);
+    assert_eq!(h.query_all_by_label("Available").count(), 4);
     h.get_by_label("IMU, barometer, compass, GNSS");
     h.get_by_label("IMU only");
-    h.get_by_label("Angle only");
-    h.get_by_label_contains("descend blind");
+    assert_eq!(h.query_all_by_label("Angle only").count(), 2);
+    assert_eq!(h.query_all_by_label_contains("descend blind").count(), 2);
     h.get_by_label("Build features: hil");
     h.get_by_label("Flash ESKF3 (HIL image)");
     h.get_by_label(
@@ -123,7 +118,7 @@ fn a_board_without_the_identity_line_is_unknown_and_one_with_it_is_named() {
     h.run();
     h.get_by_label("The board runs estimator Mahony, controller CascadedPid.");
     h.get_by_label("The board reports: CascadedPid");
-    assert_eq!(h.query_all_by_label("Angle only").count(), 2);
+    assert_eq!(h.query_all_by_label("Angle only").count(), 3);
     h.get_by_label("Flight state:");
     h.get_by_label("not reported yet");
     h.get_by_label("No attitude message received: this firmware does not send one.");

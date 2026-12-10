@@ -166,11 +166,11 @@ fn the_flash_command_carries_the_estimator_feature_and_a_coming_one_is_refused()
         vec![("FEATURES".to_string(), "est-mahony".to_string())]
     );
     let mut development = Development::new(None, Some("/home/u".into()), wake());
-    let coming = ESTIMATORS[2];
+    let coming = ESTIMATORS[4];
     assert!(
         development
             .start_flash_with(&coming, true)
-            .is_err_and(|e| e.contains("ESKF1"))
+            .is_err_and(|e| e.contains("MahonyBaro"))
     );
     assert_eq!(development.flash.result, FlashResult::Idle);
 }
