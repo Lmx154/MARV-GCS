@@ -1087,6 +1087,12 @@ impl Development {
         if !estimator.available() {
             return Err(format!("{} is not in the firmware yet", estimator.name));
         }
+        if estimator.hil_only && !hil_image {
+            return Err(format!(
+                "{} is a lab estimator and lab estimators are HIL only: build a lab est-* feature with hil",
+                estimator.name
+            ));
+        }
         if self.busy() {
             return Err("wait for the flash or stop the simulation first".to_string());
         }

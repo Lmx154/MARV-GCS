@@ -179,11 +179,29 @@ fn the_flash_command_carries_the_estimator_feature_and_a_coming_one_is_refused()
         vec![("FEATURES".to_string(), "est-mahony".to_string())]
     );
     let mut development = Development::new(None, Some("/home/u".into()), wake());
-    let coming = ESTIMATORS[4];
+    let coming = ESTIMATORS[5];
     assert!(
         development
             .start_flash_with(&coming, true)
             .is_err_and(|e| e.contains("MahonyBaro"))
+    );
+    assert_eq!(development.flash.result, FlashResult::Idle);
+}
+
+#[test]
+fn a_lab_estimator_is_refused_without_hil_and_names_the_rule() {
+    let ekf1 = ESTIMATORS[4];
+    assert_eq!(ekf1.name, "EKF1");
+    let spec = flash_spec(Path::new("/fw"), &ekf1.features(true));
+    assert_eq!(
+        spec.env,
+        vec![("FEATURES".to_string(), "hil,est-ekf1".to_string())]
+    );
+    let mut development = Development::new(None, Some("/home/u".into()), wake());
+    assert!(
+        development
+            .start_flash_with(&ekf1, false)
+            .is_err_and(|e| e.contains("EKF1") && e.contains("HIL only"))
     );
     assert_eq!(development.flash.result, FlashResult::Idle);
 }

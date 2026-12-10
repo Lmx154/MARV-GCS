@@ -23,6 +23,7 @@ flashed HIL image in the simulator, go on to the Development tab.";
 pub const IDENTITY_UNKNOWN: &str = "unknown (image predates the identity line)";
 pub const CONTROLLER_ROW: &str =
     "CascadedPid (the only controller today); controller choice comes after the estimators";
+const HIL_ONLY_REASON: &str = "lab estimators fly in HIL only; flying the real vehicle needs it promoted into the locked flight code";
 const IDENTITY_HELP: &str = "The board sends one text line when it starts: \"estimator <name>, controller <name>\". The \
 ground station keeps the newest one since the link opened. An image built before the line existed sends none. The line \
 is sent at start-up only, so a link opened after the board started does not see it: restart the board to read it.";
@@ -167,6 +168,9 @@ fn estimators(ui: &mut egui::Ui, selected: &mut usize) {
                 let (text, colour) = availability_text(estimator.availability);
                 theme::status_dot(ui, colour);
                 ui.colored_label(colour, text);
+                if estimator.hil_only {
+                    ui.colored_label(status::YELLOW, "Lab · HIL only");
+                }
             });
             facts(ui, estimator);
         }
@@ -228,10 +232,16 @@ fn flash(
     now: Instant,
 ) {
     theme::section(ui, "3 · Flash an image", |ui| {
+        if estimator.hil_only {
+            *hil = true;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Image");
             ui.radio_value(hil, true, "HIL image (motors compiled out)");
-            ui.radio_value(hil, false, "Normal flight image");
+            ui.add_enabled_ui(!estimator.hil_only, |ui| {
+                ui.radio_value(hil, false, "Normal flight image")
+                    .on_disabled_hover_text(HIL_ONLY_REASON);
+            });
         });
         let features = estimator.features(*hil);
         ui.horizontal_wrapped(|ui| {

@@ -13,9 +13,10 @@ pub struct Estimator {
     pub modes: &'static str,
     pub notes: &'static str,
     pub availability: Availability,
+    pub hil_only: bool,
 }
 
-pub const ESTIMATORS: [Estimator; 5] = [
+pub const ESTIMATORS: [Estimator; 8] = [
     Estimator {
         name: "ESKF3",
         feature: None,
@@ -24,6 +25,7 @@ pub const ESTIMATORS: [Estimator; 5] = [
         modes: "Angle, Altitude, Position, missions, return to launch",
         notes: "The default flight image.",
         availability: Availability::Available,
+        hil_only: false,
     },
     Estimator {
         name: "Mahony",
@@ -34,6 +36,7 @@ pub const ESTIMATORS: [Estimator; 5] = [
         notes: "The Altitude and Position switch positions fly Angle. Missions and return to launch are refused. \
                 Radio loss in the air makes the board descend blind.",
         availability: Availability::Available,
+        hil_only: false,
     },
     Estimator {
         name: "ESKF1",
@@ -43,6 +46,7 @@ pub const ESTIMATORS: [Estimator; 5] = [
         modes: "Angle only",
         notes: "An error-state Kalman filter on the IMU alone. The Altitude and Position switch positions fly Angle. Missions and return to launch are refused. Radio loss in the air makes the board descend blind.",
         availability: Availability::Available,
+        hil_only: false,
     },
     Estimator {
         name: "ESKF2",
@@ -52,6 +56,17 @@ pub const ESTIMATORS: [Estimator; 5] = [
         modes: "Angle, Altitude",
         notes: "An error-state Kalman filter on the IMU and barometer. The Position switch position flies Altitude. Missions and return to launch are refused.",
         availability: Availability::Available,
+        hil_only: false,
+    },
+    Estimator {
+        name: "EKF1",
+        feature: Some("est-ekf1"),
+        sensors: "IMU",
+        provides: "attitude (tilt) and rates; no heading, velocity, position or height",
+        modes: "Angle only",
+        notes: "A classic quaternion EKF (attitude and gyro bias), from the Controls Lab. It learns the gyro bias on the ground and holds it in flight. The Altitude and Position switch positions fly Angle. Missions and return to launch are refused. Radio loss in the air makes the board descend blind.",
+        availability: Availability::Available,
+        hil_only: true,
     },
     Estimator {
         name: "MahonyBaro",
@@ -61,6 +76,27 @@ pub const ESTIMATORS: [Estimator; 5] = [
         modes: "Angle, Altitude",
         notes: "",
         availability: Availability::Coming,
+        hil_only: false,
+    },
+    Estimator {
+        name: "EKF2",
+        feature: Some("est-ekf2"),
+        sensors: "IMU, barometer",
+        provides: "",
+        modes: "Angle, Altitude",
+        notes: "EKF1 plus the barometer",
+        availability: Availability::Coming,
+        hil_only: true,
+    },
+    Estimator {
+        name: "UKF2",
+        feature: Some("est-ukf2"),
+        sensors: "IMU, barometer",
+        provides: "",
+        modes: "Angle, Altitude",
+        notes: "an unscented Kalman filter on the IMU and barometer",
+        availability: Availability::Coming,
+        hil_only: true,
     },
 ];
 
@@ -147,10 +183,11 @@ mod tests {
         assert_eq!(text("Mahony", false), "est-mahony");
         assert_eq!(text("Mahony", true), "hil,est-mahony");
         assert_eq!(text("MahonyBaro", true), "hil,est-mahony-baro");
+        assert_eq!(text("EKF1", true), "hil,est-ekf1");
     }
 
     #[test]
-    fn the_list_is_data_with_the_default_first_and_four_available() {
+    fn the_list_is_data_with_the_default_first_and_five_available() {
         assert_eq!(ESTIMATORS[0].name, "ESKF3");
         assert_eq!(ESTIMATORS[0].feature, None);
         let available: Vec<&str> = ESTIMATORS
@@ -158,11 +195,21 @@ mod tests {
             .filter(|e| e.available())
             .map(|e| e.name)
             .collect();
-        assert_eq!(available, ["ESKF3", "Mahony", "ESKF1", "ESKF2"]);
+        assert_eq!(available, ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1"]);
         let mut features: Vec<&str> = ESTIMATORS.iter().filter_map(|e| e.feature).collect();
         features.sort_unstable();
         features.dedup();
-        assert_eq!(features.len(), 4);
+        assert_eq!(features.len(), 7);
+    }
+
+    #[test]
+    fn exactly_the_lab_estimators_are_hil_only() {
+        let hil_only: Vec<&str> = ESTIMATORS
+            .iter()
+            .filter(|e| e.hil_only)
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(hil_only, ["EKF1", "EKF2", "UKF2"]);
     }
 
     #[test]
