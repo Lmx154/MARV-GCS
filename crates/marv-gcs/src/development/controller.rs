@@ -22,7 +22,16 @@ flight and IMU timing pass. The board reports rotor-model use in its [STAT] CTL 
 const LAB_NOTE: &str = "Replaces only the attitude and rate loops; the thrust, altitude and position loops stay \
 CascadedPid's. A bad torque falls back to the PID.";
 
-pub const CONTROLLERS: [Controller; 6] = [
+const AINDI_NOTE: &str = "Learns each axis's control effectiveness from measured rotor speed while excited; the estimate \
+is bounded to half or one and a half times nominal, frozen on the rotor model, below ground or when saturated, and starts \
+again from nominal each flight. The board reports the estimate and its update counts in its [STAT] CTL line.";
+
+const GEOL1_NOTE: &str = "Removes the SO(3) law's steady tilt under a constant disturbance.";
+
+const STSMC_NOTE: &str = "Rejects slow disturbances without a steady error but is soft against fast or large ones (its \
+disturbance estimate ramps at about 0.1 N m/s on roll); expect larger tilt in gusts.";
+
+pub const CONTROLLERS: [Controller; 11] = [
     Controller {
         name: "CascadedPid",
         identity: "CascadedPid",
@@ -75,6 +84,51 @@ pub const CONTROLLERS: [Controller; 6] = [
         kind: "incremental nonlinear dynamic inversion on measured rotor speed, model fallback (lab)",
         notes: INDI_NOTE,
         availability: Availability::Available,
+        hil_only: true,
+    },
+    Controller {
+        name: "AINDI",
+        identity: "AINDI",
+        feature: Some("ctl-aindi"),
+        kind: "INDI with an online control-effectiveness estimate (lab)",
+        notes: AINDI_NOTE,
+        availability: Availability::Available,
+        hil_only: true,
+    },
+    Controller {
+        name: "GeoL1",
+        identity: "GEOL1",
+        feature: Some("ctl-geol1"),
+        kind: "geometric SO(3) law with an L1 adaptive disturbance estimate (lab)",
+        notes: GEOL1_NOTE,
+        availability: Availability::Available,
+        hil_only: true,
+    },
+    Controller {
+        name: "STSMC",
+        identity: "STSMC",
+        feature: Some("ctl-stsmc"),
+        kind: "super-twisting sliding mode with a boundary layer (lab)",
+        notes: STSMC_NOTE,
+        availability: Availability::Available,
+        hil_only: true,
+    },
+    Controller {
+        name: "EMPC",
+        identity: "EMPC",
+        feature: Some("ctl-empc"),
+        kind: "explicit model predictive control, 7 regions per axis (lab)",
+        notes: LAB_NOTE,
+        availability: Availability::Coming,
+        hil_only: true,
+    },
+    Controller {
+        name: "LMPC",
+        identity: "LMPC",
+        feature: Some("ctl-lmpc"),
+        kind: "online model predictive control, 20 fixed FISTA iterations (lab)",
+        notes: LAB_NOTE,
+        availability: Availability::Coming,
         hil_only: true,
     },
 ];
@@ -143,25 +197,54 @@ mod tests {
                 "LQI",
                 "Geometric SO(3)",
                 "LADRC",
-                "INDI"
+                "INDI",
+                "AINDI",
+                "GeoL1",
+                "STSMC"
             ]
         );
-        assert!(
-            CONTROLLERS
-                .iter()
-                .all(|c| c.availability != Availability::Coming)
-        );
+        let coming: Vec<&str> = CONTROLLERS
+            .iter()
+            .filter(|c| c.availability == Availability::Coming)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(coming, ["EMPC", "LMPC"]);
         let lab: Vec<&str> = CONTROLLERS
             .iter()
             .filter(|c| c.hil_only)
             .map(|c| c.name)
             .collect();
-        assert_eq!(lab, ["LQR", "LQI", "Geometric SO(3)", "LADRC", "INDI"]);
+        assert_eq!(
+            lab,
+            [
+                "LQR",
+                "LQI",
+                "Geometric SO(3)",
+                "LADRC",
+                "INDI",
+                "AINDI",
+                "GeoL1",
+                "STSMC",
+                "EMPC",
+                "LMPC"
+            ]
+        );
         assert!(CONTROLLERS.iter().all(|c| c.hil_only == c.lab()));
         let features: Vec<&str> = CONTROLLERS.iter().filter_map(|c| c.feature).collect();
         assert_eq!(
             features,
-            ["ctl-lqr", "ctl-lqi", "ctl-so3", "ctl-ladrc", "ctl-indi"]
+            [
+                "ctl-lqr",
+                "ctl-lqi",
+                "ctl-so3",
+                "ctl-ladrc",
+                "ctl-indi",
+                "ctl-aindi",
+                "ctl-geol1",
+                "ctl-stsmc",
+                "ctl-empc",
+                "ctl-lmpc"
+            ]
         );
     }
 
@@ -170,7 +253,19 @@ mod tests {
         let identities: Vec<&str> = CONTROLLERS.iter().map(|c| c.identity).collect();
         assert_eq!(
             identities,
-            ["CascadedPid", "LQR", "LQI", "SO3", "LADRC", "INDI"]
+            [
+                "CascadedPid",
+                "LQR",
+                "LQI",
+                "SO3",
+                "LADRC",
+                "INDI",
+                "AINDI",
+                "GEOL1",
+                "STSMC",
+                "EMPC",
+                "LMPC"
+            ]
         );
         assert_eq!(named("Geometric SO(3)").identity, "SO3");
     }
@@ -181,6 +276,31 @@ mod tests {
         assert!(named("INDI").notes.contains("1648 us vs 1613 us"));
         assert!(named("INDI").notes.contains("[STAT] CTL line"));
         assert!(!named("LQR").notes.contains("HIL timing"));
+    }
+
+    #[test]
+    fn the_two_mpc_rows_are_coming_and_refused_and_the_new_lab_rows_build() {
+        let eskf3 = ESTIMATORS[0];
+        for name in ["EMPC", "LMPC"] {
+            let c = named(name);
+            assert_eq!(c.name, name);
+            assert!(!c.available());
+            assert!(combination_error(&ESTIMATORS[1], &c).is_some());
+        }
+        assert_eq!(
+            feature_string(&eskf3, &named("AINDI"), true),
+            "hil,ctl-aindi"
+        );
+        assert_eq!(
+            feature_string(&eskf3, &named("GeoL1"), true),
+            "hil,ctl-geol1"
+        );
+        assert_eq!(
+            feature_string(&eskf3, &named("STSMC"), true),
+            "hil,ctl-stsmc"
+        );
+        assert!(named("AINDI").notes.contains("[STAT] CTL line"));
+        assert!(named("STSMC").notes.contains("0.1 N m/s"));
     }
 
     #[test]

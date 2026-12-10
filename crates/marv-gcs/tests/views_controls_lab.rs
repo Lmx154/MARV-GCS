@@ -78,6 +78,11 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
         "Geometric SO(3)",
         "LADRC",
         "INDI",
+        "AINDI",
+        "GeoL1",
+        "STSMC",
+        "EMPC",
+        "LMPC",
     ] {
         h.get_by_role_and_label(Role::RadioButton, name);
     }
@@ -88,6 +93,9 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
         "Geometric SO(3)",
         "LADRC",
         "INDI",
+        "AINDI",
+        "GeoL1",
+        "STSMC",
         "ESKF3",
         "Mahony",
         "ESKF1",
@@ -104,9 +112,17 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
             "{name} is available, selectable"
         );
     }
-    assert_eq!(h.query_all_by_label("Coming").count(), 0);
-    assert_eq!(h.query_all_by_label("Available").count(), 14);
-    assert_eq!(h.query_all_by_label("Lab · HIL only").count(), 8);
+    for name in ["EMPC", "LMPC"] {
+        assert!(
+            h.get_by_role_and_label(Role::RadioButton, name)
+                .accesskit_node()
+                .is_disabled(),
+            "{name} is coming, refused"
+        );
+    }
+    assert_eq!(h.query_all_by_label("Coming").count(), 2);
+    assert_eq!(h.query_all_by_label("Available").count(), 17);
+    assert_eq!(h.query_all_by_label("Lab · HIL only").count(), 13);
     h.get_by_label("cascaded PID (rate+attitude+altitude+position)");
     h.get_by_label("LQR with integral action, attitude and rate (lab)");
     h.get_by_label("geometric attitude law on SO(3) with gyroscopic cancellation (lab)");
@@ -172,7 +188,10 @@ fn the_notes_of_the_new_images_are_shown() {
     h.get_by_label_contains("sigma-point transform");
     h.get_by_label_contains("1704 us vs 1613 us limit");
     h.get_by_label_contains("1648 us vs 1613 us limit");
-    h.get_by_label_contains("[STAT] CTL line");
+    assert_eq!(h.query_all_by_label_contains("[STAT] CTL line").count(), 2);
+    h.get_by_label_contains("update counts in its [STAT] CTL line");
+    h.get_by_label_contains("steady tilt under a constant disturbance");
+    h.get_by_label_contains("expect larger tilt in gusts");
 }
 
 #[test]
