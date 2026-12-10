@@ -29,6 +29,7 @@ one AppImage file.
 tools/check.sh fast
 tools/check.sh --negative
 tools/check.sh --help
+git config core.hooksPath tools/hooks
 ```
 
 The tests need `/usr/bin/socat` for the serial cases; the ignored ones need a board, a recording or a network.
