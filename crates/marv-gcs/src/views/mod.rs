@@ -6,6 +6,7 @@ use gcs_mavlink::{Access, Command, VehicleState};
 mod actions;
 mod compass;
 mod compass_quad;
+mod controls_lab;
 mod development;
 mod devices;
 pub mod hud;
@@ -53,6 +54,7 @@ pub fn map_with_store(store: Option<crate::missions::Store>) -> Box<dyn View> {
 
 fn registry(tiles: bool) -> Vec<Box<dyn View>> {
     let debug = presets::DebugFlag::default();
+    let hub = development::Hub::new();
     vec![
         Box::<sensors::Sensors>::default(),
         Box::<radio::Radio>::default(),
@@ -63,6 +65,7 @@ fn registry(tiles: bool) -> Vec<Box<dyn View>> {
         Box::<link::Link>::default(),
         Box::new(map::MapView::new(tiles)),
         Box::<motors::Motors>::default(),
-        Box::<development::DevelopmentView>::default(),
+        Box::new(development::DevelopmentView::sharing(hub.clone())),
+        Box::new(controls_lab::ControlsLab::sharing(hub)),
     ]
 }

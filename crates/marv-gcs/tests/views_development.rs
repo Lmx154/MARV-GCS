@@ -28,7 +28,7 @@ fn harness() -> Harness<'static> {
 #[test]
 fn the_tab_is_registered_after_motors() {
     let names: Vec<&str> = views::all().iter().map(|v| v.name()).collect();
-    assert_eq!(names.last(), Some(&"Development"));
+    assert!(names.ends_with(&["Motors", "Development", "Controls Lab"]));
 }
 
 #[test]

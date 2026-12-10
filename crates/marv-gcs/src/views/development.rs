@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Sense};
@@ -46,16 +46,14 @@ inertia, motors and propellers the simulator uses.";
 
 type SharedContext = Arc<Mutex<Option<egui::Context>>>;
 
-pub struct DevelopmentView {
-    development: Development,
+#[derive(Clone)]
+pub(super) struct Hub {
+    development: Arc<Mutex<Development>>,
     context: SharedContext,
-    opened: Instant,
-    confirm: Confirm,
-    texts_seen: u64,
 }
 
-impl Default for DevelopmentView {
-    fn default() -> Self {
+impl Hub {
+    pub(super) fn new() -> Hub {
         let context: SharedContext = Arc::new(Mutex::new(None));
         let wake: development::Wake = {
             let context = Arc::clone(&context);
@@ -67,9 +65,59 @@ impl Default for DevelopmentView {
                 }
             })
         };
-        DevelopmentView {
-            development: Development::environment(wake),
+        Hub {
+            development: Arc::new(Mutex::new(Development::environment(wake))),
             context,
+        }
+    }
+
+    pub(super) fn lock(&self) -> MutexGuard<'_, Development> {
+        self.development
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn remember(&self, ctx: &egui::Context) {
+        if let Ok(mut guard) = self.context.lock() {
+            *guard = Some(ctx.clone());
+        }
+    }
+
+    pub(super) fn poll(&self) {
+        let active = {
+            let mut development = self.lock();
+            development.poll(Instant::now());
+            development.active()
+        };
+        if let Ok(guard) = self.context.lock()
+            && let Some(ctx) = guard.as_ref()
+        {
+            ctx.request_repaint_after(if active {
+                POLL_EVERY
+            } else {
+                Duration::from_secs(1)
+            });
+        }
+    }
+}
+
+pub struct DevelopmentView {
+    hub: Hub,
+    opened: Instant,
+    confirm: Confirm,
+    texts_seen: u64,
+}
+
+impl Default for DevelopmentView {
+    fn default() -> Self {
+        DevelopmentView::sharing(Hub::new())
+    }
+}
+
+impl DevelopmentView {
+    pub(super) fn sharing(hub: Hub) -> DevelopmentView {
+        DevelopmentView {
+            hub,
             opened: Instant::now(),
             confirm: Confirm::default(),
             texts_seen: 0,
@@ -87,26 +135,16 @@ impl View for DevelopmentView {
     }
 
     fn update(&mut self, _state: &VehicleState, _now: Option<Duration>) {
-        self.development.poll(Instant::now());
-        if let Ok(guard) = self.context.lock()
-            && let Some(ctx) = guard.as_ref()
-        {
-            ctx.request_repaint_after(if self.development.active() {
-                POLL_EVERY
-            } else {
-                Duration::from_secs(1)
-            });
-        }
+        self.hub.poll();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx) {
-        if let Ok(mut guard) = self.context.lock() {
-            *guard = Some(ui.ctx().clone());
-        }
+        self.hub.remember(ui.ctx());
         let now = Instant::now();
         let clock = Some(self.opened.elapsed());
         self.follow_link(ui.ctx(), cx, now);
-        let dev = &mut self.development;
+        let mut guard = self.hub.lock();
+        let dev = &mut *guard;
         intro(ui, dev);
         ui.add_space(theme::GAP_MEAS);
         board(ui, dev, cx, &mut self.confirm, clock, now);
@@ -128,7 +166,8 @@ impl DevelopmentView {
             (Some(_), LinkStatus::Closed(_)) => LinkSeen::Closed,
             (Some(_), _) => LinkSeen::Open,
         };
-        if let Some(path) = self.development.reconnect(seen, now) {
+        let reconnect = self.hub.lock().reconnect(seen, now);
+        if let Some(path) = reconnect {
             connection::request_connect(
                 ctx,
                 Endpoint::Serial {
@@ -155,11 +194,11 @@ impl DevelopmentView {
     }
 }
 
-fn help(ui: &mut egui::Ui, text: &str) {
+pub(super) fn help(ui: &mut egui::Ui, text: &str) {
     ui.label(theme::muted("(?)")).on_hover_text(text);
 }
 
-fn primary(ui: &mut egui::Ui, label: &str, reason: Option<&str>) -> bool {
+pub(super) fn primary(ui: &mut egui::Ui, label: &str, reason: Option<&str>) -> bool {
     let button = egui::Button::new(RichText::new(label).strong().color(theme::TEXT_STRONG))
         .fill(theme::ACCENT_FILL)
         .min_size(egui::vec2(0.0, 30.0));
@@ -170,7 +209,7 @@ fn primary(ui: &mut egui::Ui, label: &str, reason: Option<&str>) -> bool {
     response.clicked()
 }
 
-fn state_line(ui: &mut egui::Ui, colour: egui::Color32, text: &str) {
+pub(super) fn state_line(ui: &mut egui::Ui, colour: egui::Color32, text: &str) {
     ui.horizontal_wrapped(|ui| {
         theme::status_dot(ui, colour);
         ui.colored_label(colour, text);
@@ -189,7 +228,7 @@ fn named_field(ui: &mut egui::Ui, label: &str, text: &mut String) -> bool {
     changed
 }
 
-fn log_area(ui: &mut egui::Ui, id: &str, tail: &Tail) {
+pub(super) fn log_area(ui: &mut egui::Ui, id: &str, tail: &Tail) {
     egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, true])
@@ -309,22 +348,7 @@ fn board(
                 dev.stop_flash();
             }
         });
-        if dev.flash.working() {
-            let stage = if dev.flash.built {
-                "Checking the build and writing it to the board"
-            } else {
-                "Building the firmware"
-            };
-            let seconds = dev.flash.elapsed(now).as_secs_f64();
-            ui.add(
-                egui::ProgressBar::new(dev.flash.progress_frac(now))
-                    .desired_width(520.0)
-                    .text(format!(
-                        "{stage}: {seconds:.0} s of about {:.0} s",
-                        development::FLASH_TYPICAL_S
-                    )),
-            );
-        }
+        flash_progress(ui, dev, now);
         if let Some((text, colour)) = flash_line(
             &dev.flash.result,
             dev.flash.hil_image,
@@ -343,6 +367,25 @@ fn board(
         ui.separator();
         link_row(ui, dev, cx, now);
     });
+}
+
+pub(super) fn flash_progress(ui: &mut egui::Ui, dev: &Development, now: Instant) {
+    if dev.flash.working() {
+        let stage = if dev.flash.built {
+            "Checking the build and writing it to the board"
+        } else {
+            "Building the firmware"
+        };
+        let seconds = dev.flash.elapsed(now).as_secs_f64();
+        ui.add(
+            egui::ProgressBar::new(dev.flash.progress_frac(now))
+                .desired_width(520.0)
+                .text(format!(
+                    "{stage}: {seconds:.0} s of about {:.0} s",
+                    development::FLASH_TYPICAL_S
+                )),
+        );
+    }
 }
 
 pub fn flash_line(
@@ -384,7 +427,7 @@ pub fn flash_line(
     })
 }
 
-fn link_row(ui: &mut egui::Ui, dev: &mut Development, cx: &ViewCtx, now: Instant) {
+pub(super) fn link_row(ui: &mut egui::Ui, dev: &mut Development, cx: &ViewCtx, now: Instant) {
     let session = cx.now.is_some();
     let (text, colour) = match (session, &cx.state.link.status) {
         (false, _) => (

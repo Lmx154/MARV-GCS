@@ -4,9 +4,13 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+mod estimator;
 mod parse;
 mod process;
 
+pub use estimator::{
+    Availability, ESTIMATORS, Estimator, Identity, Verdict, feature_text, parse_identity, verdict,
+};
 pub use parse::{
     EnvReport, Health, Line, Status, Summary, card_mass_kg_meas, classify, delay_health,
     hover_learned_n, hover_notice, ms, rate_health,
@@ -367,15 +371,15 @@ pub enum LinkSeen {
     Open,
 }
 
-pub fn flash_spec(firmware: &Path, hil: bool) -> Spec {
+pub fn flash_spec(firmware: &Path, features: &[String]) -> Spec {
     Spec {
         program: firmware.join("tools").join("run.sh").display().to_string(),
         args: vec![FLASH_TIMEOUT_S.to_string()],
         cwd: firmware.to_path_buf(),
-        env: if hil {
-            vec![("FEATURES".to_string(), "hil".to_string())]
-        } else {
+        env: if features.is_empty() {
             Vec::new()
+        } else {
+            vec![("FEATURES".to_string(), feature_text(features))]
         },
     }
 }
@@ -866,6 +870,7 @@ pub struct Flash {
     pub log: Tail,
     pub result: FlashResult,
     pub hil_image: bool,
+    pub estimator: &'static str,
     pub built: bool,
     pub failure: Option<String>,
     pub started_at: Option<Instant>,
@@ -883,6 +888,7 @@ impl Default for Flash {
             log: Tail::default(),
             result: FlashResult::Idle,
             hil_image: true,
+            estimator: ESTIMATORS[0].name,
             built: false,
             failure: None,
             started_at: None,
@@ -1069,6 +1075,17 @@ impl Development {
     }
 
     pub fn start_flash(&mut self, hil_image: bool) -> Result<(), String> {
+        self.start_flash_with(&ESTIMATORS[0], hil_image)
+    }
+
+    pub fn start_flash_with(
+        &mut self,
+        estimator: &Estimator,
+        hil_image: bool,
+    ) -> Result<(), String> {
+        if !estimator.available() {
+            return Err(format!("{} is not in the firmware yet", estimator.name));
+        }
         if self.busy() {
             return Err("wait for the flash or stop the simulation first".to_string());
         }
@@ -1083,11 +1100,13 @@ impl Development {
                 firmware.display()
             ));
         }
-        self.flash
-            .slot
-            .start(&flash_spec(&firmware, hil_image), &self.wake)?;
+        self.flash.slot.start(
+            &flash_spec(&firmware, &estimator.features(hil_image)),
+            &self.wake,
+        )?;
         self.flash.log.clear();
         self.flash.hil_image = hil_image;
+        self.flash.estimator = estimator.name;
         self.flash.result = FlashResult::Running;
         self.flash.built = false;
         self.flash.failure = None;

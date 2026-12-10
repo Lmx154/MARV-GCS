@@ -142,15 +142,37 @@ fn editing_the_folders_saves_them() {
 
 #[test]
 fn the_flash_command_is_the_run_script_with_the_hil_feature_or_none() {
-    let hil = flash_spec(Path::new("/fw"), true);
+    let hil = flash_spec(Path::new("/fw"), &["hil".to_string()]);
     assert_eq!(hil.program, "/fw/tools/run.sh");
     assert_eq!(hil.args, vec!["70"]);
     assert_eq!(hil.cwd, PathBuf::from("/fw"));
     assert_eq!(hil.env, vec![("FEATURES".to_string(), "hil".to_string())]);
-    let flight = flash_spec(Path::new("/fw"), false);
+    let flight = flash_spec(Path::new("/fw"), &[]);
     assert_eq!(flight.args, vec!["70"]);
     assert!(flight.env.is_empty());
     assert!(hil.args[0].parse::<u32>().is_ok_and(|s| s >= 60));
+}
+
+#[test]
+fn the_flash_command_carries_the_estimator_feature_and_a_coming_one_is_refused() {
+    let mahony = ESTIMATORS[1];
+    let spec = flash_spec(Path::new("/fw"), &mahony.features(true));
+    assert_eq!(
+        spec.env,
+        vec![("FEATURES".to_string(), "hil,est-mahony".to_string())]
+    );
+    assert_eq!(
+        flash_spec(Path::new("/fw"), &mahony.features(false)).env,
+        vec![("FEATURES".to_string(), "est-mahony".to_string())]
+    );
+    let mut development = Development::new(None, Some("/home/u".into()), wake());
+    let coming = ESTIMATORS[2];
+    assert!(
+        development
+            .start_flash_with(&coming, true)
+            .is_err_and(|e| e.contains("ESKF1"))
+    );
+    assert_eq!(development.flash.result, FlashResult::Idle);
 }
 
 #[test]

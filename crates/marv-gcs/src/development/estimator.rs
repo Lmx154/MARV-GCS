@@ -1,0 +1,222 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    Coming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Estimator {
+    pub name: &'static str,
+    pub feature: Option<&'static str>,
+    pub sensors: &'static str,
+    pub provides: &'static str,
+    pub modes: &'static str,
+    pub notes: &'static str,
+    pub availability: Availability,
+}
+
+pub const ESTIMATORS: [Estimator; 5] = [
+    Estimator {
+        name: "ESKF3",
+        feature: None,
+        sensors: "IMU, barometer, compass, GNSS",
+        provides: "attitude, heading, velocity, position, height",
+        modes: "Angle, Altitude, Position, missions, return to launch",
+        notes: "The default flight image.",
+        availability: Availability::Available,
+    },
+    Estimator {
+        name: "Mahony",
+        feature: Some("est-mahony"),
+        sensors: "IMU only",
+        provides: "attitude (tilt) and rates; no heading, velocity, position or height",
+        modes: "Angle only",
+        notes: "The Altitude and Position switch positions fly Angle. Missions and return to launch are refused. \
+                Radio loss in the air makes the board descend blind.",
+        availability: Availability::Available,
+    },
+    Estimator {
+        name: "ESKF1",
+        feature: Some("est-eskf1"),
+        sensors: "IMU",
+        provides: "",
+        modes: "",
+        notes: "",
+        availability: Availability::Coming,
+    },
+    Estimator {
+        name: "ESKF2",
+        feature: Some("est-eskf2"),
+        sensors: "IMU, barometer",
+        provides: "",
+        modes: "Angle, Altitude",
+        notes: "",
+        availability: Availability::Coming,
+    },
+    Estimator {
+        name: "MahonyBaro",
+        feature: Some("est-mahony-baro"),
+        sensors: "IMU, barometer",
+        provides: "",
+        modes: "Angle, Altitude",
+        notes: "",
+        availability: Availability::Coming,
+    },
+];
+
+impl Estimator {
+    pub fn available(&self) -> bool {
+        self.availability == Availability::Available
+    }
+
+    pub fn features(&self, hil: bool) -> Vec<String> {
+        let mut features = Vec::new();
+        if hil {
+            features.push("hil".to_string());
+        }
+        if let Some(feature) = self.feature {
+            features.push(feature.to_string());
+        }
+        features
+    }
+}
+
+pub fn feature_text(features: &[String]) -> String {
+    features.join(",")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub estimator: String,
+    pub controller: String,
+}
+
+pub fn parse_identity(text: &str) -> Option<Identity> {
+    let rest = text.trim().strip_prefix("estimator ")?;
+    let (estimator, controller) = rest.split_once(", controller ")?;
+    let word = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty() && !value.contains(char::is_whitespace)).then(|| value.to_string())
+    };
+    Some(Identity {
+        estimator: word(estimator)?,
+        controller: word(controller)?,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    NotConnected,
+    Unknown,
+    Reported,
+    Matches,
+    Mismatch { expected: String, found: String },
+}
+
+pub fn verdict(flashed: Option<&str>, connected: bool, identity: Option<&Identity>) -> Verdict {
+    if !connected {
+        return Verdict::NotConnected;
+    }
+    match (flashed, identity) {
+        (_, None) => Verdict::Unknown,
+        (None, Some(_)) => Verdict::Reported,
+        (Some(expected), Some(found)) if found.estimator == expected => Verdict::Matches,
+        (Some(expected), Some(found)) => Verdict::Mismatch {
+            expected: expected.to_string(),
+            found: found.estimator.clone(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str) -> Estimator {
+        ESTIMATORS
+            .into_iter()
+            .find(|e| e.name == name)
+            .unwrap_or(ESTIMATORS[0])
+    }
+
+    #[test]
+    fn the_feature_string_is_hil_first_then_the_estimator_and_empty_for_the_default_flight_image() {
+        let text = |name: &str, hil: bool| feature_text(&named(name).features(hil));
+        assert_eq!(text("ESKF3", false), "");
+        assert_eq!(text("ESKF3", true), "hil");
+        assert_eq!(text("Mahony", false), "est-mahony");
+        assert_eq!(text("Mahony", true), "hil,est-mahony");
+        assert_eq!(text("MahonyBaro", true), "hil,est-mahony-baro");
+    }
+
+    #[test]
+    fn the_list_is_data_with_the_default_first_and_only_two_available() {
+        assert_eq!(ESTIMATORS[0].name, "ESKF3");
+        assert_eq!(ESTIMATORS[0].feature, None);
+        let available: Vec<&str> = ESTIMATORS
+            .iter()
+            .filter(|e| e.available())
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(available, ["ESKF3", "Mahony"]);
+        let mut features: Vec<&str> = ESTIMATORS.iter().filter_map(|e| e.feature).collect();
+        features.sort_unstable();
+        features.dedup();
+        assert_eq!(features.len(), 4);
+    }
+
+    #[test]
+    fn the_identity_line_is_read_and_anything_else_is_not() {
+        assert_eq!(
+            parse_identity("estimator ESKF3, controller CascadedPid"),
+            Some(Identity {
+                estimator: "ESKF3".to_string(),
+                controller: "CascadedPid".to_string()
+            })
+        );
+        assert_eq!(
+            parse_identity("  estimator Mahony, controller CascadedPid \n")
+                .map(|identity| identity.estimator),
+            Some("Mahony".to_string())
+        );
+        for text in [
+            "",
+            "estimator ESKF3",
+            "estimator , controller CascadedPid",
+            "estimator ESKF3, controller ",
+            "estimator ESKF3 x, controller CascadedPid",
+            "HOVREF saved",
+            "the estimator ESKF3, controller CascadedPid",
+        ] {
+            assert_eq!(parse_identity(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_verdict_tells_match_mismatch_and_unknown() {
+        let found = |name: &str| Identity {
+            estimator: name.to_string(),
+            controller: "CascadedPid".to_string(),
+        };
+        assert_eq!(
+            verdict(Some("Mahony"), false, Some(&found("Mahony"))),
+            Verdict::NotConnected
+        );
+        assert_eq!(verdict(Some("Mahony"), true, None), Verdict::Unknown);
+        assert_eq!(
+            verdict(Some("Mahony"), true, Some(&found("Mahony"))),
+            Verdict::Matches
+        );
+        assert_eq!(
+            verdict(Some("Mahony"), true, Some(&found("ESKF3"))),
+            Verdict::Mismatch {
+                expected: "Mahony".to_string(),
+                found: "ESKF3".to_string()
+            }
+        );
+        assert_eq!(
+            verdict(None, true, Some(&found("ESKF3"))),
+            Verdict::Reported
+        );
+    }
+}
