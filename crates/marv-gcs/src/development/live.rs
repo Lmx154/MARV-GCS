@@ -22,7 +22,7 @@ impl<T> Seen<T> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Attitude {
-    pub quat: Option<[f64; 4]>,
+    pub attitude_quat: Option<[f64; 4]>,
     pub rates_rads: Option<[f64; 3]>,
 }
 
@@ -95,7 +95,7 @@ pub fn read(store: &MessageStore, now: Duration) -> Estimate {
     Estimate {
         attitude: store.entry(QUATERNION_MESSAGE, 0).map(|entry| {
             let value = Attitude {
-                quat: all_finite(entry, ["q1", "q2", "q3", "q4"]),
+                attitude_quat: all_finite(entry, ["q1", "q2", "q3", "q4"]),
                 rates_rads: all_finite(entry, ["rollspeed", "pitchspeed", "yawspeed"]),
             };
             seen(entry, now, value)
@@ -143,7 +143,7 @@ impl Estimate {
         let position = self.position.filter(Seen::fresh).map(|s| s.value);
         let status = self.status.filter(Seen::fresh).map(|s| s.value);
         Validity {
-            tilt: attitude.map(|a| a.quat.is_some()),
+            tilt: attitude.map(|a| a.attitude_quat.is_some()),
             rates: attitude.map(|a| a.rates_rads.is_some()),
             heading: status.map(|s| s.attitude),
             velocity_ne: position.map(|p| p.north_mps.is_some() && p.east_mps.is_some()),
@@ -158,7 +158,7 @@ impl Estimate {
     }
 
     pub fn tilt_quat(&self) -> Option<[f64; 4]> {
-        self.attitude.filter(Seen::fresh).and_then(|s| s.value.quat)
+        self.attitude.filter(Seen::fresh).and_then(|s| s.value.attitude_quat)
     }
 }
 
@@ -169,12 +169,12 @@ pub struct Euler {
     pub yaw_rad: f64,
 }
 
-pub fn euler(quat: [f64; 4]) -> Option<Euler> {
-    let norm = quat.iter().map(|q| q * q).sum::<f64>().sqrt();
+pub fn euler(attitude_quat: [f64; 4]) -> Option<Euler> {
+    let norm = attitude_quat.iter().map(|q| q * q).sum::<f64>().sqrt();
     if !norm.is_finite() || norm < 1e-9 {
         return None;
     }
-    let [w, x, y, z] = quat.map(|q| q / norm);
+    let [w, x, y, z] = attitude_quat.map(|q| q / norm);
     Some(Euler {
         roll_rad: (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
         pitch_rad: (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin(),
