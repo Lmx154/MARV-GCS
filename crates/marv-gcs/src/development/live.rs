@@ -158,7 +158,9 @@ impl Estimate {
     }
 
     pub fn tilt_quat(&self) -> Option<[f64; 4]> {
-        self.attitude.filter(Seen::fresh).and_then(|s| s.value.attitude_quat)
+        self.attitude
+            .filter(Seen::fresh)
+            .and_then(|s| s.value.attitude_quat)
     }
 }
 
