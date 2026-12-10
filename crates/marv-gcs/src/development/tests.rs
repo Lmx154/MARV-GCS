@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -23,9 +22,23 @@ impl Dir {
     fn file(&self, relative: &str, text: &str, executable: bool) {
         let path = self.0.join(relative);
         fs::create_dir_all(path.parent().expect("a parent")).expect("create the folder");
-        fs::write(&path, text).expect("write the file");
         if executable {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            let mut writer = std::process::Command::new("sh")
+                .arg("-c")
+                .arg("cat > \"$1\" && chmod 755 \"$1\"")
+                .arg("sh")
+                .arg(&path)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn the writer");
+            std::io::Write::write_all(
+                &mut writer.stdin.take().expect("the writer's stdin"),
+                text.as_bytes(),
+            )
+            .expect("write the file");
+            assert!(writer.wait().expect("the writer").success());
+        } else {
+            fs::write(&path, text).expect("write the file");
         }
     }
 }
