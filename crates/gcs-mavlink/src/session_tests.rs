@@ -994,12 +994,22 @@ mod access {
         put_param(&rig);
         rig.session.send_ungated(set_one());
         assert!(
-            wait_until(LIMIT, || param_sets(&rig) == 1),
-            "the ungated write did not go out"
+            wait_until(LIMIT, || {
+                param_sets(&rig) >= 1
+                    && !rig
+                        .session
+                        .state()
+                        .params
+                        .writes
+                        .values()
+                        .any(|w| matches!(w, crate::services::params::WriteStatus::Pending { .. }))
+            }),
+            "the ungated write did not go out and finish"
         );
+        let before = param_sets(&rig);
         rig.session.send(set_one());
         std::thread::sleep(QUIET);
-        assert_eq!(param_sets(&rig), 1, "the gated send must add nothing");
+        assert_eq!(param_sets(&rig), before, "the gated send must add nothing");
         assert_eq!(rig.session.state().link.refused.as_ref().unwrap().count, 1);
         rig.vehicle.stop();
     }
