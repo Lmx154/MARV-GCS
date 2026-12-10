@@ -1,15 +1,3 @@
-//! The simulated vehicle's mission service (`docs/link-contract.md`, section 17), driven message by message in
-//! virtual time. The frames are built and read by hand from the contract's field tables, with the contract's
-//! CRC_EXTRA values, and the plan ids are computed here by a second CRC-32, so these tests do not use the
-//! `mavlink` crate's mission messages (a frame may carry a `frame` or `command` that is no enum value).
-//!
-//! A list is n items: the waypoints, then the return item (command 20, `x` = `y` = 0, `z` the return height), as the
-//! firmware stores it (`docs/link-contract.md`, Amendment A5). The limits of `z` are the firmware's defaults, 5 m
-//! to 50 m. A test's "plan id of the points" is that of the points followed by the return item `RET`.
-//!
-//! The 5 ms slot sends at the first multiple of 5 ms after the time a message was handed to it (a step at 100
-//! ms hands a reply over, the frame comes out of the step at 105 ms).
-
 use gcs_sim::{SimConfig, SimVehicle};
 use mavlink::calculate_crc;
 
@@ -30,7 +18,6 @@ const INVALID_SEQUENCE: u8 = 13;
 const DENIED: u8 = 14;
 const CANCELLED: u8 = 15;
 
-/// (id, CRC_EXTRA, length with extensions) from the contract's table.
 const MESSAGES: [(u32, u8, usize); 6] = [
     (43, 132, 3),
     (44, 221, 9),
@@ -40,7 +27,6 @@ const MESSAGES: [(u32, u8, usize); 6] = [
     (73, 38, 38),
 ];
 
-/// The three points of example 1.
 const P0: Pt = Pt {
     x: 100_000_000,
     y: -300_000_000,
@@ -56,14 +42,11 @@ const P2: Pt = Pt {
     y: -299_990_000,
     z_bits: 0x4170_0000,
 };
-/// The return item of the examples: 20.0 m (0x41A00000).
 const RET: Pt = Pt {
     x: 0,
     y: 0,
     z_bits: 0x41A0_0000,
 };
-/// The plan id of the items P0, P1, P2, RET: the CRC-32 (zlib.crc32 of the 48 bytes, `x`, `y`, `z` little-endian
-/// each) is 0x1862F4A2. (P0, P1, P2 alone, as the contract's example 1 had it before Amendment A5, gave 0x99C3BD49.)
 const EXAMPLE_PLAN_ID: u32 = 0x1862_F4A2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,9 +56,6 @@ struct Pt {
     z_bits: u32,
 }
 
-// ---- the station's frames -------------------------------------------------------------------------------
-
-/// A mission message from the station: the payload at full length, with the target at `tgt`.
 #[derive(Clone)]
 struct Raw {
     from: (u8, u8),
@@ -96,7 +76,6 @@ impl Raw {
         self
     }
 
-    /// The MAVLink 2 frame, with the trailing zero bytes of the payload cut (one byte stays).
     fn bytes(&self) -> Vec<u8> {
         let used = self.p.iter().rposition(|&b| b != 0).map_or(1, |i| i + 1);
         let extra = MESSAGES.iter().find(|m| m.0 == self.id).unwrap().1;
@@ -175,7 +154,6 @@ fn s_req(seq: u16) -> Raw {
     s_req_mt(seq, 0)
 }
 
-/// The fields of a MISSION_ITEM_INT; `new` is what the station sends.
 #[derive(Clone, Copy)]
 struct Spec {
     seq: u16,
@@ -202,12 +180,10 @@ impl Spec {
         }
     }
 
-    /// The return item `seq`: command 20, `x` = `y` = 0.
     fn ret(seq: u16) -> Self {
         Self::ret_at(seq, RET)
     }
 
-    /// A command 20 item with the values of `pt`.
     fn ret_at(seq: u16, pt: Pt) -> Self {
         Self {
             command: 20,
@@ -249,8 +225,6 @@ fn s_item(seq: u16, pt: Pt) -> Raw {
 fn s_ret(seq: u16) -> Raw {
     Spec::ret(seq).raw()
 }
-
-// ---- the vehicle's frames --------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
 enum Got {
@@ -333,7 +307,6 @@ fn v_item(seq: u16, pt: Pt) -> Got {
     }
 }
 
-/// The return item a download sends: command 20, frame 3, `x` = `y` = 0, parameters 0.0.
 fn v_ret(seq: u16) -> Got {
     Got::Item {
         to: GCS,
@@ -348,8 +321,6 @@ fn v_ret(seq: u16) -> Got {
     }
 }
 
-/// Every mission frame in `bytes` as (header sequence, message), after checking what the contract fixes about the
-/// wire: MAVLink 2, sent by the vehicle (1, 1), CRC_EXTRA, no trailing zero byte (but one), at most the full length.
 fn parse_out(bytes: &[u8]) -> Vec<(u8, Got)> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -416,14 +387,10 @@ fn parse_out(bytes: &[u8]) -> Vec<(u8, Got)> {
     out
 }
 
-// ---- the rig ---------------------------------------------------------------------------------------------
-
-/// A vehicle stepped every millisecond, and what it sent since the last `take`.
 struct Rig {
     v: SimVehicle,
     now: u64,
     seen: Vec<(u64, u8, Got)>,
-    /// The payloads of the mission frames, as sent.
     wire: Vec<Vec<u8>>,
 }
 
@@ -449,7 +416,6 @@ impl Rig {
     fn step(&mut self, t: u64, input: &[u8]) {
         let bytes = self.v.step(t, input);
         self.now = t;
-        // Only mission frames matter; the boot STATUSTEXT and anything else is skipped by id.
         let mut at = 0;
         let mut mission = Vec::new();
         while at < bytes.len() {
@@ -466,7 +432,6 @@ impl Rig {
         }
     }
 
-    /// Steps every millisecond up to and including `t`.
     fn run_to(&mut self, t: u64) {
         for at in self.now + 1..=t {
             self.step(at, &[]);
@@ -477,7 +442,6 @@ impl Rig {
         self.run_to(self.now + ms);
     }
 
-    /// The frame goes in at the step of time `t`.
     fn send_at(&mut self, t: u64, raw: &Raw) {
         assert!(t > self.now, "t {t} is not after {}", self.now);
         self.run_to(t - 1);
@@ -495,7 +459,6 @@ impl Rig {
             .collect()
     }
 
-    /// What the vehicle sent after the frame, once the slot has passed.
     fn ask(&mut self, raw: &Raw) -> Vec<Got> {
         self.send(raw);
         self.run(10);
@@ -508,8 +471,6 @@ impl Rig {
     }
 }
 
-/// The station's upload at its own pace: the waypoints and then the return item `RET`, one item more than `pts`;
-/// it answers every request; returns the vehicle's last message.
 fn upload(r: &mut Rig, pts: &[Pt]) -> Got {
     r.send(&s_count(pts.len() as u16 + 1));
     for _ in 0..=pts.len() + 3 {
@@ -526,9 +487,6 @@ fn upload(r: &mut Rig, pts: &[Pt]) -> Got {
     panic!("the upload did not end");
 }
 
-/// The station's download: the count, the plan id and the waypoints (each checked to be what the vehicle sends: frame
-/// 3, command 16, current 0, autocontinue 1, parameters 0.0), the last item being the return item `RET` (command 20,
-/// frame 3, `x` = `y` = 0). An empty vehicle gives count 0.
 fn download(r: &mut Rig) -> (u16, u32, Vec<Pt>) {
     let first = r.ask(&s_list());
     let [
@@ -559,7 +517,6 @@ fn download(r: &mut Rig) -> (u16, u32, Vec<Pt>) {
     (count, opaque, pts)
 }
 
-/// The vehicle holds `pts` and the return item `RET` with the plan id `plan`; `holds(r, &[], 0)`: nothing.
 fn holds(r: &mut Rig, pts: &[Pt], plan: u32) {
     let count = if plan == 0 { 0 } else { pts.len() as u16 + 1 };
     assert_eq!(download(r), (count, plan, pts.to_vec()));
@@ -568,8 +525,6 @@ fn holds(r: &mut Rig, pts: &[Pt], plan: u32) {
 fn three(r: &mut Rig) {
     assert_eq!(upload(r, &[P0, P1, P2]), v_ack_plan(EXAMPLE_PLAN_ID));
 }
-
-// ---- a second CRC-32, for the plan ids ----------------------------------------------------------------------
 
 fn crc_table() -> [u32; 256] {
     std::array::from_fn(|i| {
@@ -583,7 +538,6 @@ fn crc_table() -> [u32; 256] {
     })
 }
 
-/// The register after `bytes`, before the final XOR.
 fn crc_reg(bytes: &[u8]) -> u32 {
     let t = crc_table();
     bytes.iter().fold(!0u32, |r, &b| {
@@ -591,12 +545,10 @@ fn crc_reg(bytes: &[u8]) -> u32 {
     })
 }
 
-/// The plan id of `pts` followed by the return item `RET`.
 fn plan_of(pts: &[Pt]) -> u32 {
     plan_of_items(&[pts, &[RET]].concat())
 }
 
-/// The plan id of the items as they are.
 fn plan_of_items(items: &[Pt]) -> u32 {
     let mut bytes = Vec::new();
     for p in items {
@@ -610,10 +562,8 @@ fn plan_of_items(items: &[Pt]) -> u32 {
     }
 }
 
-/// Four bytes that, put between `prefix` and `suffix`, make the CRC-32 of the whole 0.
 fn forge_to_zero(prefix: &[u8], suffix: &[u8]) -> [u8; 4] {
     let t = crc_table();
-    // The register after the four bytes: the one that the suffix turns into the register of CRC 0, found backwards.
     let mut want = 0xFFFF_FFFFu32;
     for &b in suffix.iter().rev() {
         let i = (0..256).find(|&i| t[i] >> 24 == want >> 24).unwrap();
@@ -634,8 +584,6 @@ fn forge_to_zero(prefix: &[u8], suffix: &[u8]) -> [u8; 4] {
     out
 }
 
-// ---- the plan id --------------------------------------------------------------------------------------------
-
 #[test]
 fn the_second_crc_agrees_with_the_check_string_and_the_test_vector() {
     assert_eq!(!crc_reg(b"123456789"), 0xCBF4_3926);
@@ -650,7 +598,6 @@ fn three_points_and_the_return_item_give_plan_id_1862f4a2_on_the_wire_as_a2_f4_6
     assert_eq!(upload(&mut r, &[P0, P1, P2]), v_ack_plan(0x1862_F4A2));
     let ack = r.wire.last().unwrap();
     assert_eq!(*ack, [255, 190, 0, 0, 0xA2, 0xF4, 0x62, 0x18]);
-    // The same id in every download's MISSION_COUNT: 3 waypoints and the return item.
     assert_eq!(r.ask(&s_list()), [v_count(4, 409_138_338)]);
 }
 
@@ -665,8 +612,6 @@ fn the_empty_list_has_plan_id_0() {
 
 #[test]
 fn a_non_empty_list_whose_crc_is_zero_has_plan_id_1() {
-    // The `y` of the waypoint is forged so that the CRC over the 24 bytes of the waypoint and the return item is 0
-    // (the first `x` that leaves `y` within its range).
     let ret_bytes: Vec<u8> = [
         RET.x.to_le_bytes(),
         RET.y.to_le_bytes(),
@@ -709,19 +654,15 @@ fn sixteen_waypoints_and_the_return_item_are_accepted_and_come_back_with_their_p
     holds(&mut r, &pts, plan);
 }
 
-// ---- the worked examples ---------------------------------------------------------------------------------
-
 #[test]
 fn worked_example_1_a_lost_item_then_the_read_back() {
     let mut r = Rig::new();
-    // The slot is 5 ms here: a reply handed over at t comes out at the next multiple of 5 ms after t.
     r.send_at(100, &s_count(4));
     r.run_to(106);
     assert_eq!(r.take(), [(105, v_req(0))]);
     r.send_at(107, &s_item(0, P0));
     r.run_to(112);
     assert_eq!(r.take(), [(110, v_req(1))]);
-    // Item 1 is lost on the link: the station does not send it. The vehicle's timer (from 107) runs out at 1607.
     r.run_to(1606);
     assert_eq!(r.take(), []);
     r.run_to(1611);
@@ -735,7 +676,6 @@ fn worked_example_1_a_lost_item_then_the_read_back() {
     r.send_at(1622, &s_ret(3));
     r.run_to(1626);
     assert_eq!(r.take(), [(1625, v_ack_plan(EXAMPLE_PLAN_ID))]);
-    // The read-back.
     r.send_at(1627, &s_list());
     r.run_to(1631);
     assert_eq!(r.take(), [(1630, v_count(4, 409_138_338))]);
@@ -750,7 +690,6 @@ fn worked_example_1_a_lost_item_then_the_read_back() {
         t += 5;
     }
     r.send_at(t, &s_ack(ACCEPTED));
-    // Nothing more is sent after the download's ACK, not even a timer's message.
     r.quiet_for(10_000);
 }
 
@@ -763,17 +702,12 @@ fn worked_example_2_a_refused_18_item_upload_leaves_the_list_alone() {
     let got = r.take();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].1, v_ack(NO_SPACE));
-    // No item is asked for, even after a retry time; no transaction stays open.
     r.quiet_for(10_000);
     holds(&mut r, &[P0, P1, P2], EXAMPLE_PLAN_ID);
     let mut other = Rig::new();
     assert_eq!(other.ask(&s_count(65_535)), [v_ack(NO_SPACE)]);
 }
 
-// ---- the refusals, each from its own test ---------------------------------------------------------------------
-
-/// A vehicle that holds the three points, then an upload of `n` whose item 0 was accepted: the item `seq` 1 to send
-/// is checked in the test.
 fn mid_upload(n: u16) -> Rig {
     let mut r = Rig::new();
     three(&mut r);
@@ -782,7 +716,6 @@ fn mid_upload(n: u16) -> Rig {
     r
 }
 
-/// The item `seq` 1 of `spec` is refused with `ty`, and the stored list is still the three points.
 fn item_refused(spec: Spec, ty: u8) {
     let mut r = mid_upload(3);
     assert_eq!(
@@ -794,7 +727,6 @@ fn item_refused(spec: Spec, ty: u8) {
             opaque: 0
         }]
     );
-    // Nothing more is asked for or sent, and the list is as it was.
     r.quiet_for(10_000);
     holds(&mut r, &[P0, P1, P2], EXAMPLE_PLAN_ID);
 }
@@ -827,7 +759,6 @@ fn an_item_with_command_not_16_is_unsupported() {
 
 #[test]
 fn an_item_with_a_frame_not_3_or_6_is_unsupported_frame() {
-    // 0 and 2 are frames of the dialect, 99 and 255 are none of its values.
     for frame in [0, 1, 2, 4, 5, 7, 99, 255] {
         item_refused(
             Spec {
@@ -889,7 +820,6 @@ fn an_item_while_armed_is_an_error() {
 
 #[test]
 fn the_checks_of_an_item_run_in_the_contracts_order() {
-    // Everything wrong at once; each step repairs the check that fired.
     let mut spec = Spec {
         mission_type: 1,
         command: 17,
@@ -913,7 +843,6 @@ fn the_checks_of_an_item_run_in_the_contracts_order() {
     ];
     for (i, (repair, expect)) in steps.iter().enumerate() {
         let mut r = mid_upload(3);
-        // Armed only in step 1: the check after the mission type.
         r.v.set_armed(i == 1);
         let got = r.ask(&spec.raw());
         let Got::Ack { ty, .. } = got[0] else {
@@ -922,7 +851,6 @@ fn the_checks_of_an_item_run_in_the_contracts_order() {
         assert_eq!(ty, *expect, "step {i}");
         repair(&mut spec);
     }
-    // With x repaired the longitude is the last check.
     let mut r = mid_upload(3);
     let got = r.ask(&spec.raw());
     assert!(
@@ -937,15 +865,12 @@ fn the_checks_of_an_item_run_in_the_contracts_order() {
     );
 }
 
-/// The vehicle holds the three points; an upload of 3 items whose item 0 and item 1 were accepted: the item `seq` 2
-/// (the last one, which must be the return item) is checked in the test.
 fn at_last_item() -> Rig {
     let mut r = mid_upload(3);
     assert_eq!(r.ask(&s_item(1, P1)), [v_req(2)]);
     r
 }
 
-/// The last item `spec` is refused with `ty`, and the stored list is still the three points.
 fn last_refused(spec: Spec, ty: u8) {
     let mut r = at_last_item();
     assert_eq!(
@@ -972,7 +897,6 @@ fn a_last_item_that_is_not_command_20_is_invalid() {
             INVALID,
         );
     }
-    // A waypoint with its own coordinates as the last item is no better.
     last_refused(Spec::new(2, P2), INVALID);
 }
 
@@ -1075,7 +999,6 @@ fn a_height_that_is_not_finite_or_outside_5_to_50_m_is_invalid_param7_the_limits
 
 #[test]
 fn the_checks_of_the_last_item_run_in_the_firmwares_order() {
-    // Everything wrong at once; each step repairs the check that fired.
     let mut spec = Spec {
         mission_type: 1,
         command: 16,
@@ -1104,7 +1027,6 @@ fn the_checks_of_the_last_item_run_in_the_firmwares_order() {
     ];
     for (i, (repair, expect)) in steps.iter().enumerate() {
         let mut r = at_last_item();
-        // Armed only in step 1: the check after the mission type.
         r.v.set_armed(i == 1);
         let got = r.ask(&spec.raw());
         let Got::Ack { ty, .. } = got[0] else {
@@ -1167,7 +1089,6 @@ fn mission_type_is_checked_before_armed_and_before_the_count() {
             ..
         }]
     ));
-    // Armed is checked before the count.
     assert_eq!(r.ask(&s_count(18)), [v_ack(ERROR)]);
     r.v.set_armed(false);
     assert_eq!(r.ask(&s_count(18)), [v_ack(NO_SPACE)]);
@@ -1227,7 +1148,6 @@ fn a_clear_empties_the_list_also_when_it_was_empty() {
     three(&mut r);
     assert_eq!(r.ask(&s_clear()), [v_ack(ACCEPTED)]);
     holds(&mut r, &[], 0);
-    // No transaction stays: another sender can start one.
     assert_eq!(
         r.ask(&s_count(1).from(OTHER)),
         [Got::Req {
@@ -1251,7 +1171,6 @@ fn a_request_list_with_mission_type_not_0_is_unsupported() {
                 opaque: 0
             }]
         );
-        // It started nothing.
         assert_eq!(
             r.ask(&s_count(1).from(OTHER)),
             [Got::Req {
@@ -1297,10 +1216,8 @@ fn a_request_in_a_download_at_or_above_the_count_is_invalid_sequence_and_ends_it
         three(&mut r);
         assert_eq!(r.ask(&s_list()), [v_count(4, EXAMPLE_PLAN_ID)]);
         assert_eq!(r.ask(&s_req(seq)), [v_ack(INVALID_SEQUENCE)]);
-        // It ended: no transaction, so a request is an error now.
         assert_eq!(r.ask(&s_req(0)), [v_ack(ERROR)]);
     }
-    // Seq 3, the return item, is the last one that is served.
     let mut r = Rig::new();
     three(&mut r);
     r.ask(&s_list());
@@ -1325,11 +1242,8 @@ fn a_request_in_a_download_with_mission_type_not_0_is_unsupported_and_ends_it() 
     assert_eq!(r.ask(&s_req(0)), [v_ack(ERROR)]);
 }
 
-// ---- atomic commit ------------------------------------------------------------------------------------------
-
 #[test]
 fn an_upload_that_ends_any_other_way_than_its_last_item_leaves_the_list_alone() {
-    // A cancel by the station's ACK (any type), a new start message of the owner, the link going down.
     for ty in [ACCEPTED, CANCELLED, ERROR] {
         let mut r = mid_upload(2);
         assert_eq!(r.ask(&s_ack(ty)), []);
@@ -1375,7 +1289,6 @@ fn a_count_of_0_clears_the_list_answers_at_once_and_leaves_no_transaction() {
 
 #[test]
 fn a_download_returns_exactly_what_was_committed() {
-    // The limits of the height, and a `z` with a low bit set: stored bit for bit.
     let low = Pt {
         z_bits: 5.0f32.to_bits(),
         ..P0
@@ -1392,7 +1305,6 @@ fn a_download_returns_exactly_what_was_committed() {
     r.send(&s_count(4));
     r.run(10);
     r.take();
-    // Frame 6 is stored as 3, `current`, `autocontinue` and the parameters (NaN too) are ignored.
     let odd_item = |seq, pt, frame| Spec {
         frame,
         current: 1,
@@ -1416,7 +1328,6 @@ fn a_download_returns_exactly_what_was_committed() {
     let got = r.take();
     assert_eq!(got.last().unwrap().1, v_ack_plan(plan_of(&pts)));
     holds(&mut r, &pts, plan_of(&pts));
-    // In any order and as often as asked.
     r.ask(&s_list());
     for seq in [2, 0, 3, 2, 1, 0] {
         let want = match pts.get(usize::from(seq)) {
@@ -1426,8 +1337,6 @@ fn a_download_returns_exactly_what_was_committed() {
         assert_eq!(r.ask(&s_req(seq)), [want]);
     }
 }
-
-// ---- timers ---------------------------------------------------------------------------------------------------
 
 #[test]
 fn an_upload_asks_6_times_1500_ms_apart_then_gives_up_with_the_list_unchanged() {
@@ -1441,7 +1350,6 @@ fn an_upload_asks_6_times_1500_ms_apart_then_gives_up_with_the_list_unchanged() 
     let mut expect: Vec<(u64, Got)> = (0..6).map(|k| (slot(t0 + 1500 * k), v_req(0))).collect();
     expect.push((slot(t0 + 9000), v_ack(CANCELLED)));
     assert_eq!(got, expect);
-    // The upload is over: the owner can start a new one, and the list is as it was.
     holds(&mut r, &[P0, P1, P2], EXAMPLE_PLAN_ID);
     assert_eq!(upload(&mut r, &[P1]), v_ack_plan(plan_of(&[P1])));
 }
@@ -1452,14 +1360,12 @@ fn every_request_of_an_upload_gets_its_own_retries_and_the_count_starts_again() 
     r.send_at(100, &s_count(2));
     r.run_to(105);
     r.take();
-    // Item 0 after 2 retries of its request.
     r.run_to(3_110);
     let got = r.take();
     assert_eq!(got, [(1605, v_req(0)), (3105, v_req(0))]);
     r.send_at(3_111, &s_item(0, P0));
     r.run_to(3_115);
     assert_eq!(r.take(), [(3115, v_req(1))]);
-    // Request 1 starts at 0 retries: 6 sends, then the give-up 9000 ms after the first.
     r.run_to(3_111 + 9_100);
     let got = r.take();
     let times: Vec<u64> = got.iter().map(|g| g.0).collect();
@@ -1475,7 +1381,6 @@ fn a_wrong_item_is_dropped_unchecked_the_request_is_repeated_and_its_timer_resta
     r.send_at(107, &s_item(0, P0));
     r.run_to(112);
     assert_eq!(r.take(), [(105, v_req(0)), (110, v_req(1))]);
-    // A repeat of item 0, and item 2 with a bad frame: both only get the request again, at the next slot.
     r.send_at(1000, &s_item(0, P0));
     r.run_to(1005);
     assert_eq!(r.take(), [(1005, v_req(1))]);
@@ -1487,12 +1392,10 @@ fn a_wrong_item_is_dropped_unchecked_the_request_is_repeated_and_its_timer_resta
     r.send_at(1100, &bad.raw());
     r.run_to(1105);
     assert_eq!(r.take(), [(1105, v_req(1))]);
-    // The timer restarted at 1100: no retry at 1607, the first one at 2600.
     r.run_to(2_599);
     assert_eq!(r.take(), []);
     r.run_to(2_605);
     assert_eq!(r.take(), [(2605, v_req(1))]);
-    // And the upload goes on.
     assert_eq!(r.ask(&s_item(1, P1)), [v_req(2)]);
     assert_eq!(r.ask(&s_ret(2)), [v_ack_plan(plan_of(&[P0, P1]))]);
 }
@@ -1512,7 +1415,6 @@ fn a_download_ends_after_9000_ms_without_a_message_from_its_owner() {
             (slot(t0 + 9000), v_ack(CANCELLED))
         ]
     );
-    // It is over: a request is an error and the list is as it was.
     assert_eq!(r.ask(&s_req(0)), [v_ack(ERROR)]);
     holds(&mut r, &[P0, P1, P2], EXAMPLE_PLAN_ID);
 }
@@ -1531,8 +1433,6 @@ fn every_message_of_the_owner_restarts_the_9000_ms_of_a_download() {
     assert_eq!(r.take(), [(17_005, v_ack(CANCELLED))]);
 }
 
-// ---- owners ------------------------------------------------------------------------------------------------
-
 #[test]
 fn a_second_owner_is_denied_and_the_running_upload_is_not_changed() {
     let other_ids = [OTHER, (254, 190), (255, 1)];
@@ -1550,12 +1450,9 @@ fn a_second_owner_is_denied_and_the_running_upload_is_not_changed() {
         assert_eq!(r.ask(&s_item(1, P1).from(who)), [denied(0)]);
         assert_eq!(r.ask(&s_req(0).from(who)), [denied(0)]);
         assert_eq!(r.ask(&s_count_full(2, 1, 0).from(who)), [denied(1)]);
-        // An ACK is ignored, even a cancel.
         assert_eq!(r.ask(&s_ack(CANCELLED).from(who)), []);
-        // The owner goes on: item 1, item 2, and the stored list is the new one.
         assert_eq!(r.ask(&s_item(1, P1)), [v_req(2)]);
         assert_eq!(r.ask(&s_ret(2)), [v_ack_plan(plan_of(&[P1, P1]))]);
-        // After the end, the other sender may start.
         assert_eq!(
             r.ask(&s_count(1).from(who)),
             [Got::Req {
@@ -1590,7 +1487,6 @@ fn a_second_owner_is_denied_during_a_download_too_and_a_denial_ends_nothing() {
 
 #[test]
 fn the_owner_is_system_and_component_together() {
-    // Same system, other component: denied; the other system with the same component: denied.
     let mut r = Rig::new();
     assert_eq!(r.ask(&s_list()), [v_count(0, 0)]);
     for who in [(255, 191), (254, 190)] {
@@ -1601,24 +1497,19 @@ fn the_owner_is_system_and_component_together() {
     }
 }
 
-// ---- restart and the lost final ACK -------------------------------------------------------------------------------
-
 #[test]
 fn a_repeated_count_or_request_list_of_the_owner_starts_again_from_the_beginning() {
     let mut r = Rig::new();
     assert_eq!(r.ask(&s_count(3)), [v_req(0)]);
     assert_eq!(r.ask(&s_item(0, P0)), [v_req(1)]);
     assert_eq!(r.ask(&s_item(1, P1)), [v_req(2)]);
-    // The count again: staging is gone, item 0 is asked for.
     assert_eq!(r.ask(&s_count(2)), [v_req(0)]);
     assert_eq!(r.ask(&s_item(0, P2)), [v_req(1)]);
     assert_eq!(r.ask(&s_ret(1)), [v_ack_plan(plan_of(&[P2]))]);
     holds(&mut r, &[P2], plan_of(&[P2]));
-    // A repeated request list answers with the count again; item requests go on from there.
     assert_eq!(r.ask(&s_list()), [v_count(2, plan_of(&[P2]))]);
     assert_eq!(r.ask(&s_req(0)), [v_item(0, P2)]);
     assert_eq!(r.ask(&s_list()), [v_count(2, plan_of(&[P2]))]);
-    // A clear from the owner in the middle of an upload ends it.
     assert_eq!(r.ask(&s_count(3)), [v_req(0)]);
     assert_eq!(r.ask(&s_clear()), [v_ack(ACCEPTED)]);
     r.quiet_for(10_000);
@@ -1629,12 +1520,10 @@ fn a_repeated_count_or_request_list_of_the_owner_starts_again_from_the_beginning
 fn a_repeat_of_the_last_item_after_a_commit_gets_the_same_ack_and_changes_nothing() {
     let mut r = Rig::new();
     assert_eq!(upload(&mut r, &[P0, P1, P2]), v_ack_plan(EXAMPLE_PLAN_ID));
-    // Any content: only the owner and the seq count.
     for _ in 0..2 {
         assert_eq!(r.ask(&s_ret(3)), [v_ack_plan(EXAMPLE_PLAN_ID)]);
         assert_eq!(r.ask(&s_item(3, P0)), [v_ack_plan(EXAMPLE_PLAN_ID)]);
     }
-    // Another seq, or another sender: an error.
     assert_eq!(r.ask(&s_item(1, P1)), [v_ack(ERROR)]);
     assert_eq!(
         r.ask(&s_ret(3).from(OTHER)),
@@ -1647,7 +1536,6 @@ fn a_repeat_of_the_last_item_after_a_commit_gets_the_same_ack_and_changes_nothin
     );
     r.quiet_for(10_000);
     holds(&mut r, &[P0, P1, P2], EXAMPLE_PLAN_ID);
-    // Any start message makes it forget (the download above was one).
     assert_eq!(r.ask(&s_ret(3)), [v_ack(ERROR)]);
 }
 
@@ -1662,7 +1550,6 @@ fn a_refusal_at_an_item_is_repeated_for_the_same_item_until_a_start_message() {
     assert_eq!(r.ask(&bad.raw()), [v_ack(UNSUPPORTED_FRAME)]);
     assert_eq!(r.ask(&s_item(1, P1)), [v_ack(UNSUPPORTED_FRAME)]);
     assert_eq!(r.ask(&s_item(0, P0)), [v_ack(ERROR)]);
-    // A start message that is itself refused still makes it forget.
     assert!(matches!(
         r.ask(&s_list_mt(1))[..],
         [Got::Ack {
@@ -1685,16 +1572,12 @@ fn the_memory_of_the_last_upload_is_not_made_by_a_timeout_or_a_cancel() {
     assert_eq!(r.ask(&s_item(0, P0)), [v_ack(ERROR)]);
 }
 
-// ---- link down -----------------------------------------------------------------------------------------------
-
 #[test]
 fn link_down_ends_the_transaction_silently_drops_the_waiting_reply_and_forgets_the_last_upload() {
     let mut r = mid_upload(3);
-    // A reply is waiting in the slot when the link goes down.
     r.send(&s_item(1, P1));
     r.v.link_down();
     r.quiet_for(10_000);
-    // The transaction is gone: another sender can start, and the list is as it was.
     holds(&mut r, &[P0, P1, P2], EXAMPLE_PLAN_ID);
     let mut r = Rig::new();
     three(&mut r);
@@ -1712,8 +1595,6 @@ fn link_down_ends_the_transaction_silently_drops_the_waiting_reply_and_forgets_t
         }]
     );
 }
-
-// ---- the reply slot -------------------------------------------------------------------------------------------
 
 #[test]
 fn a_new_reply_to_the_same_destination_replaces_the_waiting_one() {
@@ -1734,7 +1615,6 @@ fn a_reply_to_another_destination_is_dropped_while_one_waits() {
     r.send_at(2001, &s_req(0));
     r.send_at(2003, &s_count(1).from(OTHER));
     r.run_to(10_000);
-    // The denial is not sent later; the owner's item is.
     assert_eq!(r.take(), [(2005, v_item(0, P0))]);
 }
 
@@ -1751,8 +1631,6 @@ fn at_most_one_mission_message_leaves_per_5_ms() {
     assert_eq!(times, [3005, 3010, 3015]);
 }
 
-// ---- addressing -------------------------------------------------------------------------------------------------
-
 #[test]
 fn a_message_for_another_system_or_component_is_dropped_and_not_answered() {
     let mut r = Rig::new();
@@ -1760,7 +1638,6 @@ fn a_message_for_another_system_or_component_is_dropped_and_not_answered() {
         assert_eq!(r.ask(&s_count(18).to(to)), [], "{to:?}");
         assert_eq!(r.ask(&s_clear().to(to)), []);
     }
-    // 0 means everyone; a frame cut before its target component reads 0 there.
     for to in [(0, 0), (0, 1), (1, 0)] {
         assert_eq!(r.ask(&s_count(18).to(to)), [v_ack(NO_SPACE)], "{to:?}");
     }
@@ -1775,8 +1652,6 @@ fn a_mission_message_from_the_vehicles_own_system_is_ignored() {
     assert_eq!(r.ask(&s_count(18).from((1, 1))), []);
 }
 
-// ---- fault injection ------------------------------------------------------------------------------------------
-
 #[test]
 fn every_nth_mission_frame_to_the_vehicle_can_be_lost() {
     let mut r = Rig::with(SimConfig {
@@ -1789,7 +1664,6 @@ fn every_nth_mission_frame_to_the_vehicle_can_be_lost() {
         r.send_at(i * 100, &s_clear());
         r.run_to(i * 100 + 20);
         answered.push(!r.take().is_empty());
-        // A frame for another vehicle is not counted.
         r.send_at(i * 100 + 50, &s_clear().to((2, 1)));
         r.run_to(i * 100 + 70);
         assert_eq!(r.take(), []);
@@ -1811,13 +1685,11 @@ fn every_nth_mission_frame_from_the_vehicle_can_be_lost_and_still_takes_a_sequen
     }
     seen.extend(std::mem::take(&mut r.seen));
     assert_eq!(seen.len(), 3);
-    // The boot text had sequence 0; the ACKs 1, 3, 5 were sent and 2, 4, 6 were lost.
     assert_eq!(seen.iter().map(|s| s.1).collect::<Vec<_>>(), [1, 3, 5]);
 }
 
 #[test]
 fn a_lost_request_starts_its_timer_all_the_same() {
-    // The 2nd frame the vehicle sends is lost: request 1. Its retry comes 1500 ms after the hand-over.
     let mut r = Rig::with(SimConfig {
         streams: Vec::new(),
         drop_mission_tx_every: 2,

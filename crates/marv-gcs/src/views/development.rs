@@ -1,7 +1,3 @@
-//! Development view: a guided page for simulated flight. The real board flies a drone that only exists in
-//! `marv-hil`; the page finds the board's image, flashes it, sets the vehicle and the wind, opens Gazebo, starts and
-//! flies the simulation and runs the test scripts. The work is in `crate::development`.
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,8 +9,8 @@ use super::actions::{self, Confirm};
 use super::{View, ViewCtx};
 use crate::connection;
 use crate::development::{
-    self, Control, Development, EnvReport, FlashResult, GRAVITY, Health, Image, LinkSeen,
-    MAX_LEVEL, PRESETS, Phase, Run, Status, Summary, Tail,
+    self, Control, Development, EnvReport, FlashResult, GRAVITY_MPS2, Health, Image, LinkSeen,
+    MAX_LEVEL_COUNT, PRESETS, Phase, Run, Status, Summary, Tail,
 };
 use crate::{status, theme};
 
@@ -112,15 +108,15 @@ impl View for DevelopmentView {
         self.follow_link(ui.ctx(), cx, now);
         let dev = &mut self.development;
         intro(ui, dev);
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         board(ui, dev, cx, &mut self.confirm, clock, now);
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         vehicle(ui, dev, cx.state);
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         gazebo(ui, dev);
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         fly(ui, dev, cx.state, now);
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         tests(ui, dev, now);
     }
 }
@@ -321,7 +317,7 @@ fn board(
             };
             let seconds = dev.flash.elapsed(now).as_secs_f64();
             ui.add(
-                egui::ProgressBar::new(dev.flash.progress(now))
+                egui::ProgressBar::new(dev.flash.progress_frac(now))
                     .desired_width(520.0)
                     .text(format!(
                         "{stage}: {seconds:.0} s of about {:.0} s",
@@ -443,8 +439,8 @@ fn link_row(ui: &mut egui::Ui, dev: &mut Development, cx: &ViewCtx, now: Instant
 pub fn env_text(report: &EnvReport) -> String {
     format!(
         "mass {:.3} kg, motor strength {:.0} %, wind {:.1} m/s from the {} ({:.0}°), gusts {:.1} m/s",
-        report.mass_kg,
-        report.thrust_gain * 100.0,
+        report.mass_kg_meas,
+        report.thrust_gain_ratio * 100.0,
         report.wind_mps,
         development::compass_word(report.wind_from_deg),
         report.wind_from_deg,
@@ -456,14 +452,14 @@ fn hover_ref_n(state: &VehicleState) -> Option<f64> {
     state
         .params
         .value("HOV_REF_N")
-        .map(|value| value.as_f64())
+        .map(|value| value.as_f64_meas())
         .filter(|n| n.is_finite())
 }
 
 fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
     theme::section(ui, "3 · Vehicle and environment", |ui| {
         ui.horizontal_wrapped(|ui| {
-            match dev.card_kg {
+            match dev.card_kg_meas {
                 Some(card) => {
                     ui.label(format!("Base mass from the vehicle card: {card:.3} kg"));
                 }
@@ -482,13 +478,13 @@ fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Presets");
             for preset in PRESETS {
-                let selected = preset.selected(&dev.env, dev.card_kg);
+                let selected = preset.selected(&dev.env, dev.card_kg_meas);
                 if ui
                     .selectable_label(selected, preset.name)
                     .on_hover_text(preset.tip)
                     .clicked()
                 {
-                    preset.apply(&mut dev.env, dev.card_kg);
+                    preset.apply(&mut dev.env, dev.card_kg_meas);
                 }
             }
         });
@@ -496,8 +492,8 @@ fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
             let named = ui.label("Extra payload");
             ui.add(
                 egui::Slider::new(
-                    &mut dev.env.payload_kg,
-                    development::PAYLOAD_KG.0..=development::PAYLOAD_KG.1,
+                    &mut dev.env.payload_kg_meas,
+                    development::PAYLOAD_MIN_KG_MEAS..=development::PAYLOAD_MAX_KG_MEAS,
                 )
                 .suffix(" kg")
                 .fixed_decimals(3)
@@ -509,32 +505,33 @@ fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
                 "Weight added at the drone's centre; below zero makes it lighter (a smaller battery, say).",
             );
         });
-        if let Some(card) = dev.card_kg {
-            let total = dev.env.total_kg(card);
+        if let Some(card) = dev.card_kg_meas {
+            let total = dev.env.total_kg_meas(card);
             let change = (total / card - 1.0) * 100.0;
             let reference = hover_ref_n(state).map_or_else(String::new, |n| {
                 format!("; the board's hover reference is {n:.2} N")
             });
             ui.label(theme::value(format!(
                 "Total mass {total:.3} kg ({change:+.0} % against the card): hovering takes {:.2} N{reference}",
-                total * GRAVITY
+                total * GRAVITY_MPS2
             )));
         }
         ui.horizontal(|ui| {
             let named = ui.label("Motor and propeller strength");
-            let mut percent = dev.env.thrust_gain * 100.0;
+            let mut percent = dev.env.thrust_gain_ratio * 100.0;
             let response = ui
                 .add(
                     egui::Slider::new(
                         &mut percent,
-                        development::THRUST_GAIN.0 * 100.0..=development::THRUST_GAIN.1 * 100.0,
+                        development::THRUST_GAIN_MIN_RATIO * 100.0
+                            ..=development::THRUST_GAIN_MAX_RATIO * 100.0,
                     )
                     .suffix(" %")
                     .fixed_decimals(0),
                 )
                 .labelled_by(named.id);
             if response.changed() {
-                dev.env.thrust_gain = percent.round() / 100.0;
+                dev.env.thrust_gain_ratio = percent.round() / 100.0;
             }
             help(
                 ui,
@@ -549,7 +546,7 @@ fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
                     ui.add(
                         egui::Slider::new(
                             &mut dev.env.wind_mps,
-                            development::WIND_MPS.0..=development::WIND_MPS.1,
+                            development::WIND_MIN_MPS..=development::WIND_MAX_MPS,
                         )
                         .suffix(" m/s")
                         .fixed_decimals(1),
@@ -580,7 +577,7 @@ fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
                     ui.add(
                         egui::Slider::new(
                             &mut dev.env.gust_mps,
-                            development::GUST_MPS.0..=development::GUST_MPS.1,
+                            development::GUST_MIN_MPS..=development::GUST_MAX_MPS,
                         )
                         .suffix(" m/s")
                         .fixed_decimals(1),
@@ -726,7 +723,7 @@ fn start_reason(dev: &Development) -> Option<&'static str> {
 
 pub fn phase_line(
     phase: Phase,
-    left: Option<f64>,
+    left_s: Option<f64>,
     control: Control,
     complaint: Option<&str>,
 ) -> (String, egui::Color32) {
@@ -739,11 +736,11 @@ pub fn phase_line(
             "Starting: the board restarts and comes back on USB (a few seconds)…".to_string(),
             status::YELLOW,
         ),
-        Phase::Settling(_) => (
+        Phase::Settling { .. } => (
             format!(
                 "The drone sits on the ground while the board's sensors settle: {:.0} s left. The controls unlock \
                  when it is ready.",
-                left.unwrap_or(0.0).ceil()
+                left_s.unwrap_or(0.0).ceil()
             ),
             status::YELLOW,
         ),
@@ -800,13 +797,13 @@ fn fly(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState, now: Inst
         if fly_run || dev.queued == Some(Run::Fly) {
             let (text, colour) = phase_line(
                 dev.hil.state.phase,
-                dev.hil.state.settle_left(now),
+                dev.hil.state.settle_left_s(now),
                 Control::Transmitter,
                 dev.hil.state.complaint.as_deref(),
             );
             state_line(ui, colour, &text);
-            if let (Phase::Settling(total), Some(left)) =
-                (dev.hil.state.phase, dev.hil.state.settle_left(now))
+            if let (Phase::Settling { before_rc_s: total }, Some(left)) =
+                (dev.hil.state.phase, dev.hil.state.settle_left_s(now))
                 && total > 0.0
             {
                 ui.add(
@@ -828,7 +825,7 @@ fn fly(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState, now: Inst
             && !running
             && let Some(summary) = dev.hil.state.summary.clone()
         {
-            ui.add_space(theme::GAP);
+            ui.add_space(theme::GAP_MEAS);
             ui.label(theme::title_text("How the last flight went"));
             summary_table(ui, "development_fly_summary", &summary);
         }
@@ -876,7 +873,7 @@ fn health_colour(health: Health) -> egui::Color32 {
 
 pub fn link_words(status: &Status) -> (String, Health) {
     let rate = development::rate_health(status.motors_per_s);
-    let (delay, health) = match status.rtt_us {
+    let (delay, health) = match status.rtt_us_meas {
         Some(us) => (
             format!("delay {}", development::ms(us)),
             rate.max(development::delay_health(us)),
@@ -897,9 +894,9 @@ pub fn link_words(status: &Status) -> (String, Health) {
 fn readout(ui: &mut egui::Ui, status: &Status) {
     ui.label(theme::title_text("The simulated drone now"));
     let outputs = status
-        .levels
+        .levels_count
         .iter()
-        .map(|level| format!("{:.0} %", level / MAX_LEVEL * 100.0))
+        .map(|level| format!("{:.0} %", level / MAX_LEVEL_COUNT * 100.0))
         .collect::<Vec<_>>()
         .join(" · ");
     egui::Grid::new("development_readout")
@@ -949,18 +946,18 @@ fn readout(ui: &mut egui::Ui, status: &Status) {
 }
 
 fn hover(ui: &mut egui::Ui, dev: &Development, state: &VehicleState) {
-    ui.add_space(theme::GAP);
+    ui.add_space(theme::GAP_MEAS);
     ui.label(theme::title_text("Hover reference (adaptive thrust)"));
     match hover_ref_n(state) {
         Some(n) => {
-            let source = match state.params.value("HOV_REF_SRC").map(|v| v.as_f64()) {
+            let source = match state.params.value("HOV_REF_SRC").map(|v| v.as_f64_meas()) {
                 Some(1.0) => "learned",
                 Some(2.0) => "seeded by hand",
                 _ => "the default from the card",
             };
             ui.label(theme::value(format!(
                 "{n:.2} N: the thrust that holds {:.3} kg ({source})",
-                n / GRAVITY
+                n / GRAVITY_MPS2
             )));
         }
         None => {
@@ -969,17 +966,17 @@ fn hover(ui: &mut egui::Ui, dev: &Development, state: &VehicleState) {
             ));
         }
     }
-    if let Some(card) = dev.card_kg {
+    if let Some(card) = dev.card_kg_meas {
         let total = dev
             .hil
             .state
             .env
             .as_ref()
             .filter(|_| dev.hil.running())
-            .map_or_else(|| dev.env.total_kg(card), |report| report.mass_kg);
+            .map_or_else(|| dev.env.total_kg_meas(card), |report| report.mass_kg_meas);
         ui.label(theme::value(format!(
             "The simulated drone weighs {total:.3} kg and needs {:.2} N to hover.",
-            total * GRAVITY
+            total * GRAVITY_MPS2
         )));
     }
     ui.label(theme::muted(HOVER_EXPLAINED));
@@ -1052,7 +1049,7 @@ fn tests(ui: &mut egui::Ui, dev: &mut Development, now: Instant) {
                     ui.label(&info.about);
                     ui.label(theme::muted(format!(
                         "about {:.0} s",
-                        info.seconds + RESTART_S
+                        info.duration_s + RESTART_S
                     )))
                     .on_hover_text(
                         "The script's own length plus the board restart and settling time",
@@ -1082,7 +1079,12 @@ fn tests(ui: &mut egui::Ui, dev: &mut Development, now: Instant) {
         if dev.hil.running() {
             let (text, colour) = match dev.hil.state.phase {
                 Phase::Ready => (format!("{title} is flying…"), status::GREEN),
-                phase => phase_line(phase, dev.hil.state.settle_left(now), Control::Sticks, None),
+                phase => phase_line(
+                    phase,
+                    dev.hil.state.settle_left_s(now),
+                    Control::Sticks,
+                    None,
+                ),
             };
             state_line(ui, colour, &text);
             if let Some(status) = dev.hil.state.status.clone() {

@@ -33,7 +33,6 @@ fn start() -> Server {
     }
 }
 
-/// Counts of HEARTBEAT and HIGHRES_IMU messages (25 Hz) decoded from a connection so far.
 #[derive(Default)]
 struct Seen {
     heartbeats: usize,

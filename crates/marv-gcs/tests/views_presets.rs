@@ -1,6 +1,3 @@
-//! Headless test of the "Sensor presets" section of the Devices tab with a hand-built parameter table
-//! (`docs/link-contract.md` section 13).
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -26,7 +23,7 @@ const NOT_SAVED: &str = "Applied in RAM; not saved to flash";
 fn put(table: &mut ParamTable, name: &str, value: Value) {
     let (kind, raw) = match value {
         Value::I32(v) => (ParamType::I32, v.to_le_bytes()),
-        Value::F32(v) => (ParamType::F32, v.to_le_bytes()),
+        Value::F32 { value_meas: v } => (ParamType::F32, v.to_le_bytes()),
     };
     let index = table.params.len() as u16;
     table.params.insert(
@@ -40,7 +37,6 @@ fn put(table: &mut ParamTable, name: &str, value: Value) {
     );
 }
 
-/// The fields of `sensor` at the values of preset `id`.
 fn set_sensor(table: &mut ParamTable, sensor: &Sensor, id: i32) {
     if let Some(p) = preset(sensor, id) {
         for (field, value) in sensor.fields.iter().zip(p.values) {
@@ -49,7 +45,6 @@ fn set_sensor(table: &mut ParamTable, sensor: &Sensor, id: i32) {
     }
 }
 
-/// A complete list with every sensor at preset 1 (the firmware defaults).
 fn loaded() -> ParamTable {
     let mut table = ParamTable {
         fetch: FetchStatus::Complete,
@@ -131,7 +126,6 @@ impl Rig {
         self.harness.query_all_by_label_contains(text).count()
     }
 
-    /// The `n`th node with this exact label (cards in order IMU1, IMU2, BARO, MAG, GNSS).
     fn nth<'a>(&'a self, label: &'a str, n: usize) -> egui_kittest::Node<'a> {
         self.harness
             .get_all_by_label(label)
@@ -155,7 +149,6 @@ impl Rig {
             .expect("a drop-down per card")
     }
 
-    /// Choose `name` in the drop-down of card `card`.
     fn pick(&mut self, card: usize, name: &str) {
         self.combo(card).click();
         self.harness.run();
@@ -208,7 +201,6 @@ fn five_cards_show_the_crates_names_summaries_and_physical_values() {
         assert!(rig.has(title), "{title}");
     }
     assert_eq!(rig.harness.get_all_by_role(Role::ComboBox).count(), 5);
-    // IMU: the accelerometer's second value and the model tag; BARO: the altitude.
     assert!(rig.has("Low noise: 0.078 dps, 1.61 mg (model)"));
     assert!(rig.has("Accel range: 16 g"));
     assert!(rig.has("Light load: 14400 B/s"));
@@ -234,19 +226,17 @@ fn the_open_picker_offers_the_crates_presets_and_never_custom() {
     assert!(rig.harness.query_by_label(CUSTOM_TEXT).is_none());
 }
 
-/// The `SetParam` commands sent so far, as (name, number).
 fn writes_of(rig: &Rig) -> Vec<(String, f64)> {
     rig.commands
         .borrow()
         .iter()
         .filter_map(|c| match c {
-            Command::SetParam { name, value } => Some((name.clone(), value.as_f64())),
+            Command::SetParam { name, value } => Some((name.clone(), value.as_f64_meas())),
             _ => None,
         })
         .collect()
 }
 
-/// The vehicle answers a write: the echo confirms it (the value is in the table, the write is gone).
 fn echo(rig: &mut Rig, name: &str, value: Value) {
     rig.update(|s| {
         put(&mut s.params, name, value);
@@ -254,11 +244,10 @@ fn echo(rig: &mut Rig, name: &str, value: Value) {
     });
 }
 
-/// The session has taken a write up: it is pending.
 fn pending(rig: &mut Rig, name: &str, value: Value) {
     let sent = match value {
         Value::I32(v) => ParamValue::I32(v),
-        Value::F32(v) => ParamValue::F32(v),
+        Value::F32 { value_meas: v } => ParamValue::F32 { value_meas: v },
     };
     rig.update(|s| {
         s.params
@@ -275,8 +264,6 @@ fn baro_smooth_from_balanced_sends_exactly_the_changed_fields_down_first_and_app
     assert!(rig.commands.borrow().is_empty(), "choosing sends nothing");
     assert!(rig.has("Smooth: not applied"));
     rig.click_nth("Apply", BARO_CARD);
-    // Balanced 50 Hz x16/x2 IIR 0/0 to Smooth 25 Hz x32/x2 IIR 3/0: the ODR goes down, the OSR_P and
-    // the IIR_P go up, OSR_T and IIR_T stay.
     assert_eq!(
         writes_of(&rig),
         [
@@ -306,7 +293,7 @@ fn storage_record(started: Duration, status: CommandStatus) -> CommandRecord {
     CommandRecord {
         command: 245,
         name: None,
-        params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         status,
         sends: 1,
         started,
@@ -327,7 +314,6 @@ fn applied_baro(rig: &mut Rig) {
 #[test]
 fn save_sends_one_command_245_and_the_line_clears_only_on_an_accepted_save_after_the_apply() {
     let mut rig = Rig::new(Access::Configure, loaded());
-    // An accepted save from before the Apply does not count.
     rig.update(|s| {
         s.command = Some(storage_record(
             Duration::from_secs(1),
@@ -379,7 +365,6 @@ fn a_refused_write_names_the_field_and_the_card_shows_what_the_values_now_match(
         pending(&mut rig, name, Value::I32(value));
     }
     echo(&mut rig, "BARO_ODR_HZ", Value::I32(25));
-    // The vehicle keeps OSR_P 16 and takes the IIR.
     rig.update(|s| {
         s.params.writes.insert(
             "BARO_OSR_P".to_string(),
@@ -447,13 +432,16 @@ fn mag_ultra_low_noise_from_balanced_writes_the_odr_down_then_the_averaging_up()
     );
     assert!(matches!(
         &rig.commands.borrow()[0],
-        Command::SetParam { value: ParamValue::F32(v), .. } if *v == 50.0
+        Command::SetParam { value: ParamValue::F32 { value_meas: v }, .. } if *v == 50.0
     ));
-    echo(&mut rig, "MAG_ODR_HZ", Value::F32(50.0));
+    echo(&mut rig, "MAG_ODR_HZ", Value::F32 { value_meas: 50.0 });
     assert!(!rig.has(NOT_SAVED));
     echo(&mut rig, "MAG_AVG", Value::I32(8));
     assert!(rig.has(NOT_SAVED));
-    assert!(matches!(preset(&MAG, 4).unwrap().values[0], Value::F32(_)));
+    assert!(matches!(
+        preset(&MAG, 4).unwrap().values[0],
+        Value::F32 { value_meas: _ }
+    ));
 }
 
 #[test]
@@ -483,7 +471,7 @@ fn a_running_calibration_disables_apply() {
     rig.update(|s| {
         s.command = Some(CommandRecord {
             command: 241,
-            params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ..storage_record(started, CommandStatus::Waiting)
         });
     });
@@ -512,13 +500,15 @@ fn commands_of(rig: &Rig) -> Vec<(u32, f32)> {
         .borrow()
         .iter()
         .filter_map(|c| match c {
-            Command::SendCommand { command, params } => Some((*command as u32, params[0])),
+            Command::SendCommand {
+                command,
+                params_meas: params,
+            } => Some((*command as u32, params[0])),
             _ => None,
         })
         .collect()
 }
 
-/// IMU1 "Smooth" applied and echoed: the card shows Pending.
 fn pending_imu1(rig: &mut Rig) {
     rig.pick(IMU1_CARD, "Smooth");
     rig.click_nth("Apply", IMU1_CARD);
@@ -530,7 +520,6 @@ fn imu_smooth_sends_the_three_fields_then_pending_and_no_command_until_save_and_
     let mut rig = Rig::new(Access::Configure, loaded());
     rig.pick(IMU1_CARD, "Smooth");
     rig.click_nth("Apply", IMU1_CARD);
-    // Flight +-16 g, 2000 dps, 800 Hz to Smooth +-8 g, 1000 dps, 400 Hz: all three go down.
     assert_eq!(
         writes_of(&rig),
         [
@@ -549,7 +538,6 @@ fn imu_smooth_sends_the_three_fields_then_pending_and_no_command_until_save_and_
     assert!(rig.harness.query_by_label("Save to flash").is_none());
     assert_eq!(rig.sent().len(), 3, "nothing is sent by showing it");
     assert!(commands_of(&rig).is_empty(), "0 COMMAND_LONG so far");
-    // One click arms, the second sends 245 only.
     rig.click_nth(SAVE_AND_REBOOT, 0);
     assert!(commands_of(&rig).is_empty(), "the first click only arms");
     rig.click_nth(&format!("Confirm: {SAVE_AND_REBOOT}"), 0);
@@ -769,11 +757,9 @@ fn custom_fields_are_edited_one_set_per_changed_field_marked_for_the_imu_and_ref
     assert!(rig.has("refused: vehicle uses 16"));
 }
 
-/// The Devices and the Parameters views of one registry, over one table.
 struct Pair {
     devices: Harness<'static>,
     params: Harness<'static>,
-    /// Everything either view sent.
     sent: Shared<Vec<Command>>,
 }
 
@@ -828,7 +814,6 @@ fn the_active_preset_is_the_one_whose_values_all_equal_the_vehicles_else_custom(
             assert_eq!(rig.shown(card), p.name, "{} {}", sensor.fields[0], p.name);
             assert!(!rig.combo(card).accesskit_node().is_disabled());
         }
-        // One field off its preset's value: no preset matches.
         let mut params = loaded();
         put(&mut params, sensor.fields[0], Value::I32(3));
         let rig = Rig::new(Access::Configure, params);
@@ -840,7 +825,13 @@ fn the_active_preset_is_the_one_whose_values_all_equal_the_vehicles_else_custom(
 #[test]
 fn a_mag_odr_equal_numerically_counts_as_the_preset() {
     let mut params = loaded();
-    put(&mut params, "MAG_ODR_HZ", Value::F32(100.000_001));
+    put(
+        &mut params,
+        "MAG_ODR_HZ",
+        Value::F32 {
+            value_meas: 100.000_001,
+        },
+    );
     let rig = Rig::new(Access::Configure, params);
     assert_eq!(rig.shown(3), "Balanced");
 }
@@ -866,15 +857,6 @@ fn custom_is_shown_read_only_with_the_picker_usable_and_an_unloaded_list_says_so
     assert!(rig.harness.query_by_label("Apply").is_none());
 }
 
-// The chart geometry.
-
-/// Five axes, radius 100 about (200, 150); the score set 100, 20, 100, 100, 100 is not convex.
-/// Spoke i points at angle -90 deg + 72 deg * i from the +x axis (y down): the unit vectors are
-/// (0, -1), (0.95106, -0.30902), (0.58779, 0.80902), (-0.58779, 0.80902), (-0.95106, -0.30902).
-/// Vertices: (200, 50); 20 % of the second spoke: (200 + 19.021, 150 - 6.180); (258.779, 230.902);
-/// (141.221, 230.902); (104.894, 119.098).
-/// The polygon is the sum of five triangles from the centre, each 0.5 * r_i * r_(i+1) * sin 72 deg
-/// (sin 72 deg = 0.95106): 0.5 * 0.95106 * (2000 + 2000 + 10000 + 10000 + 10000) = 16167.96.
 fn pentagon() -> Vec<egui::Pos2> {
     presets::radar_vertices(&[100, 20, 100, 100, 100], pos2(200.0, 150.0), 100.0)
 }
@@ -892,7 +874,6 @@ fn the_radar_polygon_has_one_vertex_per_spoke_at_its_score() {
     assert!(near(v[2], 258.779, 230.902), "{:?}", v[2]);
     assert!(near(v[3], 141.221, 230.902), "{:?}", v[3]);
     assert!(near(v[4], 104.894, 119.098), "{:?}", v[4]);
-    // A diamond: right, down, left of a top vertex at score 0 is the centre itself.
     let d = presets::radar_vertices(&[100, 50, 0, 100], pos2(0.0, 0.0), 80.0);
     assert!(near(d[0], 0.0, -80.0) && near(d[1], 40.0, 0.0));
     assert!(near(d[2], 0.0, 0.0) && near(d[3], -80.0, 0.0));
@@ -993,7 +974,6 @@ fn the_parameters_tab_shows_governed_fields_read_only_with_a_note_until_the_debu
     );
 }
 
-/// A parameter file that stages `BARO_ODR_HZ` 25 (a governed field) and `BATT_CAP` (not governed).
 fn staged_file() -> String {
     let path = std::env::temp_dir().join(format!("marv_s1c_load_{}.param", std::process::id()));
     std::fs::write(&path, "BARO_ODR_HZ,25\nBATT_CAP,2200\n").expect("write the file");
@@ -1033,7 +1013,6 @@ fn a_loaded_file_cannot_write_a_governed_field_while_the_debug_switch_is_off() {
         put(&mut t, "BATT_CAP", Value::I32(1000));
         t
     };
-    // Switch off: only the non-governed value goes out, and the tab says the other was held back.
     let mut off = pair(table());
     load_and_write(&mut off, &path);
     assert!(
@@ -1044,7 +1023,6 @@ fn a_loaded_file_cannot_write_a_governed_field_while_the_debug_switch_is_off() {
     off.params.get_by_label("Write changes (1)").click();
     off.params.run();
     assert_eq!(set_params(&off), ["BATT_CAP=2200"]);
-    // Switch on: the same Load sends both; the vehicle's lock may refuse the field.
     let mut on = pair(table());
     on.devices.get_by_label(DEBUG_TEXT).click();
     on.devices.run();
@@ -1056,7 +1034,6 @@ fn a_loaded_file_cannot_write_a_governed_field_while_the_debug_switch_is_off() {
     let _ = std::fs::remove_file(path);
 }
 
-/// A label: the name of its sensor, its text, its rect, the chart's rect, the radius.
 type Label = (&'static str, &'static str, egui::Rect, egui::Rect, f32);
 
 #[test]
@@ -1077,7 +1054,7 @@ fn every_axis_label_of_every_chart_lies_inside_the_chart_area_and_the_radius_sta
                         name,
                         *rect,
                         response.rect,
-                        g.radius,
+                        g.radius_meas,
                     ));
                 }
             }

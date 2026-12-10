@@ -1,18 +1,9 @@
-//! The RC mapping of `docs/link-contract.md` section 12 as the simulated vehicle does it: the 44 RC
-//! parameters and MANUAL_CONTROL computed from RC_CHANNELS and those parameters with the two formulas
-//! of the contract (an angle for roll, pitch and yaw, a range for throttle). This is the only place in
-//! this repository where the formulas exist: the ground station only shows what MANUAL_CONTROL carries.
-
 use mavlink::dialects::common::{MANUAL_CONTROL_DATA, RC_CHANNELS_DATA};
 
 use crate::params::{ParamValue, SimParam};
 
-/// The channels that have calibration parameters.
 pub const MAPPED_CHANNELS: usize = 8;
 
-/// The 44 parameters of the RC block in the contract's order: for n = 1 to 8 `RCn_MIN`, `RCn_TRIM`,
-/// `RCn_MAX`, `RCn_REVERSED`, `RCn_DZ`; then `RCMAP_ROLL`, `RCMAP_PITCH`, `RCMAP_THROTTLE`, `RCMAP_YAW`.
-/// Each is an INT32.
 pub(crate) fn rc_params() -> Vec<SimParam> {
     let mut params = Vec::with_capacity(MAPPED_CHANNELS * 5 + 4);
     for n in 1..=MAPPED_CHANNELS {
@@ -37,7 +28,6 @@ pub(crate) fn rc_params() -> Vec<SimParam> {
     params
 }
 
-/// The default and the range (inclusive) of an RC parameter; `None` for any other name.
 fn default_and_range(name: &str) -> Option<(i32, (i32, i32))> {
     if let Some(function) = name.strip_prefix("RCMAP_") {
         let default = match function {
@@ -65,23 +55,18 @@ fn default_and_range(name: &str) -> Option<(i32, (i32, i32))> {
     }
 }
 
-/// Whether `value` is outside the range of the RC parameter `name`. Any other parameter has no range
-/// in the simulator.
 pub(crate) fn out_of_range(name: &str, value: i32) -> bool {
     default_and_range(name).is_some_and(|(_, (low, high))| !(low..=high).contains(&value))
 }
 
-/// `round(1000 v)`, halves away from zero.
 fn per_mille(v: f32) -> i16 {
     (v * 1000.0).round() as i16
 }
 
-/// `min(max(x, low), high)` for any `low` and `high`: no panic when `low > high`.
 fn limit(x: i32, low: i32, high: i32) -> i32 {
     x.max(low).min(high)
 }
 
-/// Roll, pitch or yaw (ArduPilot `pwm_to_angle_dz_trim` divided by `high_in`): -1000 to 1000.
 pub fn angle(pwm: u16, min: i32, trim: i32, max: i32, reversed: bool, dz: i32) -> i16 {
     if max <= min {
         return 0;
@@ -99,7 +84,6 @@ pub fn angle(pwm: u16, min: i32, trim: i32, max: i32, reversed: bool, dz: i32) -
     per_mille(v.clamp(-1.0, 1.0))
 }
 
-/// Throttle (ArduPilot `pwm_to_range_dz`, `TRIM` unused): 0 to 1000.
 pub fn throttle(pwm: u16, min: i32, max: i32, reversed: bool, dz: i32) -> i16 {
     if max <= min {
         return 0;
@@ -117,7 +101,6 @@ pub fn throttle(pwm: u16, min: i32, max: i32, reversed: bool, dz: i32) -> i16 {
     per_mille(v.clamp(0.0, 1.0))
 }
 
-/// The microseconds of channel 1 to 16 of an RC_CHANNELS.
 pub fn channels_of(d: &RC_CHANNELS_DATA) -> [u16; 16] {
     [
         d.chan1_raw,
@@ -139,9 +122,6 @@ pub fn channels_of(d: &RC_CHANNELS_DATA) -> [u16; 16] {
     ]
 }
 
-/// The MANUAL_CONTROL of `channels` (microseconds of channel 1 to 16) with the vehicle's RC parameters
-/// read through `param`. `None` when the vehicle has no RC parameters (no `RC1_MIN`) or a map or a
-/// parameter is missing or not an INT32: the vehicle then sends no MANUAL_CONTROL.
 pub fn manual_control(
     system_id: u8,
     channels: &[u16; 16],

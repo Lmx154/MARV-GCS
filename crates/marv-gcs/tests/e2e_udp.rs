@@ -1,6 +1,3 @@
-//! End to end over the UDP link: the real transport, MAVLink layer and session against a peer that
-//! plays a vehicle with hand-built heartbeat frames. `gcs-sim` only listens on TCP and is not used.
-
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -14,7 +11,6 @@ struct Rig {
     vehicle: UdpSocket,
     encoder: Encoder,
     deframer: Deframer,
-    /// Systems and components of every heartbeat that reached the vehicle.
     heartbeats: Vec<(u8, u8)>,
 }
 
@@ -62,7 +58,6 @@ impl Rig {
         self.vehicle.send_to(&bytes, self.bind).unwrap();
     }
 
-    /// Collects what the station sent to the vehicle for up to `span`.
     fn listen(&mut self, span: Duration) {
         let end = Instant::now() + span;
         let mut buf = [0u8; 2048];
@@ -79,7 +74,6 @@ impl Rig {
         }
     }
 
-    /// Sends a vehicle heartbeat every 100 ms until `done` holds or `limit` passes.
     fn until(&mut self, limit: Duration, done: impl Fn(&Rig) -> bool) -> bool {
         let end = Instant::now() + limit;
         while Instant::now() < end {
@@ -124,7 +118,6 @@ fn nothing_is_sent_to_a_vehicle_that_has_not_spoken_yet() {
     assert_eq!(rig.status(), LinkStatus::Connecting);
 }
 
-/// Negative control: if the reader returned `Ok(0)` for an empty datagram the session would close.
 #[test]
 fn empty_datagrams_do_not_close_the_session() {
     let mut rig = Rig::start();

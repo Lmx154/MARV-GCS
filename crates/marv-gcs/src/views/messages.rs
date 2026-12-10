@@ -1,5 +1,3 @@
-//! Messages view: every message that arrives, its fields, and a plot of any numeric field.
-
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use gcs_mavlink::services::messages::{
@@ -12,7 +10,6 @@ use crate::theme;
 
 const ROW_HEIGHT: f32 = 20.0;
 const TABLE_HEIGHT: f32 = 220.0;
-/// The plot's height: the page scrolls, so the available height is not a size to fill.
 const PLOT_HEIGHT: f32 = 300.0;
 const FIELDS_WIDTH: f32 = 300.0;
 
@@ -21,7 +18,6 @@ pub struct Messages {
     choice: Choice,
 }
 
-/// What the user chose.
 #[derive(Default)]
 struct Choice {
     selected: Option<MessageKey>,
@@ -51,10 +47,10 @@ impl View for Messages {
                 table(ui, cx, choice, table_height);
             }
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let window = plot::window_selector(ui, "messages");
+            let window = plot::window_selector_s(ui, "messages");
             ui.separator();
             let height = PLOT_HEIGHT;
             ui.horizontal_top(|ui| {
@@ -156,7 +152,7 @@ fn fields(ui: &mut egui::Ui, store: &MessageStore, choice: &mut Choice) {
 
 fn field_row(ui: &mut egui::Ui, key: &MessageKey, field: &Field, choice: &mut Choice) {
     match &field.value {
-        FieldValue::Number(n) => {
+        FieldValue::Number { value_meas: n } => {
             let position = choice
                 .plotted
                 .iter()
@@ -219,7 +215,6 @@ fn series_key(key: &MessageKey, entry: &MessageEntry, field: &str) -> SeriesKey 
     }
 }
 
-/// Up to 6 significant digits, no trailing zeros; `NaN` for NaN.
 fn format_number(n: f64) -> String {
     if n.is_nan() {
         return "NaN".to_string();

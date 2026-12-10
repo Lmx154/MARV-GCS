@@ -1,16 +1,3 @@
-//! Sensor values of the simulated vehicle, each a pure function of the time in milliseconds.
-//!
-//! The simulated board lies still, with a small visible motion so plots are not flat lines.
-//! `time_boot_ms` of every message is `now_ms` (GPS and HIGHRES_IMU `time_usec` is `now_ms * 1000`).
-//!
-//! The default streams are those of the real firmware on its USB port: HEARTBEAT, SYS_STATUS, GPS_RAW_INT
-//! (1 Hz), HIGHRES_IMU (IMU1 as `id` 0, with the magnetometer in `xmag`/`ymag`/`zmag`), SCALED_IMU2 (IMU2, in mG
-//! and mrad/s) and SCALED_PRESSURE (25 Hz), and RC_CHANNELS (5 Hz). [`scaled_imu`] is not a default stream
-//! (the link contract rejects SCALED_IMU: it stops at 32.7 g) but a custom [`SimConfig`](crate::SimConfig)
-//! can still stream it. ATTITUDE (10 Hz) is a test double: the real firmware does not send it yet (an
-//! estimator is being designed); [`attitude`] lets the station's HUD be tested and seen. ESC_STATUS (10 Hz) and
-//! ESC_INFO (1 Hz) are the four ESCs of `docs/link-contract.md` section 14.
-
 use mavlink::MessageData;
 use mavlink::dialects::common::{
     ATTITUDE_DATA, ESC_INFO_DATA, ESC_STATUS_DATA, EscConnectionType, GPS_RAW_INT_DATA, GpsFixType,
@@ -19,52 +6,33 @@ use mavlink::dialects::common::{
     RC_CHANNELS_DATA, SCALED_IMU_DATA, SCALED_IMU2_DATA, SCALED_PRESSURE_DATA, SYS_STATUS_DATA,
 };
 
-/// Mean barometric pressure in hPa.
-pub const PRESSURE_MEAN_HPA: f32 = 1013.25;
-/// Temperature of every sensor in centi-degrees Celsius.
+pub const PRESSURE_MEAN_HPA_MEAS: f32 = 1013.25;
 pub const TEMPERATURE_CDEGC: i16 = 2500;
-/// Latitude in degE7 (47.3977 deg).
 pub const LATITUDE_E7: i32 = 473_977_000;
-/// Longitude in degE7 (8.5456 deg).
 pub const LONGITUDE_E7: i32 = 85_456_000;
-/// Altitude in mm (488 m).
 pub const ALTITUDE_MM: i32 = 488_000;
-/// Battery voltage in mV.
 pub const BATTERY_MV: u16 = 16_000;
-/// Battery current in cA (1.20 A).
 pub const BATTERY_CA: i16 = 120;
-/// RSSI of RC_CHANNELS (0 to 254; 255 is unknown).
 pub const RC_RSSI: u8 = 200;
 
-/// Constant magnetometer reading in mGauss (SCALED_IMU, a stream the real firmware does not send).
 const MAG: [i16; 3] = [210, -30, 420];
-/// Number of HIGHRES_IMU instances: the real firmware sends IMU1 only, as `id` 0.
 pub const HIGHRES_IMU_INSTANCES: u8 = 1;
-/// Standard gravity as the main IMUs measure it, in m/s^2 (z axis, board lying still).
-pub const GRAVITY_MS2: f64 = 9.81;
-/// The magnetic field of a vehicle lying level facing north with the default environment and calibration
-/// ([`crate::mag`]): the World Magnetic Model at the simulator's position, in gauss.
-pub fn mag_gauss() -> [f32; 3] {
+pub const GRAVITY_MPS2: f64 = 9.81;
+pub fn mag_gauss_meas() -> [f32; 3] {
     let env = crate::mag::MagEnvironment::default();
-    let raw = crate::mag::raw_field_ut(&env, &crate::mag::IDENTITY, 0, 0);
-    crate::mag::published_gauss(raw, [0.0; 3], [1.0; 3], [0.0; 3])
+    let raw = crate::mag::raw_field_ut(&env, &crate::mag::IDENTITY_NORM, 0, 0);
+    crate::mag::published_gauss_meas(raw, [0.0; 3], [1.0; 3], [0.0; 3])
 }
-/// Temperature of the sensors that measure it, in degrees Celsius.
-pub const TEMPERATURE_DEGC: f32 = 25.0;
+pub const TEMPERATURE_C: f32 = 25.0;
 
 fn seconds(now_ms: u64) -> f64 {
     now_ms as f64 / 1000.0
 }
 
-/// `amplitude * sin(2 pi freq_hz t + phase)`.
 fn sine(now_ms: u64, amplitude: f64, freq_hz: f64, phase: f64) -> f64 {
     amplitude * (std::f64::consts::TAU * freq_hz * seconds(now_ms) + phase).sin()
 }
 
-/// `[xacc, yacc, zacc, xgyro, ygyro, zgyro]`: accel in mG, gyro in mrad/s.
-///
-/// Accel is (0, 0, -1000) plus sines of 30, 25 and 20 mG at 0.31, 0.47 and 0.23 Hz. Gyro is sines
-/// of 5, 4 and 3 mrad/s at 0.20, 0.35 and 0.15 Hz. `phase` shifts every sine.
 fn imu_motion(now_ms: u64, phase: f64) -> [i16; 6] {
     [
         sine(now_ms, 30.0, 0.31, phase).round() as i16,
@@ -76,28 +44,17 @@ fn imu_motion(now_ms: u64, phase: f64) -> [i16; 6] {
     ]
 }
 
-/// `[xacc, yacc, zacc]` in m/s^2 and `[xgyro, ygyro, zgyro]` in rad/s of an IMU.
-///
-/// Accel is (0, 0, -9.81) plus sines of 0.3, 0.25 and 0.2 m/s^2 at 0.31, 0.47 and 0.23 Hz. Gyro is
-/// sines of 5, 4 and 3 mrad/s (0.005, 0.004, 0.003 rad/s) at 0.20, 0.35 and 0.15 Hz. `phase` (rad)
-/// shifts every sine.
 fn imu_motion_si(now_ms: u64, phase: f64) -> [f64; 6] {
     [
         sine(now_ms, 0.3, 0.31, phase),
         sine(now_ms, 0.25, 0.47, 1.0 + phase),
-        -GRAVITY_MS2 + sine(now_ms, 0.2, 0.23, 2.0 + phase),
+        -GRAVITY_MPS2 + sine(now_ms, 0.2, 0.23, 2.0 + phase),
         sine(now_ms, 0.005, 0.20, 0.5 + phase),
         sine(now_ms, 0.004, 0.35, 1.5 + phase),
         sine(now_ms, 0.003, 0.15, 2.5 + phase),
     ]
 }
 
-/// HIGHRES_IMU as the real firmware sends it: `id` 0 only (IMU1), anything else is `None`. SI units;
-/// `time_usec` is `now_ms * 1000`; acceleration (see `imu_motion_si`: (0, 0, -9.81) m/s^2 plus sines up to
-/// 0.3 m/s^2), rotation (sines of a few mrad/s), temperature 25.0 degC and the magnetic field of
-/// [`mag_gauss`] in `xmag`, `ymag`, `zmag` (the vehicle replaces it with the model of [`crate::mag`] and its
-/// calibration parameters); the pressure fields are NaN and their
-/// `fields_updated` bits clear.
 pub fn highres_imu(id: u8, now_ms: u64) -> Option<HIGHRES_IMU_DATA> {
     use HighresImuUpdatedFlags as F;
     if id != 0 {
@@ -105,7 +62,7 @@ pub fn highres_imu(id: u8, now_ms: u64) -> Option<HIGHRES_IMU_DATA> {
     }
     let nan = f32::NAN;
     let m = imu_motion_si(now_ms, 0.0);
-    let mag = mag_gauss();
+    let mag = mag_gauss_meas();
     Some(HIGHRES_IMU_DATA {
         time_usec: now_ms * 1000,
         xacc: m[0] as f32,
@@ -120,7 +77,7 @@ pub fn highres_imu(id: u8, now_ms: u64) -> Option<HIGHRES_IMU_DATA> {
         abs_pressure: nan,
         diff_pressure: nan,
         pressure_alt: nan,
-        temperature: TEMPERATURE_DEGC,
+        temperature: TEMPERATURE_C,
         fields_updated: F::HIGHRES_IMU_UPDATED_XACC
             | F::HIGHRES_IMU_UPDATED_YACC
             | F::HIGHRES_IMU_UPDATED_ZACC
@@ -135,7 +92,6 @@ pub fn highres_imu(id: u8, now_ms: u64) -> Option<HIGHRES_IMU_DATA> {
     })
 }
 
-/// HEARTBEAT: generic vehicle, generic autopilot, standby, MAVLink version 3.
 pub fn heartbeat() -> HEARTBEAT_DATA {
     HEARTBEAT_DATA {
         custom_mode: 0,
@@ -147,8 +103,6 @@ pub fn heartbeat() -> HEARTBEAT_DATA {
     }
 }
 
-/// SYS_STATUS as the firmware's board sensor fills it: battery 16000 mV and 1.20 A (120 cA), the
-/// remaining percentage unknown (-1), everything else zero.
 pub fn sys_status() -> SYS_STATUS_DATA {
     SYS_STATUS_DATA {
         voltage_battery: BATTERY_MV,
@@ -164,7 +118,6 @@ pub fn sys_status() -> SYS_STATUS_DATA {
     }
 }
 
-/// SCALED_IMU: see [`imu_motion`]; mag is constant (210, -30, 420) mGauss; temperature 2500 cdegC.
 pub fn scaled_imu(now_ms: u64) -> SCALED_IMU_DATA {
     let m = imu_motion(now_ms, 0.0);
     SCALED_IMU_DATA {
@@ -182,9 +135,6 @@ pub fn scaled_imu(now_ms: u64) -> SCALED_IMU_DATA {
     }
 }
 
-/// SCALED_IMU2 as the firmware sends it (IMU2: acceleration in mG, rotation in mrad/s): the motion of
-/// [`scaled_imu`] with every sine shifted by 1.3 rad; the magnetometer fields 0 (IMU2 has none);
-/// temperature 2500 cdegC.
 pub fn scaled_imu2(now_ms: u64) -> SCALED_IMU2_DATA {
     let m = imu_motion(now_ms, 1.3);
     SCALED_IMU2_DATA {
@@ -202,21 +152,16 @@ pub fn scaled_imu2(now_ms: u64) -> SCALED_IMU2_DATA {
     }
 }
 
-/// SCALED_PRESSURE: 1013.25 hPa plus 0.5 hPa sine at 0.1 Hz, 25 degC, temperature_press_diff 0.
 pub fn scaled_pressure(now_ms: u64) -> SCALED_PRESSURE_DATA {
     SCALED_PRESSURE_DATA {
         time_boot_ms: now_ms as u32,
-        press_abs: PRESSURE_MEAN_HPA + sine(now_ms, 0.5, 0.1, 0.0) as f32,
+        press_abs: PRESSURE_MEAN_HPA_MEAS + sine(now_ms, 0.5, 0.1, 0.0) as f32,
         press_diff: 0.0,
         temperature: TEMPERATURE_CDEGC,
         temperature_press_diff: 0,
     }
 }
 
-/// GPS_RAW_INT: 3D fix at 47.3977 N, 8.5456 E, 488 m, 12 satellites, not moving.
-///
-/// Extension fields: `alt_ellipsoid` 488000 mm, `h_acc` 1500 mm, `v_acc` 2500 mm, `vel_acc`
-/// 200 mm/s, `hdg_acc` 0, `yaw` 0.
 pub fn gps_raw_int(now_ms: u64) -> GPS_RAW_INT_DATA {
     GPS_RAW_INT_DATA {
         time_usec: now_ms * 1000,
@@ -238,17 +183,12 @@ pub fn gps_raw_int(now_ms: u64) -> GPS_RAW_INT_DATA {
     }
 }
 
-/// Roll amplitude of [`attitude`] in rad (20 deg) and its frequency in Hz.
 const ROLL_AMPLITUDE: f64 = 0.349;
 const ROLL_HZ: f64 = 0.10;
-/// Pitch amplitude of [`attitude`] in rad (10 deg) and its frequency in Hz.
 const PITCH_AMPLITUDE: f64 = 0.175;
 const PITCH_HZ: f64 = 0.07;
-/// Yaw rate of [`attitude`] in rad/s (about 5.7 deg/s: a turn in 63 s).
 const YAW_RATE: f64 = 0.1;
 
-/// ATTITUDE, a test double: roll 20 deg at 0.10 Hz and pitch 10 deg at 0.07 Hz (sines, the rates are their
-/// derivatives), yaw turning at 0.1 rad/s and wrapped into -pi to pi as MAVLink sends it.
 pub fn attitude(now_ms: u64) -> ATTITUDE_DATA {
     let t = seconds(now_ms);
     let omega = std::f64::consts::TAU;
@@ -264,9 +204,6 @@ pub fn attitude(now_ms: u64) -> ATTITUDE_DATA {
     }
 }
 
-/// RC_CHANNELS as the firmware sends it: 16 channels in microseconds (`chancount` 16, channels 17 and 18
-/// 65535 = not used), `rssi` [`RC_RSSI`]. Channel `n` (1 to 16) is 1500 us plus a sine of up to 400 us
-/// at (0.1 + 0.05 n) Hz, except channel 3 (throttle), which is 1000 us plus 0 to 1000 us.
 pub fn rc_channels(now_ms: u64) -> RC_CHANNELS_DATA {
     let mut ch = [0u16; 16];
     for (i, slot) in ch.iter_mut().enumerate() {
@@ -302,13 +239,9 @@ pub fn rc_channels(now_ms: u64) -> RC_CHANNELS_DATA {
     }
 }
 
-/// DShot exchanges per second of the simulated ESC link.
 pub const ESC_EXCHANGES_PER_SECOND: u64 = 1000;
-/// Invalid exchanges per 1000 for each motor: motor 2 shows 1 %, the others about 0.
 pub const ESC_ERRORS_PER_THOUSAND: [u64; 4] = [1, 10, 0, 2];
 
-/// ESC_STATUS: the motors stopped (rpm 0, as on the real board; a motor test shows rpm, see `vehicle`),
-/// about 15.5 V on a slow wave, no current.
 pub fn esc_status(now_ms: u64) -> ESC_STATUS_DATA {
     let rpm = [0i32; 4];
     let mut voltage = [0f32; 4];
@@ -325,8 +258,6 @@ pub fn esc_status(now_ms: u64) -> ESC_STATUS_DATA {
     }
 }
 
-/// ESC_INFO: all four online, DShot, `counter` advancing 1000 a second modulo 65536, `error_count` rising at
-/// [`ESC_ERRORS_PER_THOUSAND`], temperatures 30 to 45 degC in cdegC.
 pub fn esc_info(now_ms: u64) -> ESC_INFO_DATA {
     let exchanges = now_ms * ESC_EXCHANGES_PER_SECOND / 1000;
     let mut error_count = [0u32; 4];
@@ -349,8 +280,6 @@ pub fn esc_info(now_ms: u64) -> ESC_INFO_DATA {
     }
 }
 
-/// The messages with this id at this time: one (HIGHRES_IMU has one instance, `id` 0). Empty when the
-/// simulator does not produce the message.
 pub fn messages(message_id: u32, now_ms: u64) -> Vec<MavMessage> {
     match message_id {
         HEARTBEAT_DATA::ID => vec![MavMessage::HEARTBEAT(heartbeat())],
@@ -387,7 +316,6 @@ mod tests {
 
     #[test]
     fn imu_at_known_peak() {
-        // x accel is 30 sin(2 pi 0.31 t): the first peak is at t = 1/(4 * 0.31) s.
         let t = (1000.0_f64 / (4.0 * 0.31)).round() as u64;
         let m = scaled_imu(t);
         assert_eq!(m.xacc, 30);
@@ -458,12 +386,11 @@ mod tests {
         assert_close(d.ygyro, 0.003_989_980);
         assert_close(d.zgyro, 0.001_795_416);
         assert_eq!(d.temperature, 25.0);
-        // The magnetometer is no longer a constant: level facing north it reads the model's field here.
         let model = gcs_magcal::wmm::field(
             f64::from(LATITUDE_E7) / 1e7,
             f64::from(LONGITUDE_E7) / 1e7,
             f64::from(ALTITUDE_MM) / 1e3,
-            crate::mag::DECIMAL_YEAR,
+            crate::mag::DECIMAL_YEAR_MEAS,
         )
         .unwrap();
         for (got, want) in [d.xmag, d.ymag, d.zmag].into_iter().zip(model.ned_ut) {
@@ -490,7 +417,6 @@ mod tests {
                 | F::HIGHRES_IMU_UPDATED_TEMPERATURE
         );
         assert_eq!(d.fields_updated.bits(), 0x11FF);
-        // Only IMU1 exists: no second instance, no high-g, no separate magnetometer.
         for id in 1..=4 {
             assert!(highres_imu(id, 0).is_none(), "id {id}");
         }

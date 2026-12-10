@@ -1,5 +1,3 @@
-//! The streaming reader: resynchronisation, truncated tail, progress and cancellation.
-
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -10,29 +8,21 @@ const HEAD1: u8 = 0xA3;
 const HEAD2: u8 = 0x95;
 const FMT_TYPE: u8 = 128;
 const BUFFER: usize = 256 * 1024;
-/// The longest record a FMT can describe (its Length is a u8).
 const MAX_RECORD: usize = 255;
-/// A progress report is made after at least this many bytes since the last one.
 const PROGRESS_STEP: u64 = 256 * 1024;
 
-/// How far a pass has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
-    /// Bytes of the file consumed so far (records, bad bytes and tail).
     pub bytes: u64,
-    /// The size of the file when known.
     pub total: Option<u64>,
 }
 
-/// What a progress callback answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Continue,
     Stop,
 }
 
-/// One record: a borrowed view of the reader's buffer, valid until the next call of
-/// [`Reader::next_record`]. Fields are decoded only when asked for.
 #[derive(Clone, Copy)]
 pub struct Record<'a> {
     format: &'a Format,
@@ -53,12 +43,10 @@ impl<'a> Record<'a> {
         self.format
     }
 
-    /// The column names, as the FMT gave them.
     pub fn columns(&self) -> &'a [String] {
         &self.format.columns
     }
 
-    /// The number of fields.
     pub fn len(&self) -> usize {
         self.format.field_count()
     }
@@ -67,39 +55,32 @@ impl<'a> Record<'a> {
         self.len() == 0
     }
 
-    /// Offset of the record's first byte (`A3`) in the file.
     pub fn offset(&self) -> u64 {
         self.offset
     }
 
-    /// The field at `index`.
     pub fn value(&self, index: usize) -> Option<Value<'a>> {
         self.format.value(self.payload, index)
     }
 
-    /// The field in the column called `name`.
     pub fn get(&self, name: &str) -> Option<Value<'a>> {
         self.value(self.format.column_index(name)?)
     }
 
-    /// The numeric field at `index` after scaling; `None` for a string, an array or no such field.
-    pub fn number(&self, index: usize) -> Option<f64> {
-        self.format.number(self.payload, index)
+    pub fn number_meas(&self, index: usize) -> Option<f64> {
+        self.format.number_meas(self.payload, index)
     }
 
-    /// The numeric field in the column called `name`.
-    pub fn number_of(&self, name: &str) -> Option<f64> {
-        self.number(self.format.column_index(name)?)
+    pub fn number_of_meas(&self, name: &str) -> Option<f64> {
+        self.number_meas(self.format.column_index(name)?)
     }
 
-    /// The `TimeUS` column, in microseconds, if the type has a numeric one.
     pub fn time_us(&self) -> Option<u64> {
-        let t = self.number(self.format.time_index()?)?;
+        let t = self.number_meas(self.format.time_index()?)?;
         (t >= 0.0).then_some(t as u64)
     }
 }
 
-/// Reads records from any `Read`, one at a time, in constant memory.
 pub struct Reader<R> {
     inner: R,
     buf: Vec<u8>,
@@ -115,7 +96,6 @@ pub struct Reader<R> {
 }
 
 impl Reader<File> {
-    /// Opens a file; the progress total is its size.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Reader<File>> {
         let file = File::open(path)?;
         let total = file.metadata()?.len();
@@ -124,7 +104,6 @@ impl Reader<File> {
 }
 
 impl<R: Read> Reader<R> {
-    /// `total` is the size of the stream when known (for progress).
     pub fn new(inner: R, total: Option<u64>) -> Reader<R> {
         let mut formats: Vec<Option<Format>> = (0..256).map(|_| None).collect();
         formats[usize::from(FMT_TYPE)] = Some(Format::fmt_of_fmt());
@@ -143,7 +122,6 @@ impl<R: Read> Reader<R> {
         }
     }
 
-    /// Bytes of the stream consumed so far.
     pub fn bytes_consumed(&self) -> u64 {
         self.consumed
     }
@@ -155,27 +133,22 @@ impl<R: Read> Reader<R> {
         }
     }
 
-    /// Records returned so far.
     pub fn records(&self) -> u64 {
         self.records
     }
 
-    /// Bytes skipped so far because no known record started there.
     pub fn bad_bytes(&self) -> u64 {
         self.bad_bytes
     }
 
-    /// Bytes of an incomplete last record (at the end of the stream, once reached).
     pub fn tail_bytes(&self) -> u64 {
         self.tail_bytes
     }
 
-    /// The record types defined so far, by type number.
     pub fn formats(&self) -> impl Iterator<Item = &Format> {
         self.formats.iter().flatten()
     }
 
-    /// Makes at least `need` bytes available if the stream has them; returns how many are.
     fn ensure(&mut self, need: usize) -> io::Result<usize> {
         if self.end - self.pos < need && !self.eof {
             if self.buf.len() - self.end < BUFFER / 4 {
@@ -203,7 +176,6 @@ impl<R: Read> Reader<R> {
         self.consumed += n as u64;
     }
 
-    /// Finds the next record; returns its type and where it starts in the buffer, and consumes it.
     fn advance(&mut self) -> io::Result<Option<(u8, usize, usize)>> {
         loop {
             let avail = self.ensure(3)?;
@@ -238,8 +210,6 @@ impl<R: Read> Reader<R> {
         }
     }
 
-    /// The next record, or `None` at the end of the stream. A FMT record is returned like any other,
-    /// after it has defined its type.
     pub fn next_record(&mut self) -> io::Result<Option<Record<'_>>> {
         let Some((t, start, len)) = self.advance()? else {
             return Ok(None);
@@ -247,7 +217,6 @@ impl<R: Read> Reader<R> {
         let payload_start = start + 3;
         if t == FMT_TYPE
             && let Some(f) = Format::from_fmt_payload(&self.buf[payload_start..start + len])
-            // A FMT does not redefine FMT itself.
             && f.type_id != FMT_TYPE
         {
             let id = usize::from(f.type_id);
@@ -269,8 +238,6 @@ impl<R: Read> Reader<R> {
 }
 
 impl<R: Read + Seek> Reader<R> {
-    /// Goes back to the start of the stream for a second pass: the counters restart from 0, the record types
-    /// already defined stay.
     pub fn rewind(&mut self) -> io::Result<()> {
         self.inner.seek(SeekFrom::Start(0))?;
         self.pos = 0;
@@ -284,9 +251,6 @@ impl<R: Read + Seek> Reader<R> {
     }
 }
 
-/// Runs one pass: `on_record` for every record, `on_progress` after at least 256 KiB since the last
-/// report and once at the end. Returns `false` if `on_progress` answered `Stop` (the pass is then
-/// incomplete), `true` when the stream was read to its end.
 pub fn scan<R: Read>(
     reader: &mut Reader<R>,
     mut on_record: impl FnMut(&Record<'_>),

@@ -8,7 +8,6 @@ use mavlink::{MavHeader, MavlinkReader, MavlinkVersion};
 
 use super::*;
 
-/// Fixed-seed xorshift64: the only source of pseudo-random data in these tests.
 struct Rng(u64);
 
 impl Rng {
@@ -63,7 +62,6 @@ fn scaled_imu() -> Message {
     })
 }
 
-/// Everything after `time_boot_ms` is zero, so the wire payload is cut to one byte.
 fn scaled_imu_short() -> Message {
     Message::SCALED_IMU(SCALED_IMU_DATA {
         time_boot_ms: 1,
@@ -140,8 +138,6 @@ fn known(frame: &Frame) -> &Message {
     }
 }
 
-/// Build a frame by hand. `crc_extra` is used for the checksum, which covers the header and the
-/// payload but never the signature.
 fn build_frame(
     incompat: u8,
     sequence: u8,
@@ -179,8 +175,6 @@ fn three_frames() -> (Vec<u8>, Vec<Message>) {
     (stream, messages)
 }
 
-/// Garbage that is certain not to start a frame: every 0xFD in it is followed, two bytes on, by
-/// an incompat byte with a bit that is never valid.
 fn garbage(rng: &mut Rng, len: usize) -> Vec<u8> {
     let mut bytes: Vec<u8> = (0..len)
         .map(|_| match rng.byte() {
@@ -438,7 +432,6 @@ fn flipped_payload_bit_is_a_crc_error_and_the_next_frame_survives() {
 
 #[test]
 fn real_frame_inside_a_false_one_is_not_lost() {
-    // A false frame that claims 200 bytes and swallows a real one.
     let good = encode(&gps_raw_int());
     let mut input = vec![STX, 200, 0, 0, 0, 1, 1, 0, 0, 0];
     input.extend_from_slice(&good);
@@ -462,8 +455,6 @@ fn cut_short_frame_followed_by_good_frame() {
 
 #[test]
 fn lone_stx_before_a_real_frame() {
-    // Heartbeat payload is 9 bytes, so the byte after the lone STX (the real frame's STX) is the
-    // length 0xFD and the next one (9) is an invalid incompat byte.
     let good = encode(&heartbeat());
     assert_eq!(good[1], 9);
     let (frames, stats) = deframe(&[&[STX][..], good.as_slice()].concat());
@@ -538,7 +529,7 @@ fn unknown_id_followed_by_other_byte_is_discarded() {
 fn undecodable_payload_with_good_checksum() {
     let mut bytes = encode(&heartbeat());
     assert_eq!(bytes[1], 9);
-    bytes[HEADER_LEN + 7] = 200; // system_status: no such MAV_STATE
+    bytes[HEADER_LEN + 7] = 200;
     refresh_crc(&mut bytes);
     let good = encode(&heartbeat());
     let (frames, stats) = deframe(&[bytes.clone(), good.clone()].concat());
@@ -610,7 +601,6 @@ fn random_noise_is_bounded_and_does_not_break_decoding() {
     }
     assert!(deframer.peak < 600, "peak {}", deframer.peak);
 
-    // A pending false candidate may hold back the first copies, never the later ones.
     let good = encode(&heartbeat());
     for _ in 0..40 {
         deframer.push(&good, &mut out);
@@ -634,7 +624,6 @@ fn marv_test() -> Message {
     })
 }
 
-/// `MARV_TEST` payload by hand: the fields in wire order (the wider ones first), little endian.
 fn marv_test_payload() -> Vec<u8> {
     [
         7u32.to_le_bytes().as_slice(),
@@ -652,7 +641,6 @@ fn marv_test_is_a_known_message_with_crc_extra_100() {
     assert_eq!(marv_test().message_id(), MARV_TEST_ID);
     assert_eq!(marv_test().message_name(), "MARV_TEST");
 
-    // Written by hand with CRC_EXTRA 100: known at once (no frame behind it to release it).
     let by_hand = build_frame(
         0,
         3,
@@ -676,7 +664,6 @@ fn marv_test_is_a_known_message_with_crc_extra_100() {
         (1, 0, 0, 0)
     );
 
-    // Our encoder writes the same payload and the same checksum.
     let encoded = encode(&marv_test());
     assert_eq!(
         encoded[HEADER_LEN..HEADER_LEN + 13],
@@ -688,7 +675,6 @@ fn marv_test_is_a_known_message_with_crc_extra_100() {
 
 #[test]
 fn marv_test_with_a_wrong_checksum_is_a_crc_error_and_is_not_delivered() {
-    // The same frame sealed with another CRC_EXTRA (77), as a dialect that lacks the message does.
     let wrong = build_frame(0, 3, MARV_TEST_ID, &marv_test_payload(), 77, &[]);
     let good = encode(&heartbeat());
     let (frames, stats) = deframe(&[wrong.clone(), good.clone()].concat());
@@ -700,7 +686,6 @@ fn marv_test_with_a_wrong_checksum_is_a_crc_error_and_is_not_delivered() {
     assert_eq!(stats.frames, 1);
     assert_eq!(stats.discarded_bytes, wrong.len() as u64);
 
-    // A wrong checksum is not held back as an unknown frame either: alone, it is counted at once.
     let (frames, stats) = deframe(&wrong);
     assert!(frames.is_empty());
     assert_eq!(stats.crc_errors, 1);
@@ -709,7 +694,6 @@ fn marv_test_with_a_wrong_checksum_is_a_crc_error_and_is_not_delivered() {
 const MARV_DEVICE_STATUS_ID: u32 = 42_421;
 const MARV_DEVICE_STATUS_CRC_EXTRA: u8 = 231;
 
-/// `MARV_DEVICE_STATUS` payload by hand (30 bytes, wire order): IMU1, state OK, no error, HIL.
 fn device_status_payload(device_id: u8, state: u8, last_error: u8) -> Vec<u8> {
     let mut payload = Vec::new();
     for value in [5_000u32, 1_000, 2, 3] {
@@ -783,7 +767,6 @@ fn marv_device_status_with_a_wrong_crc_extra_is_a_checksum_failure() {
 
 #[test]
 fn marv_device_status_with_a_value_the_enums_refuse_is_undecodable_not_a_checksum_error() {
-    // device 8 is deliberately unused, 13 is past the last device, state 6 and error 7 do not exist.
     for payload in [
         device_status_payload(0, 2, 0),
         device_status_payload(8, 2, 0),

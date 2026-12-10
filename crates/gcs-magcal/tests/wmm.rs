@@ -1,6 +1,3 @@
-//! I9: the field model against NOAA's published WMM2025 test values (decision section 9). Both of NOAA's tables
-//! are checked, every row, within each table's printed precision (half a unit in the last printed digit).
-
 use gcs_magcal::wmm::{self, WmmError};
 
 struct Row {
@@ -27,7 +24,6 @@ fn rows(text: &str, parse: fn(&[f64]) -> Row) -> Vec<Row> {
         .collect()
 }
 
-/// Worst |computed - printed| over the rows: (nT components, degrees).
 fn check(rows: &[Row], tol_nt: f64, tol_deg: f64) -> (f64, f64) {
     let (mut worst_nt, mut worst_deg) = (0.0f64, 0.0f64);
     for r in rows {
@@ -68,7 +64,6 @@ fn check(rows: &[Row], tol_nt: f64, tol_deg: f64) -> (f64, f64) {
     (worst_nt, worst_deg)
 }
 
-/// The 12-row table of the WMM2025 report (WMM2025_TEST_VALUES.txt): nT to 0.1, degrees to 0.01.
 #[test]
 fn noaa_report_table() {
     let rows = rows(include_str!("data/WMM2025_TEST_VALUES.txt"), |v| Row {
@@ -92,9 +87,6 @@ fn noaa_report_table() {
     );
 }
 
-/// The 100-row table in WMM2025COF.zip (WMM2025_TestValues.txt): degrees to 0.01 (checked at printed precision);
-/// nT printed to 1e-6, checked to 1e-3 nT: this implementation and NOAA's differ systematically by up to 7.2e-4 nT
-/// (about 1e-8 relative, on most rows, at every date), below the printed precision of the report's table above.
 #[test]
 fn noaa_coefficient_package_table() {
     let rows = rows(include_str!("data/WMM2025_TestValues.txt"), |v| Row {
@@ -136,7 +128,6 @@ fn outside_validity_and_bad_position_are_refused() {
         wmm::field(f64::NAN, 0.0, 0.0, 2026.0),
         Err(WmmError::InvalidPosition)
     );
-    // At a pole the model is finite (the east term is computed without dividing by sin(colatitude)).
     let pole = wmm::field(90.0, 0.0, 0.0, 2026.0).unwrap();
     assert!(pole.ned_ut.iter().all(|v| v.is_finite()) && pole.intensity_ut > 50.0);
 }

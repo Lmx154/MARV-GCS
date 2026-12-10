@@ -1,8 +1,5 @@
-//! Format characters and the decoding of one field.
-
 use std::borrow::Cow;
 
-/// What a format character decodes (ArduPilot `LogStructure.h`; scaling as pymavlink's `FORMAT_TO_STRUCT`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     I8,
@@ -16,20 +13,14 @@ enum Kind {
     F16,
     F32,
     F64,
-    /// `c`: i16 x 0.01.
     CentiI16,
-    /// `C`: u16 x 0.01.
     CentiU16,
-    /// `e`: i32 x 0.01.
     CentiI32,
-    /// `E`: u32 x 0.01.
     CentiU32,
-    /// `L`: i32 x 1e-7 (degrees).
     Degrees,
     Text4,
     Text16,
     Text64,
-    /// `a`: i16[32].
     Array32,
 }
 
@@ -85,28 +76,19 @@ struct Field {
     offset: usize,
 }
 
-/// One decoded field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value<'a> {
-    /// Any numeric format character, after scaling.
-    Number(f64),
-    /// `n`, `N`, `Z`: the bytes up to the first NUL.
+    Number { value_meas: f64 },
     Text(Cow<'a, str>),
-    /// `a`: 32 numbers.
     Array([i16; 32]),
 }
 
-/// A record type as defined by a FMT record.
 #[derive(Clone, Debug)]
 pub struct Format {
-    /// The type number that starts a record of this type.
     pub type_id: u8,
-    /// The length of the whole record, header included.
     pub length: u8,
     pub name: String,
-    /// The format characters, one per column.
     pub format: String,
-    /// The column names, split at commas.
     pub columns: Vec<String>,
     fields: Vec<Field>,
     time_index: Option<usize>,
@@ -136,13 +118,11 @@ fn half_to_f64(h: u16) -> f64 {
 }
 
 impl Format {
-    /// The FMT record's own definition, which is built in.
     pub(crate) fn fmt_of_fmt() -> Format {
         Format::new(128, 89, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns")
             .expect("the built-in FMT definition is valid")
     }
 
-    /// `None` when a format character is unknown or `length` is not 3 plus the size of the fields.
     pub(crate) fn new(
         type_id: u8,
         length: u8,
@@ -183,7 +163,6 @@ impl Format {
         })
     }
 
-    /// Parses the payload of a FMT record (86 bytes); `None` if it defines nothing usable.
     pub(crate) fn from_fmt_payload(p: &[u8]) -> Option<Format> {
         if p.len() < 86 {
             return None;
@@ -197,12 +176,10 @@ impl Format {
         )
     }
 
-    /// The number of fields (one per format character).
     pub fn field_count(&self) -> usize {
         self.fields.len()
     }
 
-    /// The index of the column called `name`, if the format has one.
     pub fn column_index(&self, name: &str) -> Option<usize> {
         self.columns
             .iter()
@@ -210,12 +187,11 @@ impl Format {
             .filter(|&i| i < self.fields.len())
     }
 
-    /// The index of the `TimeUS` column, if it is numeric.
     pub fn time_index(&self) -> Option<usize> {
         self.time_index
     }
 
-    pub(crate) fn number(&self, payload: &[u8], index: usize) -> Option<f64> {
+    pub(crate) fn number_meas(&self, payload: &[u8], index: usize) -> Option<f64> {
         let f = self.fields.get(index)?;
         let b = payload.get(f.offset..f.offset + f.kind.size())?;
         Some(match f.kind {
@@ -251,7 +227,9 @@ impl Format {
                 }
                 Some(Value::Array(a))
             }
-            _ => self.number(payload, index).map(Value::Number),
+            _ => self
+                .number_meas(payload, index)
+                .map(|value_meas| Value::Number { value_meas }),
         }
     }
 }

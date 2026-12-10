@@ -1,16 +1,12 @@
-//! Screenshot mode: the window saves a picture of its own rendering and closes.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage};
 
-/// How long to wait for the picture after it was asked for.
 const PICTURE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
 
-/// Filled once: `Ok` when the file was written, `Err` with the reason otherwise.
 pub type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
 
 pub struct Screenshot {
@@ -36,7 +32,6 @@ impl Screenshot {
         }
     }
 
-    /// Call once per frame.
     pub fn tick(&mut self, ctx: &egui::Context) {
         if self.finished {
             return;

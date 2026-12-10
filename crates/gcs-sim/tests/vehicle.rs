@@ -39,7 +39,6 @@ fn gcs_heartbeat(system_id: u8, component_id: u8) -> Vec<u8> {
     )
 }
 
-/// Runs the vehicle from `step_ms` to `end_ms` and counts messages by id.
 fn counts(step_ms: u64, end_ms: u64) -> HashMap<u32, usize> {
     let mut vehicle = SimVehicle::new(SimConfig::default());
     let mut bytes = Vec::new();
@@ -87,7 +86,6 @@ fn default_config() {
 
 #[test]
 fn rates_over_ten_seconds_1ms_and_20ms_steps() {
-    // The firmware's rates: 25 Hz for the sensor values, 1 Hz heartbeat, SYS_STATUS and GPS, 5 Hz RC_CHANNELS and MANUAL_CONTROL, 10 Hz ESC_STATUS, 1 Hz ESC_INFO, 10 Hz ATTITUDE (a test double).
     let expected = [
         (0, 10),
         (1, 10),
@@ -139,12 +137,10 @@ fn a_jump_in_time_is_not_made_up() {
         vehicle.step(t, &[]);
     }
     let jump = decode(&vehicle.step(61_000, &[]));
-    // One message of each of the eleven streams.
     assert!(jump.len() <= 11, "burst of {} messages", jump.len());
     let after: usize = (61_001..=62_000)
         .map(|t| decode(&vehicle.step(t, &[])).len())
         .sum();
-    // One second of the default streams: 1 + 1 + 3 * 25 + 1 + 5 + 5 + 10 + 10 + 1.
     assert!(after.abs_diff(109) <= 4, "{after}");
 }
 
@@ -192,7 +188,6 @@ fn emitted_message_is_the_signal_at_that_time() {
             if matches!(message, MavMessage::STATUSTEXT(_)) {
                 continue;
             }
-            // MANUAL_CONTROL is computed from the RC parameters: here the default ones.
             let want = if let MavMessage::MANUAL_CONTROL(_) = message {
                 let params = SimConfig::default().params;
                 let channels = rcmap::channels_of(&signals::rc_channels(t));
@@ -206,7 +201,6 @@ fn emitted_message_is_the_signal_at_that_time() {
                 signals::messages(message.message_id(), t)
             };
             assert!(!want.is_empty(), "known message");
-            // Debug text, because NaN fields make HIGHRES_IMU unequal to itself.
             assert!(
                 want.iter()
                     .any(|w| format!("{w:?}") == format!("{message:?}")),

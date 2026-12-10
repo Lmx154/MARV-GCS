@@ -1,12 +1,3 @@
-//! `marv-cli log tune`: the post-flight tuning analysis of a DataFlash log of the MARV firmware.
-//!
-//! Its reader is a person or an AI agent who will propose one controller gain change per flight, so every number
-//! carries its count, every threshold is a named constant printed in the header (`settings`), and what the log
-//! cannot support is said so (never approximated from other records). It proposes no gain.
-//!
-//! The log is read once through `gcs_dflog::Reader` (`data`), analysed per armed span that was airborne
-//! (`analysis`, `events`, `dsp`), and printed as text or as a JSON document (`render`).
-
 use std::io::Write;
 
 use crate::args::TuneCommand;

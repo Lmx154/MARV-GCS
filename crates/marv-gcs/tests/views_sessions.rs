@@ -1,6 +1,3 @@
-//! The window's monitoring sessions: the Sensors tab's bar and the Log tab's list, driven through the whole
-//! `App` (a simulated vehicle over TCP, a temporary log directory), drawn by egui_kittest.
-
 use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
@@ -74,7 +71,6 @@ fn cli(args: &[&str]) -> Cli {
     }
 }
 
-/// The app is made in the first frame, from the harness's own context (the views reach each other through it).
 struct Rig {
     app: Option<App>,
     cli: Option<Cli>,
@@ -89,7 +85,6 @@ fn harness(cli: Cli, exporter: Option<Exporter>) -> Harness<'static, Rig> {
     };
     Harness::builder()
         .with_size(eframe::egui::vec2(1100.0, 700.0))
-        // The connection bar's TCP address field has no accessible name (not this file's to fix).
         .with_accessibility_check(false)
         .build_ui_state(
             |ui, rig: &mut Rig| {
@@ -107,7 +102,6 @@ fn harness(cli: Cli, exporter: Option<Exporter>) -> Harness<'static, Rig> {
         )
 }
 
-/// Frames, a little apart, until `done` holds.
 fn until(h: &mut Harness<'_, Rig>, what: &str, done: impl Fn(&Harness<'_, Rig>) -> bool) {
     let start = Instant::now();
     loop {
@@ -161,20 +155,17 @@ fn session_folders(log_dir: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// The name in `session.json` (the pretty-printed document has one key to a line).
 fn session_name(folder: &Path) -> String {
     let text = fs::read_to_string(folder.join("session.json")).unwrap();
     string_after(&text, "\"name\": ").expect("a name")
 }
 
-/// The value of the first `"key": "value"` line at or after `from`.
 fn string_after(text: &str, key: &str) -> Option<String> {
     let line = text.lines().find(|l| l.trim_start().starts_with(key))?;
     let value = line.trim_start().strip_prefix(key)?.trim_end_matches(',');
     Some(value.trim_matches('"').to_owned())
 }
 
-/// The marks of the folder as (kind, text), in the document's order.
 fn marks(folder: &Path) -> Vec<(String, String)> {
     let text = fs::read_to_string(folder.join("session.json")).unwrap();
     let marks_at = text.find("\"marks\": [").expect("a marks list");
@@ -356,7 +347,6 @@ fn the_window_does_not_wait_for_the_export() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A recording of a few heartbeats stamped now.
 fn write_tlog(path: &Path) {
     let mut encoder = Encoder::new(1, 1);
     let heartbeat = Message::HEARTBEAT(HEARTBEAT_DATA {

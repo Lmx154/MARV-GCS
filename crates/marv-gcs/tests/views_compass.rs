@@ -1,12 +1,3 @@
-//! The Compass panel of the Devices tab against the simulated vehicle (decision `decision-compass-cal-20261120.md`
-//! sections 2 to 5 and 8, invariant I5; link contract section 16).
-//!
-//! Time. The simulator is `gcs_sim`'s, served over a real TCP socket as the other end to end tests do, but by a copy of
-//! `serve_tcp` whose clock runs [`SPEED`] times faster than the wall clock, so the 90 s of scripted turns of the good
-//! user take about 10 s of wall time. The view is given the wall time plus an offset the test can move forward
-//! (`Window::skip`): that is how a 90 s timeout is passed without waiting. The view's `update` and `ui` run on every
-//! frame, as the application does.
-
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -29,7 +20,6 @@ use gcs_sim::{ParamValue as SimValue, SimConfig, SimVehicle};
 use gcs_transport::Endpoint;
 use marv_gcs::views::{self, ViewCtx};
 
-/// How much faster than the wall clock the simulator runs.
 const SPEED: u64 = 8;
 const QUICK: &str = "Quick calibration (best effort)";
 const POLL: Duration = Duration::from_millis(10);
@@ -57,7 +47,6 @@ const S_TRUE: M3 = [
 ];
 const O_TRUE: [f64; 3] = [-14.2, -4.2, 1.5];
 
-/// `gcs_sim::serve_tcp` with the simulator's clock [`SPEED`] times the wall clock.
 fn serve_fast(listener: TcpListener, vehicle: Arc<Mutex<SimVehicle>>, stop: Arc<AtomicBool>) {
     listener.set_nonblocking(true).expect("non-blocking");
     let start = Instant::now();
@@ -124,8 +113,8 @@ impl Rig {
         tweak: impl FnOnce(&mut SimConfig),
     ) -> Rig {
         let mut env = MagEnvironment {
-            s_true: S_TRUE,
-            o_true: O_TRUE,
+            s_true_norm: S_TRUE,
+            o_true_ut: O_TRUE,
             noise_ut: 0.3,
             ..MagEnvironment::default()
         };
@@ -176,7 +165,6 @@ impl Rig {
         rig
     }
 
-    /// Every parameter of the simulator, by name, as text.
     fn params(&self) -> Vec<(String, String)> {
         let v = self.vehicle.lock().unwrap_or_else(PoisonError::into_inner);
         gcs_sim::default_params()
@@ -207,7 +195,6 @@ impl Drop for Rig {
     }
 }
 
-/// The Devices view drawn over a state; `update` and `ui` on every frame.
 struct Window {
     harness: Harness<'static>,
     forwarded: Rc<RefCell<Vec<String>>>,
@@ -268,7 +255,6 @@ impl Window {
         }
     }
 
-    /// With a session the commands reach it.
     fn with_commands(session: Rc<Session>) -> Window {
         let s = session.clone();
         Window::build(
@@ -310,7 +296,6 @@ impl Window {
         }
     }
 
-    /// Moves the view's clock forward, as if `seconds` had passed.
     fn skip(&mut self, seconds: f64) {
         self.offset
             .set(self.offset.get() + Duration::from_secs_f64(seconds));
@@ -346,7 +331,6 @@ fn good_rig() -> (Rig, Window) {
     (rig, window)
 }
 
-/// Presses the guided button and waits until a sample has been taken in the first pose.
 fn start_and_wait_for_progress(window: &mut Window) {
     window.click(GUIDED);
     assert!(window.shows("samples kept"), "the run did not start");
@@ -371,7 +355,6 @@ fn the_good_user_ends_with_the_thirteen_writes_in_order_read_back_equal_and_save
         sent[0].contains("I32(0)") && sent[12].contains("I32(2)"),
         "{sent:?}"
     );
-    // The write is followed by the read-back: the list was asked for again after the last write.
     let forwarded = window.forwarded.borrow().clone();
     let last_write = forwarded
         .iter()
@@ -385,7 +368,7 @@ fn the_good_user_ends_with_the_thirteen_writes_in_order_read_back_equal_and_save
     );
 
     assert_eq!(rig.param("MAG_CAL_TYPE"), Some(SimValue::Int32(2)));
-    let SimValue::Real32(off_x) = rig.param("MAG_OFFX").unwrap() else {
+    let SimValue::Real32 { value_meas: off_x } = rig.param("MAG_OFFX").unwrap() else {
         panic!("MAG_OFFX is not a float")
     };
     assert!((f64::from(off_x) - O_TRUE[0]).abs() < 0.8, "{off_x}");
@@ -394,7 +377,6 @@ fn the_good_user_ends_with_the_thirteen_writes_in_order_read_back_equal_and_save
         window.shows("Inclination measured"),
         "the inclination is shown"
     );
-    // Save to flash and Discard are offered, and nothing was saved by itself.
     assert!(
         window
             .harness
@@ -416,12 +398,10 @@ fn the_good_user_ends_with_the_thirteen_writes_in_order_read_back_equal_and_save
     );
 }
 
-/// A run that ends without a result: its text is shown verbatim and not one parameter changed.
 fn ends_with_nothing_written(rig: Rig, mut window: Window, text: &str, skip_after_script: bool) {
     let before = rig.params();
     window.click(GUIDED);
     if skip_after_script {
-        // The scripted user has finished when its last pose is done; the rest is waiting.
         window.pump_until(60.0, "the last pose done", |w| {
             w.shows("right side down 12/12 done")
         });
@@ -479,7 +459,6 @@ fn arming_in_the_middle_stops_the_run_and_writes_nothing() {
     });
     assert_eq!(rig.params(), before);
     assert!(window.set_params().is_empty());
-    // And the guided button is off while armed, with its reason.
     assert!(window.disabled(GUIDED));
     assert!(window.shows("the vehicle is armed"));
 }
@@ -549,13 +528,20 @@ fn hand_state(cal_type: i32, offset_x: f32, field: f32) -> VehicleState {
         );
     };
     put("MAG_CAL_TYPE", ParamValue::I32(cal_type));
-    put("MAG_OFFX", ParamValue::F32(offset_x));
-    put("MAG_OFFY", ParamValue::F32(0.0));
-    put("MAG_OFFZ", ParamValue::F32(0.0));
-    put("MAG_FLD_UT", ParamValue::F32(field));
+    put(
+        "MAG_OFFX",
+        ParamValue::F32 {
+            value_meas: offset_x,
+        },
+    );
+    put("MAG_OFFY", ParamValue::F32 { value_meas: 0.0 });
+    put("MAG_OFFZ", ParamValue::F32 { value_meas: 0.0 });
+    put("MAG_FLD_UT", ParamValue::F32 { value_meas: field });
     put(
         "MAG_FLD_INC",
-        ParamValue::F32(if field > 0.0 { 63.5 } else { 0.0 }),
+        ParamValue::F32 {
+            value_meas: if field > 0.0 { 63.5 } else { 0.0 },
+        },
     );
     state
 }
@@ -612,7 +598,7 @@ fn an_operate_link_disables_the_buttons_with_the_reason_and_so_does_an_armed_veh
             last_seen: Duration::ZERO,
             fields: vec![Field {
                 name: "base_mode".into(),
-                value: FieldValue::Number(128.0),
+                value: FieldValue::Number { value_meas: 128.0 },
             }],
         },
     );
@@ -623,7 +609,6 @@ fn an_operate_link_disables_the_buttons_with_the_reason_and_so_does_an_armed_veh
 
 #[test]
 fn a_link_that_drops_during_the_write_stops_the_commit_with_type_0_and_no_save() {
-    // The simulator applies the 5th write (MAG_DIAGX) and then goes silent.
     let rig = Rig::start_with(user(), |_| {}, &[], |c| c.silent_after_param_sets = 5);
     let mut window = Window::with_commands(rig.session.clone());
     window.click(GUIDED);
@@ -652,7 +637,6 @@ fn a_link_that_drops_during_the_write_stops_the_commit_with_type_0_and_no_save()
 
 #[test]
 fn a_read_back_that_differs_from_the_plan_names_the_parameter_writes_type_0_and_offers_no_save() {
-    // Every write is answered truly; the list then reports MAG_FLD_INC one degree off.
     let rig = Rig::start_with(
         user(),
         |_| {},
@@ -697,7 +681,6 @@ fn a_read_back_that_differs_from_the_plan_names_the_parameter_writes_type_0_and_
 #[test]
 fn a_read_back_that_never_completes_tries_type_0_and_says_the_calibration_is_unverified() {
     let rig = Rig::start(user(), |_| {}, &[]);
-    // The link goes silent right after the 13th write was answered: the list request gets no answer.
     let vehicle = Arc::clone(&rig.vehicle);
     let watcher = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(60);

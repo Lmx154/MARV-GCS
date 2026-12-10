@@ -1,8 +1,3 @@
-//! The map's tiles, kept on disk for good. A tile is read from its file when there is one, whatever its age;
-//! only a missing tile is fetched, and only while "Offline" is off. Nothing here expires a file: the folder of
-//! a layer (`<cache>/streets`, `<cache>/imagery`) is the offline map, and deleting it starts it over. Both the
-//! tiles the map shows and the area download (`offline.rs`) go through `Fetcher`, so they fill the same files.
-
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,23 +11,16 @@ use walkers::{Style, Tile, TileId, TilePiece, Tiles};
 
 use super::{ATTRIBUTION, OpenFreeMap};
 
-/// What is drawn under the waypoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
-    /// OpenFreeMap vector tiles, drawn by the station.
     Streets,
-    /// USGS aerial imagery.
     Imagery,
 }
 
-/// Credit drawn on the map while the imagery is shown.
 pub const IMAGERY_CREDIT: &str = "Imagery: USGS The National Map";
 
-/// USGS imagery (The National Map, public domain; <https://basemap.nationalmap.gov>): 256 px JPEG tiles with
-/// imagery to zoom 16 (a 17 is a 404 everywhere tried); the row comes before the column in the URL.
 pub struct UsgsImagery;
 
-/// The last zoom with imagery; closer, the zoom 16 tile is drawn larger.
 pub const IMAGERY_ZOOM: u8 = 16;
 
 impl TileSourceTrait for UsgsImagery {
@@ -67,7 +55,6 @@ impl Layer {
         }
     }
 
-    /// The folder of the layer's tiles under the cache folder.
     pub fn folder(self) -> &'static str {
         match self {
             Layer::Streets => "streets",
@@ -89,7 +76,6 @@ impl Layer {
         }
     }
 
-    /// The last zoom with tiles.
     pub fn max_zoom(self) -> u8 {
         match self {
             Layer::Streets => OpenFreeMap.max_zoom(),
@@ -97,7 +83,6 @@ impl Layer {
         }
     }
 
-    /// The credit drawn on the map.
     pub fn credit(self) -> &'static str {
         match self {
             Layer::Streets => ATTRIBUTION,
@@ -105,14 +90,11 @@ impl Layer {
         }
     }
 
-    /// The zoom of the tiles drawn at the map zoom `zoom` (a 512 px tile stands for the zoom one closer, as
-    /// walkers chooses), and no deeper than the layer has.
-    pub fn tile_zoom(self, zoom: f64) -> u8 {
+    pub fn tile_zoom(self, zoom_meas: f64) -> u8 {
         let offset = f64::from(self.tile_size() / 256).log2().round();
-        (zoom.round() - offset).clamp(0.0, f64::from(self.max_zoom())) as u8
+        (zoom_meas.round() - offset).clamp(0.0, f64::from(self.max_zoom())) as u8
     }
 
-    /// What a tile of the layer weighs on disk, on average, for the size estimate.
     pub fn tile_bytes(self) -> u64 {
         match self {
             Layer::Streets => 45_000,
@@ -121,23 +103,16 @@ impl Layer {
     }
 }
 
-/// The URL of a tile.
 pub type UrlOf = Arc<dyn Fn(Layer, TileId) -> String + Send + Sync>;
 
-/// How one tile came out.
 #[derive(Debug, PartialEq)]
 pub enum Fetched {
-    /// The tile's bytes.
     Bytes(Vec<u8>),
-    /// The server has no such tile (kept as an empty file, so it is not asked again).
     Absent,
-    /// Not on disk and the station is offline.
     Offline,
-    /// The server or the network failed.
     Failed(String),
 }
 
-/// Reads tiles from disk and fetches the missing ones.
 #[derive(Clone)]
 pub struct Fetcher {
     root: Option<PathBuf>,
@@ -149,7 +124,6 @@ pub struct Fetcher {
 static PART: AtomicU64 = AtomicU64::new(0);
 
 impl Fetcher {
-    /// `root`: the cache folder (`None`: nothing is kept).
     pub fn new(root: Option<PathBuf>, offline: Arc<AtomicBool>, user_agent: &str) -> Option<Self> {
         let client = reqwest::blocking::Client::builder()
             .user_agent(user_agent)
@@ -189,12 +163,10 @@ impl Fetcher {
         )
     }
 
-    /// Whether the tile has a file (an empty one included).
     pub fn is_stored(&self, layer: Layer, tile: TileId) -> bool {
         self.path(layer, tile).is_some_and(|path| path.is_file())
     }
 
-    /// The tile from its file, else from the server unless offline. Whatever the age of the file.
     pub fn get(&self, layer: Layer, tile: TileId) -> Fetched {
         if let Some(path) = self.path(layer, tile)
             && let Ok(bytes) = std::fs::read(path)
@@ -211,7 +183,6 @@ impl Fetcher {
         self.fetch(layer, tile)
     }
 
-    /// Asks the server for the tile and keeps the answer.
     pub fn fetch(&self, layer: Layer, tile: TileId) -> Fetched {
         let url = (self.url)(layer, tile);
         let response = match self.client.get(&url).send() {
@@ -236,7 +207,6 @@ impl Fetcher {
         }
     }
 
-    /// Writes the tile whole or not at all.
     fn keep(&self, layer: Layer, tile: TileId, bytes: &[u8]) {
         let Some(path) = self.path(layer, tile) else {
             return;
@@ -257,7 +227,6 @@ impl Fetcher {
         }
     }
 
-    /// Removes a file that holds no tile.
     fn discard(&self, layer: Layer, tile: TileId) {
         if let Some(path) = self.path(layer, tile) {
             let _ = std::fs::remove_file(path);
@@ -265,29 +234,21 @@ impl Fetcher {
     }
 }
 
-/// The tiles asked for and not yet taken, newest first.
 struct Queue {
     items: Mutex<VecDeque<TileId>>,
     wake: Condvar,
     closed: AtomicBool,
 }
 
-/// The most tiles waiting for a worker; the oldest asked for are dropped (they have probably left the screen).
 const QUEUE_MAX: usize = 96;
-/// Threads that load the tiles of the map.
 const WORKERS: usize = 4;
-/// Tiles kept decoded; the least recently used go first.
 const KEEP: usize = 600;
-/// After a failure a tile is asked for again once this long has passed.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 enum Outcome {
     Loaded(Tile),
-    /// The server has no such tile.
     Absent,
-    /// Not on disk and offline: asked for again when "Offline" changes.
     Unavailable,
-    /// Could not be fetched or decoded.
     Failed,
 }
 
@@ -303,7 +264,6 @@ enum Retry {
     At(Instant),
 }
 
-/// The tiles of one layer for the map: [`Tiles`] over the files, drawn larger past the layer's last zoom.
 pub struct DiskTiles {
     layer: Layer,
     fetcher: Fetcher,
@@ -386,7 +346,6 @@ impl DiskTiles {
         self.slots.retain(|_, (_, used)| *used >= oldest_kept);
     }
 
-    /// The tile if it is ready, else the part of the nearest zoomed-out one that covers the same ground.
     fn best_available(&mut self, tile: TileId) -> Option<TilePiece> {
         let mut zoom = tile.zoom;
         loop {
@@ -407,7 +366,6 @@ impl Drop for DiskTiles {
     }
 }
 
-/// The tile `tile` lies in at `zoom` (no deeper than `tile`), and the part of it that `tile` covers.
 fn piece_of(tile: TileId, zoom: u8) -> (TileId, Rect) {
     let steps = u32::from(tile.zoom - zoom);
     let scale = 2u32.pow(steps);
@@ -463,7 +421,6 @@ impl Tiles for DiskTiles {
     }
 }
 
-/// A worker: takes the newest request, loads the tile from disk or the server and decodes it.
 fn work(
     layer: Layer,
     queue: &Queue,

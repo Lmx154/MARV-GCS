@@ -21,6 +21,8 @@ serde_json.workspace = true
 gcs-sim.workspace = true
 
 [package.metadata.marv]
+comment-free = true
+unit-names = true
 forbidden-deps = ["eframe", "egui", "winit", "wgpu", "glow"]
 
 [lints]

@@ -1,5 +1,3 @@
-//! Headless test of the Motors view with a hand-built message store.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -27,7 +25,7 @@ fn numbers(values: &[(&str, f64)]) -> Vec<Field> {
         .iter()
         .map(|(name, value)| Field {
             name: (*name).into(),
-            value: FieldValue::Number(*value),
+            value: FieldValue::Number { value_meas: *value },
         })
         .collect()
 }
@@ -43,8 +41,6 @@ fn entry(name: &str, last_seen_s: u64, fields: Vec<Field>) -> MessageEntry {
     }
 }
 
-/// ESC_STATUS and ESC_INFO as the firmware sends them, `info` bits as given, both last seen at the
-/// given session seconds.
 fn state(info_bits: f64, status_seen: u64, info_seen: u64) -> VehicleState {
     let mut state = VehicleState::default();
     let mut status = numbers(&[
@@ -78,7 +74,6 @@ fn state(info_bits: f64, status_seen: u64, info_seen: u64) -> VehicleState {
         .messages
         .entries
         .insert(key(290), entry("ESC_INFO", info_seen, info));
-    // Errors between the two ESC_INFO (1000 exchanges): 0, 10, 20 and 30, i.e. 0 to 3 %.
     let series = |field: &str, a: f64, b: f64| {
         (
             SeriesKey {
@@ -89,7 +84,7 @@ fn state(info_bits: f64, status_seen: u64, info_seen: u64) -> VehicleState {
                 field: field.into(),
             },
             Series {
-                points: VecDeque::from([[8.0, a], [9.0, b]]),
+                points_meas: VecDeque::from([[8.0, a], [9.0, b]]),
             },
         )
     };
@@ -150,8 +145,6 @@ fn four_online_motors_show_their_values() {
     let harness = harness(&state, 10);
     harness.get_by_label("ESCs online 4/4");
     harness.get_by_label("Link DShot");
-    // Document order is box order: every field must come in element order (the first "Motor " is the
-    // motor test heading).
     let in_order = |prefix: &str| -> Vec<String> {
         harness
             .query_all_by_label_contains(prefix)
@@ -205,7 +198,6 @@ fn four_online_motors_show_their_values() {
 
 #[test]
 fn an_offline_motor_says_offline() {
-    // Motor 3 (bit 2) has no valid reply.
     let state = state(0b1011 as f64, 10, 10);
     let harness = harness(&state, 10);
     harness.get_by_label("ESCs online 3/4");
@@ -224,7 +216,6 @@ const SWITCH: &str = "Propellers are removed and I accept the risk";
 
 type Sent = Rc<RefCell<Vec<Command>>>;
 
-/// The view kept across frames, with every command it pushes collected in `sent`.
 fn harness_sending<'a>(state: &'a VehicleState, access: Access, sent: &Sent) -> Harness<'a> {
     let mut view = view();
     let sent = Rc::clone(sent);
@@ -247,7 +238,10 @@ fn harness_sending<'a>(state: &'a VehicleState, access: Access, sent: &Sent) -> 
 
 fn params_of(command: &Command) -> (u32, [f32; 7]) {
     match command {
-        Command::SendCommand { command, params } => (*command as u32, *params),
+        Command::SendCommand {
+            command,
+            params_meas: params,
+        } => (*command as u32, *params),
         other => panic!("not a SendCommand: {other:?}"),
     }
 }
@@ -346,7 +340,7 @@ fn a_refused_test_shows_the_result_and_the_vehicles_text_in_the_strip() {
     state.command = Some(CommandRecord {
         command: 209,
         name: None,
-        params: [2.0, 0.0, 5.0, 2.0, 1.0, 2.0, 0.0],
+        params_meas: [2.0, 0.0, 5.0, 2.0, 1.0, 2.0, 0.0],
         status: CommandStatus::Finished {
             text: "denied",
             accepted: false,

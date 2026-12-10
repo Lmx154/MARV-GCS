@@ -1,6 +1,3 @@
-//! One child process the window runs: its output lines arrive through a channel, its input lines leave through
-//! another, and it is stopped as a whole process group. Nothing here blocks the caller.
-
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;

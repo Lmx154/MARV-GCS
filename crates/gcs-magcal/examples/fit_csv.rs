@@ -1,8 +1,3 @@
-//! Fits raw magnetometer samples from a CSV file: `cargo run -p gcs-magcal --example fit_csv -- FILE.csv [RADIUS_UT]`.
-//! Each line holds x,y,z in uT (body frame, raw); a line that does not parse (a header) is skipped. RADIUS_UT is the
-//! starting radius, normally the model's field strength; without it PX4's default 0.4 gauss = 40 uT
-//! (`MAG_SPHERE_RADIUS_DEFAULT`, mag_calibration.cpp:74).
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first() else {
@@ -32,15 +27,15 @@ fn main() {
     );
     println!(
         "offsets o        {:.3} {:.3} {:.3} uT",
-        f.offsets[0], f.offsets[1], f.offsets[2]
+        f.offsets_ut[0], f.offsets_ut[1], f.offsets_ut[2]
     );
     println!(
         "diagonal         {:.4} {:.4} {:.4}",
-        f.diag[0], f.diag[1], f.diag[2]
+        f.diag_ratio[0], f.diag_ratio[1], f.diag_ratio[2]
     );
     println!(
         "off-diagonal     xy {:.4} xz {:.4} yz {:.4}",
-        f.offdiag[0], f.offdiag[1], f.offdiag[2]
+        f.offdiag_ratio[0], f.offdiag_ratio[1], f.offdiag_ratio[2]
     );
     println!("radius           {:.3} uT", f.radius_ut);
     println!(

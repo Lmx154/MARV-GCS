@@ -1,80 +1,70 @@
-//! Section 2 and 3: the stick-driven events found in the rate target, and what the achieved rate did in each.
-//!
-//! An event is an excursion of one axis's rate target (PIDT Tar) out of the quiet band and back, found from the
-//! data alone. The achieved rate is NTCH G, the rate the loop used.
-
-use super::dsp::median;
+use super::dsp::median_meas;
 use super::settings::{Id, Settings};
 
-/// A run of consecutive steps with no gap, all airborne: indices `lo..hi` into the step arrays.
 #[derive(Clone, Copy, Debug)]
 pub struct Chunk {
     pub lo: usize,
     pub hi: usize,
 }
 
-/// Median and range of a measure over the events that have it.
 #[derive(Clone, Copy, Debug)]
 pub struct Stat {
     pub n: usize,
-    pub median: f64,
-    pub min: f64,
-    pub max: f64,
+    pub median_meas: f64,
+    pub min_meas: f64,
+    pub max_meas: f64,
 }
 
 impl Stat {
-    pub fn of(values: &[f64]) -> Option<Stat> {
-        let v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    pub fn of(values_meas: &[f64]) -> Option<Stat> {
+        let v: Vec<f64> = values_meas
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .collect();
         Some(Stat {
             n: v.len(),
-            median: median(&v)?,
-            min: v.iter().copied().fold(f64::INFINITY, f64::min),
-            max: v.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            median_meas: median_meas(&v)?,
+            min_meas: v.iter().copied().fold(f64::INFINITY, f64::min),
+            max_meas: v.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         })
     }
 }
 
-/// First-order-plus-dead-time fit of one event: `y(t) = K x lag(tau)(r(t - dead))`.
 #[derive(Clone, Copy, Debug)]
 pub struct Fit {
     pub dead_s: f64,
     pub tau_s: f64,
-    pub gain: f64,
-    /// 1 - SSE / sum of the achieved rate's squares about its baseline.
-    pub r2: f64,
-    /// The search ended on a limit of the dead time or the time constant.
+    pub gain_ratio: f64,
+    pub r2_ratio: f64,
     pub at_limit: bool,
 }
 
-/// One usable event and its measures.
 #[derive(Clone, Debug)]
 pub struct Event {
     pub start_s: f64,
     pub end_s: f64,
-    /// Signed largest target of the excursion, rad/s.
     pub peak_rads: f64,
-    /// First and last step index of the excursion in the step arrays.
     pub steps: (usize, usize),
     pub lobes: usize,
-    /// Cross-correlation lag of achieved against target over the event window, s.
     pub lag_s: Option<f64>,
     pub fit: Option<Fit>,
-    /// First lobe: achieved peak over target peak.
     pub peak_ratio: Option<f64>,
     pub rise_s: Option<f64>,
-    /// The first lobe's hold (target within the plateau tolerance of its peak), s; `None`: not held.
     pub held_s: Option<f64>,
     pub overshoot_pct: Option<f64>,
-    /// `Some(None)`: held but not settled by the end of the hold.
     pub settle_s: Option<Option<f64>>,
-    /// Mean of target minus achieved over the last part of the hold: (rad/s, % of the target).
-    pub steady_err: Option<(f64, f64)>,
+    pub steady_err: Option<SteadyErr>,
 }
 
-/// What was found on one axis, usable or not.
+#[derive(Clone, Copy, Debug)]
+pub struct SteadyErr {
+    pub err_rads: f64,
+    pub err_pct: f64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Excitation {
-    /// Every excursion of the target out of the quiet band.
     pub excursions: usize,
     pub too_small: usize,
     pub no_pre_quiet: usize,
@@ -83,14 +73,11 @@ pub struct Excitation {
     pub usable: usize,
 }
 
-/// One chunk of one axis: the target and the achieved rate, and the DMD saturation bits (0xFF unknown).
 pub struct AxisChunk {
-    /// Time of the chunk's first step, s.
-    pub t0: f64,
-    /// Index of the chunk's first step in the step arrays.
+    pub t0_s: f64,
     pub lo: usize,
-    pub r: Vec<f64>,
-    pub y: Vec<f64>,
+    pub r_rads: Vec<f64>,
+    pub y_rads: Vec<f64>,
     pub sat: Vec<u8>,
 }
 
@@ -103,12 +90,11 @@ fn smooth5(x: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Cross-correlation lag of `y` behind `r`, s, with parabolic interpolation of the peak.
-pub fn xcorr_lag(r: &[f64], y: &[f64], max_lag: usize, dt: f64) -> Option<f64> {
-    let n = r.len();
+pub fn xcorr_lag_s(r_meas: &[f64], y_meas: &[f64], max_lag: usize, dt_s: f64) -> Option<f64> {
+    let n = r_meas.len();
     let (er, ey) = (
-        r.iter().map(|v| v * v).sum::<f64>(),
-        y.iter().map(|v| v * v).sum::<f64>(),
+        r_meas.iter().map(|v| v * v).sum::<f64>(),
+        y_meas.iter().map(|v| v * v).sum::<f64>(),
     );
     if n < 8 || er <= 0.0 || ey <= 0.0 {
         return None;
@@ -119,7 +105,7 @@ pub fn xcorr_lag(r: &[f64], y: &[f64], max_lag: usize, dt: f64) -> Option<f64> {
         for k in 0..n as i64 {
             let j = k + lag;
             if j >= 0 && (j as usize) < n {
-                s += r[k as usize] * y[j as usize];
+                s += r_meas[k as usize] * y_meas[j as usize];
             }
         }
         s / norm
@@ -133,7 +119,7 @@ pub fn xcorr_lag(r: &[f64], y: &[f64], max_lag: usize, dt: f64) -> Option<f64> {
         .max_by(|a, b| a.1.1.total_cmp(&b.1.1))
         .map(|(i, v)| (i, v.1))?;
     if best == 0 || best + 1 >= lags.len() {
-        return Some(lags[best].0 as f64 * dt);
+        return Some(lags[best].0 as f64 * dt_s);
     }
     let (a, b, c) = (lags[best - 1].1, lags[best].1, lags[best + 1].1);
     let den = a - 2.0 * b + c;
@@ -142,11 +128,9 @@ pub fn xcorr_lag(r: &[f64], y: &[f64], max_lag: usize, dt: f64) -> Option<f64> {
     } else {
         0.0
     };
-    Some((lags[best].0 as f64 + delta) * dt)
+    Some((lags[best].0 as f64 + delta) * dt_s)
 }
 
-/// The lag of `r` delayed by `dead` s (a staircase held between samples) through `1/(tau s + 1)`, sampled at the
-/// step times, into `out`. Exact for a staircase input.
 fn lag_response(r: &[f64], dt: f64, dead: f64, tau: f64, out: &mut [f64]) {
     let m = (dead / dt).floor() as usize;
     let eps = dead / dt - m as f64;
@@ -162,17 +146,20 @@ fn lag_response(r: &[f64], dt: f64, dead: f64, tau: f64, out: &mut [f64]) {
     }
 }
 
-/// Least-squares fit of dead time, time constant and gain.
-pub fn fit_fopdt(r: &[f64], y: &[f64], dt: f64, max_delay: f64) -> Option<Fit> {
-    let syy: f64 = y.iter().map(|v| v * v).sum();
-    if r.len() < 8 || syy <= 0.0 {
+pub fn fit_fopdt(r_meas: &[f64], y_meas: &[f64], dt_s: f64, max_delay_s: f64) -> Option<Fit> {
+    let syy: f64 = y_meas.iter().map(|v| v * v).sum();
+    if r_meas.len() < 8 || syy <= 0.0 {
         return None;
     }
-    let mut buf = vec![0.0; r.len()];
+    let mut buf = vec![0.0; r_meas.len()];
     let sse = |d: f64, tau: f64, buf: &mut [f64]| -> (f64, f64) {
-        lag_response(r, dt, d, tau, buf);
+        lag_response(r_meas, dt_s, d, tau, buf);
         let (sxy, sxx) = (
-            y.iter().zip(buf.iter()).map(|(a, b)| a * b).sum::<f64>(),
+            y_meas
+                .iter()
+                .zip(buf.iter())
+                .map(|(a, b)| a * b)
+                .sum::<f64>(),
             buf.iter().map(|b| b * b).sum::<f64>(),
         );
         if sxx <= 0.0 {
@@ -181,12 +168,12 @@ pub fn fit_fopdt(r: &[f64], y: &[f64], dt: f64, max_delay: f64) -> Option<Fit> {
             (syy - sxy * sxy / sxx, sxy / sxx)
         }
     };
-    let tau_lo = (3.0 * dt).max(0.002);
+    let tau_lo = (3.0 * dt_s).max(0.002);
     let tau_hi = 1.5;
     let mut best = (f64::INFINITY, 0.0, 0.0);
     let d_step = 0.010;
     let mut d = 0.0;
-    while d <= max_delay + 1e-9 {
+    while d <= max_delay_s + 1e-9 {
         let mut tau = tau_lo;
         while tau <= tau_hi {
             let (e, _) = sse(d, tau, &mut buf);
@@ -203,7 +190,7 @@ pub fn fit_fopdt(r: &[f64], y: &[f64], dt: f64, max_delay: f64) -> Option<Fit> {
     for _ in 0..6 {
         for i in -3i32..=3 {
             for j in -3i32..=3 {
-                let d = (bd + f64::from(i) * d_step / 2.0).clamp(0.0, max_delay);
+                let d = (bd + f64::from(i) * d_step / 2.0).clamp(0.0, max_delay_s);
                 let tau = (bt * ratio.powf(f64::from(j) / 2.0)).clamp(tau_lo / 2.0, tau_hi * 2.0);
                 let (e, _) = sse(d, tau, &mut buf);
                 if e < be {
@@ -219,16 +206,15 @@ pub fn fit_fopdt(r: &[f64], y: &[f64], dt: f64, max_delay: f64) -> Option<Fit> {
     Some(Fit {
         dead_s: bd,
         tau_s: bt,
-        gain: k,
-        r2: 1.0 - e / syy,
+        gain_ratio: k,
+        r2_ratio: 1.0 - e / syy,
         at_limit: bd <= 1e-9
-            || bd >= max_delay - 1e-9
+            || bd >= max_delay_s - 1e-9
             || bt <= tau_lo / 2.0 + 1e-9
             || bt >= tau_hi * 2.0 - 1e-9,
     })
 }
 
-/// Interpolated time (in samples) at which `s` first reaches `level` at or after `from`.
 fn first_crossing(s: &[f64], from: usize, level: f64) -> Option<f64> {
     (from.max(1)..s.len())
         .find(|&k| s[k] >= level && s[k - 1] < level)
@@ -238,19 +224,23 @@ fn first_crossing(s: &[f64], from: usize, level: f64) -> Option<f64> {
         })
 }
 
-/// Finds the excursions of one axis in the chunks and measures the usable ones.
-///
-/// `fs` is the step rate.
-pub fn find_events(chunks: &[AxisChunk], fs: f64, st: &Settings) -> (Excitation, Vec<Event>) {
-    let band = st.get(Id::QuietBand);
-    let hold_n = (st.get(Id::QuietHold) * fs).ceil() as usize;
-    let pre_n = (st.get(Id::PreQuiet) * fs).ceil() as usize;
-    let tail_n = (st.get(Id::EventTail) * fs).ceil() as usize;
-    let min_tail_n = (st.get(Id::MinTail) * fs).ceil() as usize;
-    let dt = 1.0 / fs;
+pub fn find_events(chunks: &[AxisChunk], fs_hz: f64, st: &Settings) -> (Excitation, Vec<Event>) {
+    let band = st.get_meas(Id::QuietBand);
+    let hold_n = (st.get_meas(Id::QuietHold) * fs_hz).ceil() as usize;
+    let pre_n = (st.get_meas(Id::PreQuiet) * fs_hz).ceil() as usize;
+    let tail_n = (st.get_meas(Id::EventTail) * fs_hz).ceil() as usize;
+    let min_tail_n = (st.get_meas(Id::MinTail) * fs_hz).ceil() as usize;
+    let dt = 1.0 / fs_hz;
     let mut ex = Excitation::default();
     let mut events = Vec::new();
-    for AxisChunk { t0, lo, r, y, sat } in chunks {
+    for AxisChunk {
+        t0_s: t0,
+        lo,
+        r_rads: r,
+        y_rads: y,
+        sat,
+    } in chunks
+    {
         let n = r.len();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut i = 0;
@@ -280,7 +270,7 @@ pub fn find_events(chunks: &[AxisChunk], fs: f64, st: &Settings) -> (Excitation,
                     .get(e + 1)
                     .map_or(usize::MAX, |s| s.0.saturating_sub(1)),
             );
-            if peak.abs() < st.get(Id::MinEventPeak) {
+            if peak.abs() < st.get_meas(Id::MinEventPeak) {
                 ex.too_small += 1;
                 continue;
             }
@@ -302,20 +292,20 @@ pub fn find_events(chunks: &[AxisChunk], fs: f64, st: &Settings) -> (Excitation,
             ex.usable += 1;
             let w0 = start - pre_n;
             let (r0, y0) = (
-                median(&r[w0..start]).unwrap_or(0.0),
-                median(&y[w0..start]).unwrap_or(0.0),
+                median_meas(&r[w0..start]).unwrap_or(0.0),
+                median_meas(&y[w0..start]).unwrap_or(0.0),
             );
             let rw: Vec<f64> = r[w0..=wend].iter().map(|v| v - r0).collect();
             let yw: Vec<f64> = y[w0..=wend].iter().map(|v| v - y0).collect();
-            let max_lag = (st.get(Id::MaxDelay) * fs).round() as usize;
+            let max_lag = (st.get_meas(Id::MaxDelay) * fs_hz).round() as usize;
             let mut ev = Event {
                 start_s: t0 + start as f64 * dt,
                 end_s: t0 + end as f64 * dt,
                 peak_rads: peak,
                 steps: (lo + start, lo + end),
                 lobes: 1,
-                lag_s: xcorr_lag(&rw, &yw, max_lag, dt),
-                fit: fit_fopdt(&rw, &yw, dt, st.get(Id::MaxDelay)),
+                lag_s: xcorr_lag_s(&rw, &yw, max_lag, dt),
+                fit: fit_fopdt(&rw, &yw, dt, st.get_meas(Id::MaxDelay)),
                 peak_ratio: None,
                 rise_s: None,
                 held_s: None,
@@ -323,7 +313,6 @@ pub fn find_events(chunks: &[AxisChunk], fs: f64, st: &Settings) -> (Excitation,
                 settle_s: None,
                 steady_err: None,
             };
-            // Lobes: sign changes of the target beyond the band.
             let mut sign = 0.0f64;
             for v in &r[start..=end] {
                 if v.abs() > band && v.signum() != sign {
@@ -333,30 +322,33 @@ pub fn find_events(chunks: &[AxisChunk], fs: f64, st: &Settings) -> (Excitation,
                     sign = v.signum();
                 }
             }
-            lobe_measures(&mut ev, &r[start..=end], &yw[pre_n..], &rw[pre_n..], fs, st);
+            lobe_measures(
+                &mut ev,
+                &r[start..=end],
+                &yw[pre_n..],
+                &rw[pre_n..],
+                fs_hz,
+                st,
+            );
             events.push(ev);
         }
     }
     (ex, events)
 }
 
-/// Rise, peak ratio, overshoot, settling and steady error of the first lobe. `r` and `yb`/`rb` start at the excursion's
-/// first sample (`yb`, `rb`: baseline removed, the window to its end).
 fn lobe_measures(ev: &mut Event, r: &[f64], yb: &[f64], rb: &[f64], fs: f64, st: &Settings) {
-    let band = st.get(Id::QuietBand);
+    let band = st.get_meas(Id::QuietBand);
     let s = r[0].signum();
     let lobe_end = r.iter().position(|v| s * v < band).unwrap_or(r.len());
     if lobe_end == 0 {
         return;
     }
     let rp = rb[..lobe_end].iter().fold(0.0f64, |m, v| m.max(s * v));
-    if rp < st.get(Id::MinEventPeak) {
+    if rp < st.get_meas(Id::MinEventPeak) {
         return;
     }
-    // The achieved peak: up to the longest delay after the lobe's end, ending early when the response, having
-    // reached a quarter of the target peak, has fallen to half its running maximum (the release, or the next lobe).
     let ys = smooth5(yb);
-    let limit = (lobe_end + (st.get(Id::MaxDelay) * fs) as usize).min(ys.len());
+    let limit = (lobe_end + (st.get_meas(Id::MaxDelay) * fs) as usize).min(ys.len());
     let (mut run_max, mut stop) = (0.0f64, limit);
     for (k, v) in ys[..limit].iter().enumerate() {
         let sv = s * v;
@@ -376,7 +368,7 @@ fn lobe_measures(ev: &mut Event, r: &[f64], yb: &[f64], rb: &[f64], fs: f64, st:
         return;
     }
     ev.peak_ratio = Some(yp / rp);
-    let (lo, hi) = (st.get(Id::RiseLo) * yp, st.get(Id::RiseHi) * yp);
+    let (lo, hi) = (st.get_meas(Id::RiseLo) * yp, st.get_meas(Id::RiseHi) * yp);
     if let Some(k_hi) = first_crossing(&ysd[..stop], 0, hi) {
         let kh = k_hi.floor() as usize;
         let k_lo_idx = (0..=kh).rev().find(|&k| ysd[k] < lo);
@@ -388,8 +380,7 @@ fn lobe_measures(ev: &mut Event, r: &[f64], yb: &[f64], rb: &[f64], fs: f64, st:
             ev.rise_s = Some((k_hi - t_lo) / fs);
         }
     }
-    // The hold: the longest run of the lobe with the target within the tolerance of its peak.
-    let tol = st.get(Id::PlateauTol);
+    let tol = st.get_meas(Id::PlateauTol);
     let (mut best, mut cur_start) = ((0usize, 0usize), None);
     for k in 0..=lobe_end {
         let inside = rb
@@ -407,13 +398,13 @@ fn lobe_measures(ev: &mut Event, r: &[f64], yb: &[f64], rb: &[f64], fs: f64, st:
         }
     }
     let (a, b) = best;
-    if (b - a) as f64 / fs < st.get(Id::PlateauMin) {
+    if (b - a) as f64 / fs < st.get_meas(Id::PlateauMin) {
         return;
     }
     ev.held_s = Some((b - a) as f64 / fs);
-    let hold_level = median(&rb[a..b].iter().map(|v| s * v).collect::<Vec<_>>()).unwrap_or(rp);
+    let hold_level = median_meas(&rb[a..b].iter().map(|v| s * v).collect::<Vec<_>>()).unwrap_or(rp);
     ev.overshoot_pct = Some((100.0 * (yp - hold_level) / hold_level).max(0.0));
-    let band_abs = st.get(Id::SettleTol) * hold_level;
+    let band_abs = st.get_meas(Id::SettleTol) * hold_level;
     let last_out = (0..b)
         .rev()
         .find(|&k| (ysd[k] - hold_level).abs() > band_abs);
@@ -422,21 +413,25 @@ fn lobe_measures(ev: &mut Event, r: &[f64], yb: &[f64], rb: &[f64], fs: f64, st:
         Some(k) if k + 1 >= b => None,
         Some(k) => Some((k + 1) as f64 / fs),
     });
-    let len = ((b - a) as f64 * st.get(Id::SteadyFrac)).round().max(1.0) as usize;
+    let len = ((b - a) as f64 * st.get_meas(Id::SteadyFrac))
+        .round()
+        .max(1.0) as usize;
     let tail = (b - len)..b;
     let n = tail.len() as f64;
     let (tm, ym) = (
         tail.clone().map(|k| s * rb[k]).sum::<f64>() / n,
         tail.map(|k| s * yb[k]).sum::<f64>() / n,
     );
-    ev.steady_err = Some((tm - ym, 100.0 * (tm - ym) / tm));
+    ev.steady_err = Some(SteadyErr {
+        err_rads: tm - ym,
+        err_pct: 100.0 * (tm - ym) / tm,
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A step of 1 at sample 40, through a dead time of 33.04 samples and a lag of 48 samples, noiseless.
     fn lagged_step(n: usize, dt: f64, dead: f64, tau: f64) -> (Vec<f64>, Vec<f64>) {
         let r: Vec<f64> = (0..n).map(|k| if k >= 40 { 1.0 } else { 0.0 }).collect();
         let y = (0..n)
@@ -456,7 +451,7 @@ mod tests {
         assert!((fit.dead_s - 0.0413).abs() < 2e-4, "{fit:?}");
         assert!((fit.tau_s - 0.06).abs() < 6e-4, "{fit:?}");
         assert!(
-            (fit.gain - 1.0).abs() < 1e-3 && fit.r2 > 0.9999 && !fit.at_limit,
+            (fit.gain_ratio - 1.0).abs() < 1e-3 && fit.r2_ratio > 0.9999 && !fit.at_limit,
             "{fit:?}"
         );
     }
@@ -465,11 +460,10 @@ mod tests {
     fn the_correlation_lag_lies_between_the_dead_time_and_the_dead_time_plus_the_lag() {
         let dt = 1.0 / 800.0;
         let (r, y) = lagged_step(400, dt, 0.0413, 0.06);
-        let lag = xcorr_lag(&r, &y, 240, dt).expect("a lag");
+        let lag = xcorr_lag_s(&r, &y, 240, dt).expect("a lag");
         assert!(lag > 0.0413 && lag < 0.0413 + 0.06, "{lag}");
-        // A pure delay of 12 samples is found to a fraction of a sample.
         let y12: Vec<f64> = (0..400).map(|k| if k >= 52 { 1.0 } else { 0.0 }).collect();
-        let lag = xcorr_lag(&r, &y12, 240, dt).expect("a lag");
+        let lag = xcorr_lag_s(&r, &y12, 240, dt).expect("a lag");
         assert!((lag - 12.0 * dt).abs() < 0.5 * dt, "{lag}");
     }
 }

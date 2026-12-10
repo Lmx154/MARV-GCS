@@ -1,5 +1,3 @@
-//! Sensors view: preset live plots for the board's sensors, and one line of GPS text.
-
 use std::collections::VecDeque;
 
 use eframe::egui;
@@ -9,23 +7,16 @@ use super::plot;
 use super::{View, ViewCtx};
 use crate::{sessions, theme};
 
-/// One plot: the fields of one message instance, each value times `scale`, a raw value in
-/// `unavailable` left out (the message's "not available"). Adding a plot is adding a row. Every row
-/// names a message and fields the real firmware sends on its USB port (`MARV-V2-firmware`, `src/main.rs`).
 pub struct Preset {
     pub title: &'static str,
     pub message: &'static str,
     pub instance: u8,
     pub fields: &'static [&'static str],
-    /// Multiplied into every value: the conversion to the unit in the title.
-    pub scale: f64,
-    /// Raw values that mean "not available" (SYS_STATUS: 65535 mV, -1 cA).
-    pub unavailable: &'static [f64],
+    pub scale_ratio: f64,
+    pub unavailable_meas: &'static [f64],
 }
 
-/// Standard gravity as the firmware uses it (m/s² per g); SCALED_IMU2 is in milli-g.
 const MS2_PER_MG: f64 = 9.80665 / 1000.0;
-/// rad/s per mrad/s (SCALED_IMU2's rotation is in mrad/s).
 const RADS_PER_MRADS: f64 = 0.001;
 
 pub const PRESETS: &[Preset] = &[
@@ -34,64 +25,64 @@ pub const PRESETS: &[Preset] = &[
         message: "HIGHRES_IMU",
         instance: 0,
         fields: &["xacc", "yacc", "zacc"],
-        scale: 1.0,
-        unavailable: &[],
+        scale_ratio: 1.0,
+        unavailable_meas: &[],
     },
     Preset {
         title: "IMU1 rotation (rad/s)",
         message: "HIGHRES_IMU",
         instance: 0,
         fields: &["xgyro", "ygyro", "zgyro"],
-        scale: 1.0,
-        unavailable: &[],
+        scale_ratio: 1.0,
+        unavailable_meas: &[],
     },
     Preset {
         title: "IMU2 acceleration (m/s², SCALED_IMU2 mG converted)",
         message: "SCALED_IMU2",
         instance: 0,
         fields: &["xacc", "yacc", "zacc"],
-        scale: MS2_PER_MG,
-        unavailable: &[],
+        scale_ratio: MS2_PER_MG,
+        unavailable_meas: &[],
     },
     Preset {
         title: "IMU2 rotation (rad/s, SCALED_IMU2 mrad/s converted)",
         message: "SCALED_IMU2",
         instance: 0,
         fields: &["xgyro", "ygyro", "zgyro"],
-        scale: RADS_PER_MRADS,
-        unavailable: &[],
+        scale_ratio: RADS_PER_MRADS,
+        unavailable_meas: &[],
     },
     Preset {
         title: "Magnetic field (gauss, HIGHRES_IMU)",
         message: "HIGHRES_IMU",
         instance: 0,
         fields: &["xmag", "ymag", "zmag"],
-        scale: 1.0,
-        unavailable: &[],
+        scale_ratio: 1.0,
+        unavailable_meas: &[],
     },
     Preset {
         title: "Pressure (hPa)",
         message: "SCALED_PRESSURE",
         instance: 0,
         fields: &["press_abs"],
-        scale: 1.0,
-        unavailable: &[],
+        scale_ratio: 1.0,
+        unavailable_meas: &[],
     },
     Preset {
         title: "Battery voltage (V, SYS_STATUS mV converted)",
         message: "SYS_STATUS",
         instance: 0,
         fields: &["voltage_battery"],
-        scale: 0.001,
-        unavailable: &[65_535.0],
+        scale_ratio: 0.001,
+        unavailable_meas: &[65_535.0],
     },
     Preset {
         title: "Battery current (A, SYS_STATUS cA converted)",
         message: "SYS_STATUS",
         instance: 0,
         fields: &["current_battery"],
-        scale: 0.01,
-        unavailable: &[-1.0],
+        scale_ratio: 0.01,
+        unavailable_meas: &[-1.0],
     },
 ];
 
@@ -116,10 +107,10 @@ impl View for Sensors {
                 ui.separator();
                 gps_line(ui, store);
                 ui.label(theme::value(battery_text(store)));
-                plot::window_selector(ui, "sensors")
+                plot::window_selector_s(ui, "sensors")
             })
             .inner;
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         for pair in PRESETS.chunks(2) {
             ui.columns(2, |columns| {
                 for (ui, preset) in columns.iter_mut().zip(pair) {
@@ -129,41 +120,48 @@ impl View for Sensors {
                     });
                 }
             });
-            ui.add_space(theme::GAP);
+            ui.add_space(theme::GAP_MEAS);
         }
     }
 }
 
-/// The traces of a preset over the last `window` seconds: values converted, "not available" and
-/// non-finite points left out. A field with no point at all gives no trace.
-pub fn preset_traces(store: &MessageStore, preset: &Preset, window: f64) -> Vec<(String, Series)> {
+pub fn preset_traces(
+    store: &MessageStore,
+    preset: &Preset,
+    window_s: f64,
+) -> Vec<(String, Series)> {
     preset
         .fields
         .iter()
         .filter_map(|field| {
             let series = store.series(preset.message, preset.instance, field)?;
-            let newest = series.points.back()?[0];
+            let newest = series.points_meas.back()?[0];
             let points: VecDeque<[f64; 2]> = series
-                .points
+                .points_meas
                 .iter()
-                .filter(|p| p[0] >= newest - window && !preset.unavailable.contains(&p[1]))
-                .map(|p| [p[0], p[1] * preset.scale])
+                .filter(|p| p[0] >= newest - window_s && !preset.unavailable_meas.contains(&p[1]))
+                .map(|p| [p[0], p[1] * preset.scale_ratio])
                 .filter(|p| p[1].is_finite())
                 .collect();
-            (!points.is_empty()).then(|| ((*field).to_string(), Series { points }))
+            (!points.is_empty()).then(|| {
+                (
+                    (*field).to_string(),
+                    Series {
+                        points_meas: points,
+                    },
+                )
+            })
         })
         .collect()
 }
 
-/// For each preset its title and the number of points of its traces over the whole history kept: a
-/// preset whose message the vehicle does not send has 0.
 pub fn preset_sample_counts(store: &MessageStore) -> Vec<(&'static str, usize)> {
     PRESETS
         .iter()
         .map(|preset| {
             let n = preset_traces(store, preset, f64::INFINITY)
                 .iter()
-                .map(|(_, series)| series.points.len())
+                .map(|(_, series)| series.points_meas.len())
                 .sum();
             (preset.title, n)
         })
@@ -190,27 +188,24 @@ fn draw_preset(ui: &mut egui::Ui, store: &MessageStore, preset: &Preset, window:
     }
 }
 
-/// The unit in a plot title: the first word inside the parentheses ("IMU1 rotation (rad/s)" gives
-/// "rad/s", "Magnetic field (gauss, HIGHRES_IMU)" gives "gauss").
 pub fn title_unit(title: &str) -> &str {
     let inside = title.split_once('(').map_or("", |(_, rest)| rest);
     inside.split([',', ')']).next().unwrap_or("").trim()
 }
 
-/// The battery in one line: volts and amps from SYS_STATUS, or "not available" (65535 mV, -1 cA).
 pub fn battery_text(store: &MessageStore) -> String {
     let Some(entry) = store.entry("SYS_STATUS", 0) else {
         return "Battery: no data".to_string();
     };
     let volts = entry
-        .number("voltage_battery")
+        .number_meas("voltage_battery")
         .filter(|v| *v != 65_535.0)
         .map_or_else(
             || "not available".to_string(),
             |v| format!("{:.2} V", v / 1000.0),
         );
     let amps = entry
-        .number("current_battery")
+        .number_meas("current_battery")
         .filter(|v| *v != -1.0)
         .map_or_else(
             || "not available".to_string(),
@@ -226,12 +221,12 @@ fn gps_line(ui: &mut egui::Ui, store: &MessageStore) {
     };
     let fix = match gps.text("fix_type") {
         Some(text) => text.to_string(),
-        None => number(gps.number("fix_type"), |n| format!("{n}")),
+        None => number(gps.number_meas("fix_type"), |n| format!("{n}")),
     };
-    let satellites = number(gps.number("satellites_visible"), |n| format!("{n}"));
-    let latitude = number(gps.number("lat"), |n| format!("{:.7}°", n / 1e7));
-    let longitude = number(gps.number("lon"), |n| format!("{:.7}°", n / 1e7));
-    let altitude = number(gps.number("alt"), |n| format!("{:.1} m", n / 1e3));
+    let satellites = number(gps.number_meas("satellites_visible"), |n| format!("{n}"));
+    let latitude = number(gps.number_meas("lat"), |n| format!("{:.7}°", n / 1e7));
+    let longitude = number(gps.number_meas("lon"), |n| format!("{:.7}°", n / 1e7));
+    let altitude = number(gps.number_meas("alt"), |n| format!("{:.1} m", n / 1e3));
     ui.horizontal_wrapped(|ui| {
         ui.strong("GPS");
         ui.label(theme::value(format!("fix {fix}")));
@@ -255,8 +250,6 @@ mod tests {
 
     use super::*;
 
-    /// The messages and fields the real firmware sends on USB (`push_*` and `Board::sample` of its
-    /// `src/main.rs`; `rc.rs`), as far as a preset may use them.
     const FIRMWARE: &[(&str, &[&str])] = &[
         (
             "HIGHRES_IMU",
@@ -338,7 +331,7 @@ mod tests {
                 field: field.into(),
             },
             Series {
-                points: points.iter().copied().collect(),
+                points_meas: points.iter().copied().collect(),
             },
         );
     }
@@ -354,7 +347,7 @@ mod tests {
         traces
             .iter()
             .find(|(n, _)| n == field)
-            .map(|(_, s)| s.points.iter().map(|p| p[1]).collect())
+            .map(|(_, s)| s.points_meas.iter().map(|p| p[1]).collect())
             .unwrap_or_default()
     }
 
@@ -447,7 +440,7 @@ mod tests {
         let mut store = MessageStore::default();
         let number = |name: &str, v: f64| gcs_mavlink::services::messages::Field {
             name: name.into(),
-            value: gcs_mavlink::services::messages::FieldValue::Number(v),
+            value: gcs_mavlink::services::messages::FieldValue::Number { value_meas: v },
         };
         store.entries.insert(
             MessageKey {

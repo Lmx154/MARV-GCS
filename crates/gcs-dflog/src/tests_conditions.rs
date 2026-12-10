@@ -1,8 +1,6 @@
-//! The condition language: parser, binding, and the pass that finds intervals.
-
 use std::io::Cursor;
 
-use crate::tests::{V, fmt_record, int, record};
+use crate::reader_tests::{V, fmt_record, int, record};
 use crate::{
     Condition, ConditionError, Control, FieldRange, Found, MAX_INTERVALS, Reader, Summary,
     find_with, summary_of,
@@ -35,7 +33,6 @@ fn header() -> Vec<u8> {
         DEV,
         "TimeUS,Id,State,Err,Smp,Errs,TOs,Rec,Att,Ovf",
     ));
-    // a type without an instance field, one without TimeUS, and a plain one for the operators
     f.extend(fmt_record(150, "T", "Qfff", "TimeUS,A,B,C"));
     f.extend(fmt_record(151, "NOT", "ff", "A,B"));
     f
@@ -138,7 +135,6 @@ fn find(text: &str, records: &[Vec<u8>]) -> Found {
         .unwrap()
 }
 
-/// Does `text` hold over one record of `T` with these values (every value exactly representable in f32)?
 fn holds(text: &str, a: f64, b: f64, c: f64) -> bool {
     !find(text, &[t_rec(1000, a, b, c)]).intervals.is_empty()
 }
@@ -158,7 +154,6 @@ fn bind_err(text: &str) -> ConditionError {
 
 #[test]
 fn comparison_operators() {
-    // A = 1, B = 2
     for (text, want) in [
         ("T.A < T.B", true),
         ("T.B < T.A", false),
@@ -182,20 +177,18 @@ fn comparison_operators() {
 
 #[test]
 fn arithmetic_and_precedence() {
-    // A = 12, B = 2, C = 3
     let h = |text: &str| holds(text, 12.0, 2.0, 3.0);
     assert!(h("T.A + T.B == 14"));
     assert!(h("T.A - T.B == 10"));
     assert!(h("T.A * T.B == 24"));
     assert!(h("T.A / T.B == 6"));
-    assert!(h("T.A + T.B * T.C == 18")); // * over +
+    assert!(h("T.A + T.B * T.C == 18"));
     assert!(h("(T.A + T.B) * T.C == 42"));
-    assert!(h("T.A - T.B - T.C == 7")); // left to right
+    assert!(h("T.A - T.B - T.C == 7"));
     assert!(h("T.A / T.B / T.C == 2"));
     assert!(h("T.A - T.B + T.C == 13"));
     assert!(h("T.A / T.B * T.C == 18"));
     assert!(h("T.A * 0 + 2 * 3 + 4 * 5 == 26"));
-    // arithmetic over comparison: the whole sum is on each side
     assert!(h("T.A + T.B > T.C * 4"));
     assert!(!h("T.A + T.B < T.C * 4"));
 }
@@ -205,7 +198,7 @@ fn unary_minus_and_abs() {
     let h = |text: &str| holds(text, 12.0, 2.0, -3.0);
     assert!(h("-T.B == -2"));
     assert!(h("- -T.B == 2"));
-    assert!(h("-T.B * T.C == 6")); // unary binds tighter than *
+    assert!(h("-T.B * T.C == 6"));
     assert!(h("T.A - -T.B == 14"));
     assert!(h("-(T.A - T.B) == -10"));
     assert!(h("abs(T.C) == 3"));
@@ -232,7 +225,6 @@ fn numbers_integer_decimal_exponent() {
 
 #[test]
 fn logic_and_its_precedence() {
-    // A = 1, B = 2
     let h = |text: &str| holds(text, 1.0, 2.0, 0.0);
     assert!(h("T.A < T.B and T.B > T.A"));
     assert!(!h("T.A < T.B and T.B < T.A"));
@@ -241,16 +233,12 @@ fn logic_and_its_precedence() {
     assert!(h("not T.A > T.B"));
     assert!(!h("not T.A < T.B"));
     assert!(h("not not T.A < T.B"));
-    // and over or: true or (false and false), not (true or false) and false
     assert!(h("T.A < T.B or T.A > T.B and T.A > T.B"));
-    // comparison over not: not applies to the whole comparison
     assert!(h("not T.A + 1 > T.B"));
-    // not over and: (not true) or true
     assert!(h("not T.A < T.B or T.A < T.B"));
     assert!(!h("not (T.A < T.B or T.A < T.B)"));
     assert!(h("(T.A < T.B or T.A > T.B) and T.B == 2"));
     assert!(h("((T.A < T.B))"));
-    // keywords are lower case words, not prefixes of names
     assert!(h("T.A<T.B and(T.B>T.A)"));
 }
 
@@ -305,7 +293,6 @@ fn malformed_inputs_with_their_positions() {
     at("and BAT.Volt < 1", 0, "unexpected 'and'");
     at("BAT.Volt < 1 and or BAT.Volt < 2", 17, "unexpected 'or'");
     at("abs() < 1", 4, "unexpected ')'");
-    // a position is a character offset, not a byte offset: NBSP is two bytes
     at("BAT.Volt\u{a0}= 1", 9, "'=='");
 }
 
@@ -326,7 +313,6 @@ fn binding_errors_are_reported_before_any_pass() {
     at("NOT.A < 1", 0, "no TimeUS");
     at("1 < 2", 0, "names no record field");
     at("abs(-3) >= 3 or 1 == 1", 0, "names no record field");
-    // the same names bind where the log has them
     let (s, _) = summary_and_file(&[]);
     assert!(
         Condition::parse("IMU[1].AccZ < 1")
@@ -334,7 +320,6 @@ fn binding_errors_are_reported_before_any_pass() {
             .bind(&s.formats)
             .is_ok()
     );
-    // a log of another firmware: the type is there with other columns
     let mut f = fmt_record(135, "BAT", "QBf", "TimeUS,Inst,Volt");
     f.extend(record(135, "QBf", &[int(1), int(0), V::Float(1.0)]));
     let s = summary_of(Cursor::new(f), None).unwrap();
@@ -355,8 +340,8 @@ fn binding_errors_are_reported_before_any_pass() {
 fn r(field: &str, min: f64, max: f64) -> FieldRange {
     FieldRange {
         field: field.to_owned(),
-        min,
-        max,
+        min_meas: min,
+        max_meas: max,
     }
 }
 
@@ -365,14 +350,14 @@ fn latest_value_across_two_types() {
     let found = find(
         "BAT.Volt < 14 and GPS.Status < 3",
         &[
-            bat(1000, 15.0, 0.0), // GPS not seen yet: false
-            gps(2000, 1),         // seen, but the battery is fine: false
-            bat(3000, 13.0, 0.0), // true: start
-            imu(3500, 0, 0.0),    // a record of an unnamed type changes nothing
-            bat(4000, 12.0, 0.0), // still true
-            gps(5000, 3),         // false: the interval ends here
+            bat(1000, 15.0, 0.0),
+            gps(2000, 1),
+            bat(3000, 13.0, 0.0),
+            imu(3500, 0, 0.0),
+            bat(4000, 12.0, 0.0),
+            gps(5000, 3),
             msg(6000),
-            gps(7000, 2), // true again, with the battery still at 12 V
+            gps(7000, 2),
             bat(8000, 20.0, 0.0),
         ],
     );
@@ -383,7 +368,6 @@ fn latest_value_across_two_types() {
         (a.start_us, a.end_us, a.duration_us),
         (3000, Some(5000), 2000)
     );
-    // the record that ended the interval (GPS 3, BAT 20) is not part of its range
     assert_eq!(
         a.ranges,
         [r("BAT.Volt", 12.0, 13.0), r("GPS.Status", 1.0, 1.0)]
@@ -407,7 +391,6 @@ fn nothing_is_true_until_every_named_type_has_a_record() {
     );
     assert!(found.intervals.is_empty());
     assert_eq!(found.total(), 0);
-    // a condition that is true by itself is still false while a named type is missing
     let found = find("BAT.Volt < 14 or GPS.Status < 3", &[bat(1000, 1.0, 0.0)]);
     assert!(found.intervals.is_empty());
 }
@@ -418,22 +401,20 @@ fn instance_picks_the_right_record_when_instances_interleave() {
         imu(1000, 0, -20.0),
         imu(2000, 1, 0.0),
         imu(3000, 0, -20.0),
-        imu(4000, 1, -20.0), // instance 1 now low: true
-        imu(5000, 0, 5.0),   // instance 0 recovers; instance 1 is still low
+        imu(4000, 1, -20.0),
+        imu(5000, 0, 5.0),
         imu(6000, 1, -16.0),
-        imu(7000, 1, 0.0), // instance 1 recovers: false
+        imu(7000, 1, 0.0),
     ];
     let found = find("IMU[1].AccZ < -15", &records);
     assert_eq!(found.intervals.len(), 1);
     let i = &found.intervals[0];
     assert_eq!((i.start_us, i.end_us), (4000, Some(7000)));
     assert_eq!(i.ranges, [r("IMU[1].AccZ", -20.0, -16.0)]);
-    // cut after the instance-1 record at 6000: the interval is open and its range is -20 to -16
     let found = find("IMU[1].AccZ < -15", &records[..6]);
     assert_eq!(found.intervals[0].ranges, [r("IMU[1].AccZ", -20.0, -16.0)]);
     assert_eq!(found.intervals[0].end_us, None);
 
-    // plain IMU.AccZ is the latest of any instance, which gives other intervals
     let any = find("IMU.AccZ < -15", &records);
     let spans: Vec<_> = any
         .intervals
@@ -452,10 +433,8 @@ fn instance_picks_the_right_record_when_instances_interleave() {
         .collect();
     assert_eq!(spans, [(1000, Some(5000))]);
 
-    // an instance that never appears: false for the whole log
     assert!(find("IMU[2].AccZ < 100", &records).intervals.is_empty());
 
-    // DEV[7].Errs with the rows of other devices in between
     let found = find(
         "DEV[7].Errs > 100",
         &[
@@ -481,14 +460,14 @@ fn an_interval_still_open_at_the_end_of_the_log() {
             bat(1000, 15.0, 0.0),
             bat(5000, 13.0, 0.0),
             bat(6000, 11.0, 0.0),
-            msg(9000), // the last record of the log, of another type
+            msg(9000),
         ],
     );
     assert_eq!(found.intervals.len(), 1);
     let i = &found.intervals[0];
     assert_eq!(i.start_us, 5000);
     assert_eq!(i.end_us, None);
-    assert_eq!(i.duration_us, 4000); // to the log's end, 9000
+    assert_eq!(i.duration_us, 4000);
     assert_eq!(i.ranges, [r("BAT.Volt", 11.0, 13.0)]);
 }
 
@@ -501,7 +480,7 @@ fn min_and_max_of_every_named_field() {
             bat(2000, 12.5, 7.0),
             bat(3000, 10.0, 3.0),
             bat(4000, 13.5, 1.5),
-            bat(5000, 9.0, 0.5), // Curr low: ends
+            bat(5000, 9.0, 0.5),
         ],
     );
     assert_eq!(found.intervals.len(), 1);
@@ -509,7 +488,6 @@ fn min_and_max_of_every_named_field() {
         found.intervals[0].ranges,
         [r("BAT.Volt", 10.0, 13.5), r("BAT.Curr", 1.5, 7.0)]
     );
-    // a field named twice is one range
     let found = find("BAT.Volt > 1 and BAT.Volt < 20", &[bat(1000, 5.0, 0.0)]);
     assert_eq!(found.intervals[0].ranges.len(), 1);
 }
@@ -519,8 +497,8 @@ fn at_most_ten_thousand_intervals_are_kept_and_the_rest_counted() {
     let n = MAX_INTERVALS as i64 + 5;
     let mut records = Vec::new();
     for k in 0..n {
-        records.push(bat(2 * k + 1, 10.0, 0.0)); // true
-        records.push(bat(2 * k + 2, 20.0, 0.0)); // false
+        records.push(bat(2 * k + 1, 10.0, 0.0));
+        records.push(bat(2 * k + 2, 20.0, 0.0));
     }
     let found = find("BAT.Volt < 14", &records);
     assert_eq!(found.intervals.len(), MAX_INTERVALS);
@@ -532,7 +510,6 @@ fn at_most_ten_thousand_intervals_are_kept_and_the_rest_counted() {
         2 * (MAX_INTERVALS as u64 - 1) + 1
     );
 
-    // an interval still open at the end counts as well
     let mut records = Vec::new();
     for k in 0..MAX_INTERVALS as i64 {
         records.push(bat(2 * k + 1, 10.0, 0.0));
@@ -546,16 +523,14 @@ fn at_most_ten_thousand_intervals_are_kept_and_the_rest_counted() {
 
 #[test]
 fn division_by_zero_and_nan_compare_false() {
-    // A = 1, B = 0
     let h = |text: &str| holds(text, 1.0, 0.0, 0.0);
     assert!(!h("T.A / T.B > 0"));
     assert!(!h("T.A / T.B < 0"));
     assert!(!h("T.A / T.B == T.A / T.B"));
     assert!(!h("T.A / T.B != 1"));
     assert!(!h("T.B / T.B >= 0"));
-    assert!(h("not T.A / T.B > 0")); // the comparison is false, so its negation is true
+    assert!(h("not T.A / T.B > 0"));
     assert!(!h("T.A / T.B > 0 or T.A / T.B <= 0"));
-    // a NaN in the log
     let nan = |text: &str| {
         !find(text, &[t_rec(1000, f64::NAN, 1.0, 1.0)])
             .intervals
@@ -572,7 +547,7 @@ fn division_by_zero_and_nan_compare_false() {
 fn progress_and_cancel_pass_through() {
     let mut records = Vec::new();
     for k in 0..30_000 {
-        records.push(bat(k + 1, 10.0, 0.0)); // 20 bytes each: 600 kB
+        records.push(bat(k + 1, 10.0, 0.0));
     }
     let (s, f) = summary_and_file(&records);
     let bound = Condition::parse("BAT.Volt < 14")

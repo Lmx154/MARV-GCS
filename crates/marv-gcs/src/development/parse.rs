@@ -1,12 +1,9 @@
-//! What `marv-hil` prints, as values: the 1 Hz status line, the settle and ready notices, the vehicle and environment
-//! line and the final summary; the vehicle card's mass; the hover reference notices the board sends.
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub motors_per_s: f64,
-    pub rtt_us: Option<f64>,
+    pub rtt_us_meas: Option<f64>,
     pub ned_m: [f64; 3],
-    pub levels: Vec<f64>,
+    pub levels_count: Vec<f64>,
     pub armed_looking: bool,
     pub bad_bytes: u64,
 }
@@ -16,9 +13,9 @@ pub struct Summary {
     pub duration_s: f64,
     pub motors_mean_per_s: f64,
     pub motors_min_per_s: f64,
-    pub rtt_p50_us: f64,
-    pub rtt_p95_us: f64,
-    pub rtt_max_us: f64,
+    pub rtt_p50_us_meas: f64,
+    pub rtt_p95_us_meas: f64,
+    pub rtt_max_us_meas: f64,
     pub bad_bytes: u64,
     pub max_height_m: f64,
     pub armed_time_s: f64,
@@ -26,10 +23,10 @@ pub struct Summary {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvReport {
-    pub mass_kg: f64,
-    pub card_kg: f64,
-    pub payload_kg: f64,
-    pub thrust_gain: f64,
+    pub mass_kg_meas: f64,
+    pub card_kg_meas: f64,
+    pub payload_kg_meas: f64,
+    pub thrust_gain_ratio: f64,
     pub wind_mps: f64,
     pub wind_from_deg: f64,
     pub gust_mps: f64,
@@ -38,7 +35,7 @@ pub struct EnvReport {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
     Status(Status),
-    Settling(f64),
+    Settling { before_rc_s: f64 },
     Ready,
     Env(EnvReport),
     Summary(Summary),
@@ -51,8 +48,8 @@ pub fn classify(line: &str) -> Line {
         Line::Summary(summary)
     } else if let Some(status) = parse_status(line) {
         Line::Status(status)
-    } else if let Some(seconds) = parse_settling(line) {
-        Line::Settling(seconds)
+    } else if let Some(before_rc_s) = parse_settling_s(line) {
+        Line::Settling { before_rc_s }
     } else if line.trim() == "hil: ready" {
         Line::Ready
     } else if let Some(env) = parse_env(line) {
@@ -75,7 +72,7 @@ fn value<'a>(field: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
     Some(field.strip_prefix(prefix)?.strip_suffix(suffix)?.trim())
 }
 
-pub fn parse_settling(line: &str) -> Option<f64> {
+pub fn parse_settling_s(line: &str) -> Option<f64> {
     let rest = line.trim().strip_prefix("hil: settling")?;
     number(rest.trim().strip_suffix("s before RC")?)
 }
@@ -86,7 +83,7 @@ pub fn parse_status(line: &str) -> Option<Status> {
         return None;
     };
     let motors_per_s = number(value(motors, "motors", "/s")?)?;
-    let rtt_us = number(value(rtt, "rtt", "us")?);
+    let rtt_us_meas = number(value(rtt, "rtt", "us")?);
     let ned = value(plant, "plant NED", "m")?;
     let mut ned = ned.split_whitespace().map(number);
     let ned_m = [ned.next()??, ned.next()??, ned.next()??];
@@ -94,7 +91,7 @@ pub fn parse_status(line: &str) -> Option<Status> {
         return None;
     }
     let inside = value(levels, "levels [", "]")?;
-    let levels = inside
+    let levels_count = inside
         .split(',')
         .map(number)
         .collect::<Option<Vec<f64>>>()?;
@@ -106,9 +103,9 @@ pub fn parse_status(line: &str) -> Option<Status> {
     let bad_bytes = bad.strip_prefix("bad bytes")?.trim().parse().ok()?;
     Some(Status {
         motors_per_s,
-        rtt_us,
+        rtt_us_meas,
         ned_m,
-        levels,
+        levels_count,
         armed_looking,
         bad_bytes,
     })
@@ -133,9 +130,9 @@ pub fn parse_summary(line: &str) -> Option<Summary> {
         duration_s,
         motors_mean_per_s: number(mean)?,
         motors_min_per_s: number(min)?,
-        rtt_p50_us: number(p50)?,
-        rtt_p95_us: number(p95)?,
-        rtt_max_us: number(max)?,
+        rtt_p50_us_meas: number(p50)?,
+        rtt_p95_us_meas: number(p95)?,
+        rtt_max_us_meas: number(max)?,
         bad_bytes: bad.strip_prefix("bad bytes")?.trim().parse().ok()?,
         max_height_m: number(value(height, "max height", "m")?)?,
         armed_time_s: number(value(armed, "armed time", "s")?)?,
@@ -156,17 +153,17 @@ pub fn parse_env(line: &str) -> Option<EnvReport> {
     let payload = rest.strip_suffix("kg)")?;
     let (speed, from) = value(wind, "wind", "deg")?.split_once("m/s from")?;
     Some(EnvReport {
-        mass_kg: number(total)?,
-        card_kg: number(card)?,
-        payload_kg: number(payload)?,
-        thrust_gain: number(thrust.strip_prefix("thrust gain")?)?,
+        mass_kg_meas: number(total)?,
+        card_kg_meas: number(card)?,
+        payload_kg_meas: number(payload)?,
+        thrust_gain_ratio: number(thrust.strip_prefix("thrust gain")?)?,
         wind_mps: number(speed)?,
         wind_from_deg: number(from)?,
         gust_mps: number(value(gust, "gust", "m/s")?)?,
     })
 }
 
-pub fn card_mass_kg(text: &str) -> Option<f64> {
+pub fn card_mass_kg_meas(text: &str) -> Option<f64> {
     let mut in_mass = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -203,7 +200,7 @@ pub fn hover_notice(text: &str) -> Option<String> {
         return Some(format!(
             "Learned while hovering, adopted at disarm: hovering takes {newtons:.1} N (the weight of {:.3} kg). \
              The drone uses it from now on.",
-            newtons / super::GRAVITY
+            newtons / super::GRAVITY_MPS2
         ));
     }
     if rest == "saved" {
@@ -241,18 +238,18 @@ pub fn rate_health(per_s: f64) -> Health {
     }
 }
 
-pub fn delay_health(us: f64) -> Health {
-    if us <= DELAY_GOOD_US {
+pub fn delay_health(us_meas: f64) -> Health {
+    if us_meas <= DELAY_GOOD_US {
         Health::Good
-    } else if us <= DELAY_FAIR_US {
+    } else if us_meas <= DELAY_FAIR_US {
         Health::Fair
     } else {
         Health::Bad
     }
 }
 
-pub fn ms(us: f64) -> String {
-    format!("{:.2} ms", us / 1000.0)
+pub fn ms(us_meas: f64) -> String {
+    format!("{:.2} ms", us_meas / 1000.0)
 }
 
 impl Summary {
@@ -277,9 +274,9 @@ impl Summary {
                 "Delay",
                 format!(
                     "{} typical, {} for 95 % of updates, {} at worst",
-                    ms(self.rtt_p50_us),
-                    ms(self.rtt_p95_us),
-                    ms(self.rtt_max_us)
+                    ms(self.rtt_p50_us_meas),
+                    ms(self.rtt_p95_us_meas),
+                    ms(self.rtt_max_us_meas)
                 ),
                 "The time from the simulator sending sensor readings to the board answering with motor commands.",
             ),
@@ -308,7 +305,7 @@ impl Summary {
             Health::Fair
         };
         rate_health(self.motors_mean_per_s)
-            .max(delay_health(self.rtt_p95_us))
+            .max(delay_health(self.rtt_p95_us_meas))
             .max(bytes)
     }
 
@@ -316,7 +313,7 @@ impl Summary {
         let link = format!(
             "the board sent {:.0} motor updates a second and answered within {} for 95 % of them, with {} damaged bytes",
             self.motors_mean_per_s,
-            ms(self.rtt_p95_us),
+            ms(self.rtt_p95_us_meas),
             self.bad_bytes
         );
         match self.health() {
@@ -350,9 +347,9 @@ mod tests {
             panic!("the status line parses");
         };
         assert_eq!(status.motors_per_s, 3998.0);
-        assert_eq!(status.rtt_us, Some(212.5));
+        assert_eq!(status.rtt_us_meas, Some(212.5));
         assert_eq!(status.ned_m, [0.10, -0.20, -1.50]);
-        assert_eq!(status.levels, vec![0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(status.levels_count, vec![0.1, 0.2, 0.3, 0.4]);
         assert!(status.armed_looking);
         assert_eq!(status.bad_bytes, 0);
     }
@@ -360,7 +357,7 @@ mod tests {
     #[test]
     fn a_status_line_without_a_round_trip_still_parses() {
         let line = STATUS.replace("rtt 212.5 us", "rtt - us");
-        assert_eq!(parse_status(&line).map(|s| s.rtt_us), Some(None));
+        assert_eq!(parse_status(&line).map(|s| s.rtt_us_meas), Some(None));
     }
 
     #[test]
@@ -387,9 +384,9 @@ mod tests {
         assert_eq!(summary.duration_s, 60.2);
         assert_eq!(summary.motors_mean_per_s, 3999.0);
         assert_eq!(summary.motors_min_per_s, 3950.0);
-        assert_eq!(summary.rtt_p50_us, 210.0);
-        assert_eq!(summary.rtt_p95_us, 480.0);
-        assert_eq!(summary.rtt_max_us, 1250.0);
+        assert_eq!(summary.rtt_p50_us_meas, 210.0);
+        assert_eq!(summary.rtt_p95_us_meas, 480.0);
+        assert_eq!(summary.rtt_max_us_meas, 1250.0);
         assert_eq!(summary.bad_bytes, 3);
         assert_eq!(summary.max_height_m, 2.05);
         assert_eq!(summary.armed_time_s, 41.5);
@@ -429,11 +426,11 @@ mod tests {
     fn the_notices_are_told_from_text() {
         assert_eq!(
             classify("hil: settling 12 s before RC"),
-            Line::Settling(12.0)
+            Line::Settling { before_rc_s: 12.0 }
         );
         assert_eq!(
             classify("hil: settling 7.5 s before RC\r"),
-            Line::Settling(7.5)
+            Line::Settling { before_rc_s: 7.5 }
         );
         assert_eq!(classify("hil: ready"), Line::Ready);
         assert_eq!(
@@ -458,10 +455,10 @@ mod tests {
         assert_eq!(
             env,
             EnvReport {
-                mass_kg: 1.214,
-                card_kg: 0.914,
-                payload_kg: 0.3,
-                thrust_gain: 0.85,
+                mass_kg_meas: 1.214,
+                card_kg_meas: 0.914,
+                payload_kg_meas: 0.3,
+                thrust_gain_ratio: 0.85,
                 wind_mps: 5.0,
                 wind_from_deg: 270.0,
                 gust_mps: 1.5,
@@ -480,12 +477,12 @@ mod tests {
     #[test]
     fn the_card_mass_is_the_value_of_the_mass_table() {
         let card = "[vehicle]\nmass = { v = 9.0 }\n[mass]\n# comment\nmass = { v = 0.914, unit = \"kg\", src = \"scale\" }\ncom = { v = 1 }\n";
-        assert_eq!(card_mass_kg(card), Some(0.914));
-        assert_eq!(card_mass_kg("[mass]\nmass = { v = 1.2 }"), Some(1.2));
-        assert_eq!(card_mass_kg("[mass]\nmass_extra = { v = 1.2 }"), None);
-        assert_eq!(card_mass_kg("[mass]\nmass = { v = -1 }"), None);
-        assert_eq!(card_mass_kg("[mass]\nmass = { v = heavy }"), None);
-        assert_eq!(card_mass_kg(""), None);
+        assert_eq!(card_mass_kg_meas(card), Some(0.914));
+        assert_eq!(card_mass_kg_meas("[mass]\nmass = { v = 1.2 }"), Some(1.2));
+        assert_eq!(card_mass_kg_meas("[mass]\nmass_extra = { v = 1.2 }"), None);
+        assert_eq!(card_mass_kg_meas("[mass]\nmass = { v = -1 }"), None);
+        assert_eq!(card_mass_kg_meas("[mass]\nmass = { v = heavy }"), None);
+        assert_eq!(card_mass_kg_meas(""), None);
     }
 
     #[test]

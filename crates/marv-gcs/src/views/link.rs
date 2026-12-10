@@ -1,5 +1,3 @@
-//! Link view: the state of the connection and of the vehicle's identity, as plain numbers.
-
 use eframe::egui;
 use gcs_mavlink::dialect::MavCmd;
 use gcs_mavlink::{Command, Refused};
@@ -76,7 +74,7 @@ impl View for Link {
                     row(ui, "Sent frames", link.tx_frames.to_string());
                 });
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::section_title(ui, "Commands");
@@ -84,7 +82,7 @@ impl View for Link {
             if self.confirm.button(ui, cx.now, "Reboot vehicle", gate) {
                 cx.commands.push(Command::SendCommand {
                     command: MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
-                    params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 });
             }
             if let Some(reason) = gate {

@@ -1,10 +1,3 @@
-//! Parameters view: every parameter the vehicle reports, searched, shown in a tree by scope and group
-//! and edited, with the
-//! edits written in one go and the table saved to / loaded from a parameter file.
-//!
-//! The view owns its [`State`], plain data handled by the functions of that type; a new session
-//! drops it.
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -26,8 +19,6 @@ const DEFAULT_PATH: &str = "marv.param";
 
 pub struct Params {
     state: State,
-    /// The station's debug switch, set on the Devices tab: off, the fields a preset sets of
-    /// a sensor are read only here.
     debug: DebugFlag,
 }
 
@@ -54,14 +45,10 @@ impl View for Params {
     }
 }
 
-/// What the typed text of an edit means for one parameter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Meaning {
-    /// A number of the parameter's type that is the value it already has.
     Same,
-    /// A number of the parameter's type that differs from its value.
     Valid(ParamValue),
-    /// Not a number, or one that does not fit the type.
     Invalid,
 }
 
@@ -76,18 +63,12 @@ enum RowState {
 }
 
 struct State {
-    /// The typed text, by parameter name.
     edits: BTreeMap<String, String>,
-    /// Edits sent by `Write changes` and not yet confirmed, with the value that was sent. While the
-    /// table has no write entry for the name, the same value is not sent again.
     sent: BTreeMap<String, ParamValue>,
     search: String,
     path: String,
-    /// What the last save or load did, as one line.
     outcome: String,
-    /// The problem lines of the last load.
     problems: Vec<String>,
-    /// The second click of the two resets.
     confirm: Confirm,
 }
 
@@ -112,8 +93,6 @@ fn group_of(name: &str) -> &str {
     }
 }
 
-/// The top level of the tree. The vehicle sends no such thing: the scope follows from the group, the
-/// prefix of the names (`docs/link-contract.md` section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
     FlightController,
@@ -121,7 +100,6 @@ enum Scope {
     Esc,
 }
 
-/// The scopes in the order they are shown.
 const SCOPES: [Scope; 3] = [Scope::FlightController, Scope::RcController, Scope::Esc];
 
 impl Scope {
@@ -134,8 +112,6 @@ impl Scope {
     }
 }
 
-/// The only place that knows a group name: `RC` and digits, and `RCMAP`, are the RC controller;
-/// `ESC`, `MOT` and `DSHOT` the ESC; every other group the flight controller.
 fn scope_of(group: &str) -> Scope {
     let rc_channel = group
         .strip_prefix("RC")
@@ -148,7 +124,6 @@ fn scope_of(group: &str) -> Scope {
     }
 }
 
-/// The text up to the first change between digits and other characters, and the rest.
 fn chunk(s: &str) -> (&str, &str) {
     let digit = s.as_bytes().first().is_some_and(u8::is_ascii_digit);
     let end = s
@@ -157,8 +132,6 @@ fn chunk(s: &str) -> (&str, &str) {
     s.split_at(end)
 }
 
-/// Order with numbers by value: `RC2` before `RC10`. Equal values written differently (`RC01`,
-/// `RC1`) fall back to the plain order.
 fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);
     while !x.is_empty() && !y.is_empty() {
@@ -179,15 +152,12 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     x.len().cmp(&y.len()).then_with(|| a.cmp(b))
 }
 
-/// One group of the tree: its name, all its parameters and those that match the search.
 struct Group<'a> {
     name: String,
     total: usize,
     shown: Vec<&'a String>,
 }
 
-/// The tree for the table and the search, one entry per scope in [`SCOPES`] order, the groups of a
-/// scope in natural order. A group with no parameter that matches is left out while searching.
 fn tree<'a>(table: &'a ParamTable, search: &str) -> Vec<(Scope, Vec<Group<'a>>)> {
     let needle = search.trim().to_lowercase();
     let mut by_group: BTreeMap<&str, Group<'a>> = BTreeMap::new();
@@ -246,7 +216,6 @@ fn written_value(status: &WriteStatus) -> ParamValue {
 }
 
 impl State {
-    /// Keep `text` as the edit of `name`, unless it is exactly the value shown.
     fn set(&mut self, table: &ParamTable, name: &str, text: String) {
         let shown = table.value(name).map(|v| v.to_string());
         if shown.as_deref() == Some(text.trim()) {
@@ -256,7 +225,6 @@ impl State {
         }
     }
 
-    /// Clear the sent edits the table now confirms.
     fn prune(&mut self, table: &ParamTable) {
         let confirmed: Vec<String> = self
             .sent
@@ -278,9 +246,6 @@ impl State {
         self.sent.clear();
     }
 
-    /// The valid edits that `Write changes` would send, in name order. An edit whose same value is
-    /// already on its way is not sent twice: it is pending in the table, or it was sent a moment ago
-    /// and the table has no write entry for it yet.
     fn sendable(&self, table: &ParamTable, debug: bool) -> Vec<(String, ParamValue)> {
         self.edits
             .iter()
@@ -297,7 +262,6 @@ impl State {
             .collect()
     }
 
-    /// Queue one `SetParam` per sendable edit and remember that they were sent.
     fn write(&mut self, table: &ParamTable, debug: bool, commands: &mut Vec<Command>) {
         for (name, value) in self.sendable(table, debug) {
             self.sent.insert(name.clone(), value);
@@ -321,7 +285,6 @@ impl State {
         }
     }
 
-    /// Turn the file's changes into edits as if typed; the problems are kept for display.
     fn load(&mut self, table: &ParamTable) {
         self.problems.clear();
         let text = match std::fs::read_to_string(&self.path) {
@@ -387,13 +350,11 @@ fn state_colour(state: &RowState) -> Option<egui::Color32> {
     }
 }
 
-/// The storage actions of the flight controller (`MAV_CMD_PREFLIGHT_STORAGE`), and the status line
-/// of the last command. The two resets ask for a second click.
 fn storage_buttons(ui: &mut egui::Ui, cx: &mut ViewCtx, confirm: &mut Confirm) {
     let gate = status::command_gate(cx.access, cx.state, cx.now.is_some());
     let storage = |action: f32| Command::SendCommand {
         command: MavCmd::MAV_CMD_PREFLIGHT_STORAGE,
-        params: [action, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [action, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     };
     ui.horizontal(|ui| {
         if actions::button(ui, "Save to flash", gate) {
@@ -509,7 +470,7 @@ fn draw(ui: &mut egui::Ui, cx: &mut ViewCtx, st: &mut State, debug: bool) {
             );
         }
     });
-    ui.add_space(theme::GAP);
+    ui.add_space(theme::GAP_MEAS);
 
     let searching = !st.search.trim().is_empty();
     let tree = tree(table, &st.search);
@@ -528,8 +489,6 @@ fn counts(shown: usize, total: usize, searching: bool) -> String {
     }
 }
 
-/// One top-level section. While searching, the ids differ from the ones of the user's own state, and
-/// a section or group with a match is held open, so that clearing the search brings back the user's.
 #[allow(
     clippy::too_many_arguments,
     reason = "the section's view state is passed as separate borrows"
@@ -583,7 +542,7 @@ fn scope_section(
             }
         });
     });
-    ui.add_space(theme::GAP);
+    ui.add_space(theme::GAP_MEAS);
 }
 
 fn rows(

@@ -1,57 +1,43 @@
-//! The closing block of the flight report: the vehicle values the log supports, gathered from the results the
-//! report already has (nothing is computed a second way, nothing is applied).
-
 use crate::flight_report::{Flight, FlightReport, MotorFit, MotorFitResult};
-use crate::vibration::IntervalKind;
+use crate::vibration::{FilteredShare, IntervalKind};
 
-/// Mean over the flights, weighted by duration, with the per-flight smallest and largest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeightedStat {
-    pub mean: f64,
-    pub min: f64,
-    pub max: f64,
-    /// Flights that had the value.
+    pub mean_meas: f64,
+    pub min_meas: f64,
+    pub max_meas: f64,
     pub flights: usize,
 }
 
-/// The thrust constant: round 2, from [`crate::ThrustConstant`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThrustValue {
-    pub k2: f64,
-    pub flights_min: f64,
-    pub flights_max: f64,
+    pub k2_n_per_rads2: f64,
+    pub flights_min_n_per_rads2: f64,
+    pub flights_max_n_per_rads2: f64,
     pub flights: usize,
 }
 
-/// The hover figures over all flights.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverValues {
     pub flights: usize,
-    /// `RCS.T`, 0..1.
     pub stick: Option<WeightedStat>,
-    /// `SETP.Thr` over mass x g.
     pub collective_fraction: Option<WeightedStat>,
-    /// The lowest and the highest of the flights' lowest battery voltage.
-    pub volts_min_lowest: Option<f64>,
-    pub volts_min_highest: Option<f64>,
+    pub volts_min_lowest_v: Option<f64>,
+    pub volts_min_highest_v: Option<f64>,
 }
 
-/// The 1 g window shares over all flights, weighted by sample count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OneGValues {
     pub samples: u64,
-    pub raw: f64,
-    pub filtered: Vec<(f64, f64)>,
+    pub raw_frac: f64,
+    pub filtered: Vec<FilteredShare>,
 }
 
-/// What the log supports.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValuesSupported {
     pub thrust: Option<ThrustValue>,
-    /// The pooled fit of the motors' line.
     pub line: Option<MotorFitResult>,
     pub hover: HoverValues,
-    /// `None`: no flight with IMU samples.
     pub one_g: Option<OneGValues>,
 }
 
@@ -64,20 +50,25 @@ impl ValuesSupported {
                 flights: 0,
                 stick: None,
                 collective_fraction: None,
-                volts_min_lowest: None,
-                volts_min_highest: None,
+                volts_min_lowest_v: None,
+                volts_min_highest_v: None,
             },
             one_g: None,
         }
     }
 }
 
-/// The speed (rad/s) of a fitted line at `level`, and whether `level` is outside the fitted range.
-pub fn line_speed(fit: &MotorFit, level: f64) -> (f64, bool) {
-    (
-        fit.a + fit.b * level,
-        level < fit.level_min || level > fit.level_max,
-    )
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineSpeed {
+    pub speed_rads: f64,
+    pub extrapolated: bool,
+}
+
+pub fn line_speed(fit: &MotorFit, level_meas: f64) -> LineSpeed {
+    LineSpeed {
+        speed_rads: fit.a_rads + fit.b_rads_per_meas * level_meas,
+        extrapolated: level_meas < fit.level_min_meas || level_meas > fit.level_max_meas,
+    }
 }
 
 fn weighted(flights: &[&Flight], value: impl Fn(&Flight) -> Option<f64>) -> Option<WeightedStat> {
@@ -93,9 +84,9 @@ fn weighted(flights: &[&Flight], value: impl Fn(&Flight) -> Option<f64>) -> Opti
         max = max.max(v);
     }
     (n > 0 && weight > 0.0).then(|| WeightedStat {
-        mean: sum / weight,
-        min,
-        max,
+        mean_meas: sum / weight,
+        min_meas: min,
+        max_meas: max,
         flights: n,
     })
 }
@@ -103,20 +94,20 @@ fn weighted(flights: &[&Flight], value: impl Fn(&Flight) -> Option<f64>) -> Opti
 pub(crate) fn values_of(r: &FlightReport) -> ValuesSupported {
     let flights: Vec<&Flight> = r.windows.iter().flat_map(|w| &w.flights).collect();
     let thrust = r.identification.thrust.as_ref().and_then(|t| {
-        t.k2.map(|k2| ThrustValue {
-            k2,
-            flights_min: t.flights_min,
-            flights_max: t.flights_max,
-            flights: t.per_flight.len(),
+        t.k2_n_per_rads2.map(|k2| ThrustValue {
+            k2_n_per_rads2: k2,
+            flights_min_n_per_rads2: t.flights_min_n_per_rads2,
+            flights_max_n_per_rads2: t.flights_max_n_per_rads2,
+            flights: t.per_flight_n_per_rads2.len(),
         })
     });
-    let volts: Vec<f64> = flights.iter().filter_map(|f| f.volts_min).collect();
+    let volts: Vec<f64> = flights.iter().filter_map(|f| f.volts_min_v).collect();
     let hover = HoverValues {
         flights: flights.len(),
-        stick: weighted(&flights, |f| f.stick_mean),
-        collective_fraction: weighted(&flights, |f| f.collective_fraction),
-        volts_min_lowest: volts.iter().copied().reduce(f64::min),
-        volts_min_highest: volts.iter().copied().reduce(f64::max),
+        stick: weighted(&flights, |f| f.stick_mean_norm),
+        collective_fraction: weighted(&flights, |f| f.collective_frac),
+        volts_min_lowest_v: volts.iter().copied().reduce(f64::min),
+        volts_min_highest_v: volts.iter().copied().reduce(f64::max),
     };
     let ivs: Vec<_> = r
         .vibration
@@ -128,17 +119,19 @@ pub(crate) fn values_of(r: &FlightReport) -> ValuesSupported {
     let total: f64 = ivs.iter().map(|(n, _)| n).sum();
     let one_g = (total > 0.0).then(|| OneGValues {
         samples: total as u64,
-        raw: ivs.iter().map(|(n, g)| n * g.raw).sum::<f64>() / total,
+        raw_frac: ivs.iter().map(|(n, g)| n * g.raw_frac).sum::<f64>() / total,
         filtered: ivs[0]
             .1
             .filtered
             .iter()
             .enumerate()
-            .map(|(i, (hz, _))| {
-                (
-                    *hz,
-                    ivs.iter().map(|(n, g)| n * g.filtered[i].1).sum::<f64>() / total,
-                )
+            .map(|(i, share)| FilteredShare {
+                cutoff_hz: share.cutoff_hz,
+                share_frac: ivs
+                    .iter()
+                    .map(|(n, g)| n * g.filtered[i].share_frac)
+                    .sum::<f64>()
+                    / total,
             })
             .collect(),
     });

@@ -45,7 +45,6 @@ fn heartbeat(mavtype: MavType) -> Message {
     })
 }
 
-/// A frame written by the `mavlink` crate itself, not by our encoder.
 fn library_frame(system_id: u32, sequence: u8, message: &Message) -> Vec<u8> {
     let mut bytes = Vec::new();
     let header = MavHeader {
@@ -59,7 +58,6 @@ fn library_frame(system_id: u32, sequence: u8, message: &Message) -> Vec<u8> {
 
 type Received = Arc<Mutex<Vec<(MavHeader, Message)>>>;
 
-/// A vehicle built from the `mavlink` crate: heartbeat every 100 ms, records what it receives.
 struct FakeVehicle {
     stop: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
@@ -128,7 +126,6 @@ impl FakeVehicle {
             .collect()
     }
 
-    /// The header of every frame the session sent, in the order it arrived.
     fn ground_station_frames(&self) -> Vec<MavHeader> {
         self.received
             .lock()
@@ -198,8 +195,6 @@ fn end_to_end_connects_and_exchanges_heartbeats() {
         assert_eq!(header.system_id, 255);
         assert_eq!(header.component_id, 190);
     }
-    // One encoder numbers everything the session sends: heartbeats and what the other services
-    // send (parameter requests) share one consecutive sequence.
     let all = rig.vehicle.ground_station_frames();
     assert!(all.len() >= seen.len());
     for pair in all.windows(2) {
@@ -617,7 +612,6 @@ fn a_panicking_service_closes_the_link_visibly() {
     );
 }
 
-/// Queues two messages on each of its first five ticks and records what the session reports.
 #[derive(Default)]
 struct Recorder {
     ticks: usize,
@@ -665,8 +659,6 @@ fn on_sent_receives_exactly_the_written_frames_in_order() {
     ));
 }
 
-/// Drives the lane like the log service: asks for `Entering` on the first tick, queues a HEARTBEAT on the
-/// second after a pause in which the test delivers the ACCEPTED ACK, asks for `Raw` at the ACK.
 struct LaneProbe {
     ticks: usize,
     want: Lane,
@@ -683,7 +675,6 @@ impl Service for LaneProbe {
             self.want = Lane::Entering;
         } else if self.ticks == 2 {
             self.in_tick.store(true, Ordering::SeqCst);
-            // The reader thread reads the ACK and the first reply meanwhile.
             std::thread::sleep(Duration::from_millis(300));
             cx.out.push(heartbeat(MavType::MAV_TYPE_GCS));
         }
@@ -839,10 +830,10 @@ fn a_marv_test_frame_is_known_to_the_session_and_a_bad_checksum_is_counted() {
     assert_eq!(state.link.rx.discarded_bytes, bad.len() as u64);
     let entry = state.messages.entry("MARV_TEST", 0).expect("listed");
     assert_eq!(entry.count, 1);
-    assert_eq!(entry.number("seq"), Some(5.0));
-    assert_eq!(entry.number("time_ms"), Some(900.0));
-    assert_eq!(entry.number("value"), Some(15.0));
-    assert_eq!(entry.number("tag"), Some(1.0));
+    assert_eq!(entry.number_meas("seq"), Some(5.0));
+    assert_eq!(entry.number_meas("time_ms"), Some(900.0));
+    assert_eq!(entry.number_meas("value"), Some(15.0));
+    assert_eq!(entry.number_meas("tag"), Some(1.0));
 }
 
 #[test]
@@ -891,7 +882,7 @@ fn marv_device_status_gives_one_row_per_device_and_a_wrong_crc_extra_is_counted(
         .entries
         .iter()
         .filter(|(_, e)| e.name == "MARV_DEVICE_STATUS")
-        .map(|(k, e)| (k.instance, e.number("samples")))
+        .map(|(k, e)| (k.instance, e.number_meas("samples")))
         .collect();
     assert_eq!(rows, [(1, Some(640.0)), (3, Some(90.0))]);
 }
@@ -917,7 +908,6 @@ mod access {
         rig
     }
 
-    /// One parameter known to the table, as after a download; the vehicle fake never serves one.
     fn put_param(rig: &Rig) {
         let mut state = rig.session.state();
         state.params.params.clear();
@@ -943,11 +933,10 @@ mod access {
     fn save_to_flash() -> Command {
         Command::SendCommand {
             command: crate::dialect::MavCmd::MAV_CMD_PREFLIGHT_STORAGE,
-            params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         }
     }
 
-    /// COMMAND_LONGs for the storage command that the vehicle fake received.
     fn storage_commands(rig: &Rig) -> usize {
         count(rig, |m| {
             matches!(m, Message::COMMAND_LONG(c)
@@ -1051,7 +1040,6 @@ mod access {
         }
     }
 
-    /// Log requests (list, data, end) that the vehicle fake received.
     fn log_requests(rig: &Rig) -> usize {
         count(rig, |m| {
             matches!(
@@ -1104,7 +1092,6 @@ mod access {
         rig.vehicle.stop();
     }
 
-    /// Mission messages (list request, count, clear) that the vehicle fake received.
     fn mission_requests(rig: &Rig) -> usize {
         count(rig, |m| {
             matches!(
@@ -1118,7 +1105,6 @@ mod access {
 
     #[test]
     fn an_operate_session_sends_the_three_mission_commands() {
-        // One session each: the vehicle fake never answers, so an operation stays running.
         type Case = (fn() -> Command, fn(&Message) -> bool);
         let cases: [Case; 3] = [
             (
@@ -1132,7 +1118,7 @@ mod access {
             (
                 || Command::UploadMission {
                     items: Vec::new(),
-                    return_height: 20.0,
+                    return_height_m: 20.0,
                 },
                 |m| matches!(m, Message::MISSION_COUNT(_)),
             ),
@@ -1208,8 +1194,6 @@ mod access {
         rig.vehicle.stop();
     }
 
-    /// An index per variant, by a match with no wildcard arm: adding a variant to `Command` fails
-    /// to compile here until it has an index, and `COUNT` then demands a row in the table.
     fn index(command: &Command) -> usize {
         match command {
             Command::RefreshParams => 0,
@@ -1282,7 +1266,7 @@ mod access {
             (
                 Command::UploadMission {
                     items: Vec::new(),
-                    return_height: 20.0,
+                    return_height_m: 20.0,
                 },
                 Access::Operate,
                 "UploadMission",
@@ -1327,7 +1311,6 @@ mod replay {
 
     const NAMES: [&str; 3] = ["AAA_ONE", "AAA_TWO", "BBB_ONE"];
 
-    /// A recording as a vehicle's session would have made it: a heartbeat, then the whole list.
     fn recording() -> Vec<u8> {
         let mut encoder = Encoder::new(1, 1);
         let mut bytes = Vec::new();
@@ -1366,9 +1349,6 @@ mod replay {
         }
     }
 
-    /// A replay of a log: the table fills from the PARAM_VALUE frames the log carries; the session
-    /// asks for no list, reads nothing by index and writes no parameter. The writer is a recording
-    /// one in place of the replay's discarding writer, to see what would go out.
     #[test]
     fn a_replay_fills_the_parameter_table_from_the_log_and_requests_nothing() {
         let (reader, _discard) = replay(Box::new(Cursor::new(recording())), ReplaySpeed::Fast);

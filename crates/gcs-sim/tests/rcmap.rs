@@ -1,6 +1,3 @@
-//! The RC mapping of `docs/link-contract.md` section 12: the parameter block, the worked-example tables
-//! (the oracle: every row), the map example and the MANUAL_CONTROL stream of the simulated vehicle.
-
 use gcs_sim::rcmap::{angle, channels_of, manual_control, throttle};
 use gcs_sim::{ParamValue, SimConfig, SimVehicle, signals};
 use mavlink::dialects::common::{
@@ -37,7 +34,6 @@ fn set_int(name: &str, value: i32) -> Vec<u8> {
     raw.raw_bytes().to_vec()
 }
 
-/// The first MANUAL_CONTROL in the bytes.
 fn manual_control_in(bytes: &[u8]) -> Option<MANUAL_CONTROL_DATA> {
     decode(bytes).into_iter().find_map(|m| match m {
         MavMessage::MANUAL_CONTROL(d) => Some(d),
@@ -45,7 +41,6 @@ fn manual_control_in(bytes: &[u8]) -> Option<MANUAL_CONTROL_DATA> {
     })
 }
 
-/// Steps the vehicle 1 ms at a time and returns what it sent from `from_ms` to `to_ms`.
 fn run(vehicle: &mut SimVehicle, from_ms: u64, to_ms: u64) -> Vec<u8> {
     (from_ms..=to_ms)
         .flat_map(|t| vehicle.step(t, &[]))
@@ -54,7 +49,6 @@ fn run(vehicle: &mut SimVehicle, from_ms: u64, to_ms: u64) -> Vec<u8> {
 
 #[test]
 fn angle_rows_of_the_worked_example_table() {
-    // (MIN, TRIM, MAX, REV, DZ), then (pwm, output).
     #[allow(
         clippy::type_complexity,
         reason = "the rows of the worked example table, written as they are printed"
@@ -128,7 +122,6 @@ fn angle_rows_of_the_worked_example_table() {
 
 #[test]
 fn throttle_rows_of_the_worked_example_table() {
-    // (MIN, MAX, REV, DZ), then (pwm, output).
     #[allow(
         clippy::type_complexity,
         reason = "the rows of the worked example table, written as they are printed"
@@ -161,8 +154,6 @@ fn throttle_rows_of_the_worked_example_table() {
     }
 }
 
-/// MANUAL_CONTROL of channels 1 to 4 = `first_four` (the others 1500) with the vehicle's default RC
-/// parameters, `changes` applied on top.
 fn map_example(first_four: [u16; 4], changes: &[(&str, i32)]) -> MANUAL_CONTROL_DATA {
     let mut params = SimConfig::default().params;
     for (name, value) in changes {
@@ -189,7 +180,6 @@ fn the_map_example_of_the_contract() {
     let m = map_example(four, &[("RCMAP_ROLL", 2), ("RCMAP_PITCH", 1)]);
     assert_eq!((m.y, m.x), (-500, 500), "roll and pitch exchanged");
     assert_eq!((m.z, m.r), (500, 1000));
-    // A duplicate map is accepted and both functions read channel 1.
     let m = map_example(four, &[("RCMAP_ROLL", 1), ("RCMAP_YAW", 1)]);
     assert_eq!((m.y, m.r), (500, 500));
 }
@@ -248,7 +238,6 @@ fn the_default_stream_is_the_formulas_applied_to_rc_channels_at_5_hz() {
     assert_eq!(frames.len(), 11, "5 Hz, both ends of two seconds");
     for (t, d) in &frames {
         let channels = channels_of(&signals::rc_channels(*t));
-        // Default parameters: roll channel 1, pitch 2, throttle 3, yaw 4; 1100 to 1900, trim 1500.
         assert_eq!(
             d.y,
             angle(channels[0], 1100, 1500, 1900, false, 0),

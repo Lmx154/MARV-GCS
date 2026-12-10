@@ -6,7 +6,6 @@ use super::*;
 use crate::dialect::{HEARTBEAT_DATA, MavAutopilot, MavModeFlag, MavState, MavType};
 use crate::{Body, Deframer, Encoder, Message, VehicleState};
 
-/// A writer the test can read back from and count flushes on.
 #[derive(Clone, Default)]
 struct Shared {
     data: Arc<Mutex<Vec<u8>>>,
@@ -38,14 +37,12 @@ impl Write for Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        // Only the clone inside the recorder counts: the test keeps its own to the end.
         if Arc::strong_count(&self.data) > 1 {
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
 
-/// Fails every write after `ok` bytes went through.
 struct Failing {
     ok: usize,
     dropped: Arc<AtomicUsize>,
@@ -155,7 +152,6 @@ fn heartbeat() -> Message {
     })
 }
 
-/// A MAVLink 2 heartbeat frame with the given sequence number.
 fn v2_frame(sequence: u8) -> Vec<u8> {
     let mut encoder = Encoder::new(1, 1);
     for _ in 0..sequence {
@@ -186,8 +182,6 @@ fn read_all(bytes: Vec<u8>) -> Vec<io::Result<TlogRecord>> {
     TlogReader::new(Cursor::new(bytes)).collect()
 }
 
-// ---- the layout ----
-
 #[test]
 fn a_record_is_the_big_endian_time_then_the_frame() {
     let mut rig = Rig::new();
@@ -199,8 +193,6 @@ fn a_record_is_the_big_endian_time_then_the_frame() {
     want.extend_from_slice(&frame);
     assert_eq!(file.bytes(), want);
 }
-
-// ---- the session recording ----
 
 fn start_session(rig: &mut Rig, writer: impl Write + Send + 'static, label: &str) {
     rig.command(
@@ -269,8 +261,6 @@ fn a_failing_session_log_closes_itself_and_leaves_the_automatic_one_alone() {
     assert_eq!(rig.state.log.recording.as_deref(), Some("flight.tlog"));
     assert_eq!(auto.bytes().len(), 8 + v2_frame(0).len());
 }
-
-// ---- the recorder ----
 
 #[test]
 fn start_sets_the_state() {
@@ -475,8 +465,6 @@ fn dropping_the_recorder_flushes() {
     assert_eq!(file.flushes(), 1);
 }
 
-// ---- the reader ----
-
 #[test]
 fn reads_v2_v1_and_signed_records() {
     let frames = [
@@ -516,7 +504,6 @@ fn the_end_on_a_record_boundary_ends_quietly() {
 fn a_file_cut_inside_a_record_gives_one_unexpected_eof() {
     let whole = record(7, &v2_frame(0));
     let good = record(6, &v1_frame(2));
-    // Every cut point inside the second record: in the time, right after it, in the header, in the body.
     for cut in 1..whole.len() {
         let mut file = good.clone();
         file.extend_from_slice(&whole[..cut]);
@@ -585,8 +572,6 @@ fn a_source_that_returns_small_pieces_reads_the_same() {
     assert_eq!(got[1].frame, v1_frame(5));
 }
 
-// ---- recorder and reader together ----
-
 #[test]
 fn what_was_recorded_is_read_back_in_order() {
     let mut rig = Rig::new();
@@ -614,8 +599,6 @@ fn what_was_recorded_is_read_back_in_order() {
     assert_eq!(got, want);
 }
 
-// ---- replay ----
-
 fn file_of(times_us: &[u64]) -> Vec<u8> {
     let mut file = Vec::new();
     for (n, &time) in times_us.iter().enumerate() {
@@ -624,7 +607,6 @@ fn file_of(times_us: &[u64]) -> Vec<u8> {
     file
 }
 
-/// Reads to the end, with the given buffer size; the bytes and the number of `TimedOut` seen.
 fn drain(reader: &mut dyn Read, buffer: usize) -> (Vec<u8>, usize) {
     let mut bytes = Vec::new();
     let mut timeouts = 0;

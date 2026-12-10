@@ -1,7 +1,3 @@
-//! The sensor parameters on the wire: the firmware's defaults, range-checked writes and the reboot
-//! notice. The vehicle knows no preset; the table is the station's (`gcs_mavlink::presets`) and the
-//! simulator never depends on it: `crates/marv-gcs/tests/e2e_presets.rs` compares the two.
-
 use gcs_sim::{ParamValue, SimConfig, SimVehicle};
 use mavlink::dialects::common::{
     MavMessage, MavParamType, MavSeverity, PARAM_SET_DATA, PARAM_VALUE_DATA,
@@ -71,7 +67,6 @@ fn texts(bytes: &[u8]) -> Vec<(MavSeverity, String)> {
         .collect()
 }
 
-/// The vehicle after its boot text, and a step counter.
 struct Rig {
     vehicle: SimVehicle,
     t: u64,
@@ -84,7 +79,6 @@ impl Rig {
         Self { vehicle, t: 0 }
     }
 
-    /// One PARAM_SET: the echoes and the texts the vehicle sent for it.
     fn write(&mut self, name: &str, value: i32) -> (Echoes, Texts) {
         self.t += 1;
         let bytes = self.vehicle.step(self.t, &set(name, value));
@@ -120,7 +114,7 @@ fn the_thirteen_parameters_exist_with_the_firmwares_defaults_and_no_selector_doe
     }
     assert_eq!(
         rig.vehicle.param("MAG_ODR_HZ"),
-        Some(ParamValue::Real32(100.0))
+        Some(ParamValue::Real32 { value_meas: 100.0 })
     );
     for selector in ["IMU1_PRESET", "IMU2_PRESET", "BARO_PRESET", "MAG_PRESET"] {
         assert_eq!(rig.vehicle.param(selector), None, "{selector}");

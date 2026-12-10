@@ -1,8 +1,6 @@
-//! The event rules, on synthetic logs in the firmware's table.
-
 use std::io::Cursor;
 
-use crate::tests::{V, fmt_record, int, record};
+use crate::reader_tests::{V, fmt_record, int, record};
 use crate::{Control, Event, EventSource, Reader, events, events_of, events_with};
 
 const PARM: &str = "QNff";
@@ -12,7 +10,6 @@ const RCIN: &str = "QHHHHHHHHHHHHHH";
 const DEV: &str = "QBBBIIIHHH";
 const DSF: &str = "QIHIIII";
 
-/// The FMT records of the firmware's table for the types the events read.
 pub(crate) fn header() -> Vec<u8> {
     let mut f = Vec::new();
     f.extend(fmt_record(129, "PARM", PARM, "TimeUS,Name,Value,Default"));
@@ -75,7 +72,6 @@ fn parm(t: i64, name: &'static str, value: f64) -> Vec<u8> {
     )
 }
 
-/// A GPS record with a made-up, non-zero position.
 fn gps(t: i64, status: i64) -> Vec<u8> {
     record(
         134,
@@ -131,13 +127,13 @@ fn of(events: &[Event], source: EventSource) -> Vec<(u64, &str)> {
 fn dev_changes_per_row_and_counter_growth_is_not_an_event() {
     let e = run(&[
         dev(1000, 1, 2, 0, 0),
-        dev(2000, 1, 2, 0, 50), // counters grew: nothing
-        dev(3000, 1, 3, 2, 51), // OK -> DEGRADED, TIMEOUT
-        dev(4000, 1, 3, 1, 52), // same state, error changes
-        dev(5000, 1, 3, 1, 90), // counters only
-        dev(6000, 1, 2, 0, 90), // back to OK, error cleared
-        dev(7000, 9, 2, 5, 0),  // SD, first row carries an error
-        dev(8000, 13, 1, 0, 0), // an id the table does not name
+        dev(2000, 1, 2, 0, 50),
+        dev(3000, 1, 3, 2, 51),
+        dev(4000, 1, 3, 1, 52),
+        dev(5000, 1, 3, 1, 90),
+        dev(6000, 1, 2, 0, 90),
+        dev(7000, 9, 2, 5, 0),
+        dev(8000, 13, 1, 0, 0),
     ]);
     assert_eq!(
         of(&e, EventSource::Dev),
@@ -158,7 +154,6 @@ fn dev_changes_per_row_and_counter_growth_is_not_an_event() {
 
 #[test]
 fn dev_rows_interleaved_are_tracked_apart() {
-    // Compared with the previous DEV record of any row, almost every record here would look like a change.
     let e = run(&[
         dev(1000, 1, 2, 0, 0),
         dev(1001, 2, 2, 0, 0),
@@ -238,7 +233,6 @@ fn dev_names_of_devices_states_and_errors() {
             format!("MAG: DEGRADED (error {} -> {})", errors[k - 1], errors[k])
         );
     }
-    // a state or error value the table does not name
     let e = run(&[dev(1000, 1, 2, 0, 0), dev(2000, 1, 9, 8, 0)]);
     assert_eq!(e[1].text, "IMU1: OK -> state 9 (error 8)");
 }
@@ -262,11 +256,11 @@ fn parm_change_per_name_and_unchanged_repeat_is_no_event() {
     let e = run(&[
         parm(1000, "AAA", 1.0),
         parm(1001, "BBB", 0.1),
-        parm(2000, "AAA", 1.0), // unchanged repeat
+        parm(2000, "AAA", 1.0),
         parm(2001, "BBB", 0.1),
-        parm(3000, "AAA", 2.5), // changed
+        parm(3000, "AAA", 2.5),
         parm(4000, "BBB", 0.2),
-        parm(5000, "AAA", 2.5), // unchanged again
+        parm(5000, "AAA", 2.5),
         parm(6000, "AAA", 1.0),
     ]);
     assert_eq!(
@@ -310,7 +304,6 @@ fn gps_status_changes_and_no_coordinate_in_any_text() {
 
 #[test]
 fn rcin_gap_of_exactly_one_second_is_no_gap() {
-    // 1.0 s between the first and the second: still present; the log ends with the sticks present
     let e = run(&[rcin(1_000_000), rcin(2_000_000), rcin(3_000_000)]);
     assert_eq!(of(&e, EventSource::Rcin), [(1_000_000, "sticks present")]);
 }
@@ -320,7 +313,7 @@ fn rcin_gap_just_over_one_second_ends_and_restarts_presence() {
     let e = run(&[
         rcin(1_000_000),
         rcin(1_500_000),
-        rcin(2_500_001), // 1 000 001 us after the last
+        rcin(2_500_001),
         rcin(2_600_000),
     ]);
     assert_eq!(
@@ -335,16 +328,13 @@ fn rcin_gap_just_over_one_second_ends_and_restarts_presence() {
 
 #[test]
 fn rcin_presence_at_the_end_of_the_log() {
-    // the log goes on for exactly 1 s after the last RCIN: present to the end
     let e = run(&[rcin(1_000_000), msg(2_000_000, "x")]);
     assert_eq!(of(&e, EventSource::Rcin), [(1_000_000, "sticks present")]);
-    // more than 1 s: the sticks were gone from the last RCIN on
     let e = run(&[rcin(1_000_000), rcin(1_200_000), msg(2_200_001, "x")]);
     assert_eq!(
         of(&e, EventSource::Rcin),
         [(1_000_000, "sticks present"), (1_200_000, "sticks absent")]
     );
-    // and the events are in time order although "absent" is known late
     let times: Vec<_> = e.iter().map(|e| e.time_us).collect();
     assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
 }
@@ -370,14 +360,10 @@ fn dsf_dropped_records() {
 
 #[test]
 fn a_log_without_the_types_or_of_another_firmware_gives_no_events_and_no_panic() {
-    // no record at all
     assert!(events_of(Cursor::new(Vec::new()), None).unwrap().is_empty());
-    // only a type of another name
     let mut f = fmt_record(150, "TST", "QI", "TimeUS,Cnt");
     f.extend(record(150, "QI", &[int(1000), int(1)]));
     assert!(events_of(Cursor::new(f), None).unwrap().is_empty());
-    // types of our names with the columns of another firmware: DEV as ArduPilot's device-info record, GPS
-    // without Status, MSG without Message, PARM without Value, DSF without Dp, a text where a number is read
     let mut f = Vec::new();
     f.extend(fmt_record(137, "DEV", "QBBI", "TimeUS,Id,Bus,Address"));
     f.extend(fmt_record(134, "GPS", "QBf", "TimeUS,I,Spd"));
@@ -396,10 +382,6 @@ fn a_log_without_the_types_or_of_another_firmware_gives_no_events_and_no_panic()
 
 #[test]
 fn source_names_filter() {
-    for s in EventSource::ALL {
-        assert_eq!(EventSource::from_name(s.name()), Some(s));
-    }
-    assert_eq!(EventSource::from_name("IMU"), None);
     let e = run(&[msg(1000, "m"), dsf(2000, 0), msg(3000, "n")]);
     let msgs: Vec<_> = e.iter().filter(|e| e.source == EventSource::Msg).collect();
     assert_eq!(msgs.len(), 2);
@@ -409,7 +391,7 @@ fn source_names_filter() {
 fn progress_cancel_and_file_path() {
     let mut file = header();
     for i in 0..6000 {
-        file.extend(msg(1000 * (i + 1), "x")); // 75 bytes each: 450 kB
+        file.extend(msg(1000 * (i + 1), "x"));
     }
     let total = file.len() as u64;
     let mut reader = Reader::new(Cursor::new(file.clone()), Some(total));

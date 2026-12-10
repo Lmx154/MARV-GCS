@@ -1,5 +1,3 @@
-//! Log view: the vehicle's text messages and the state of the recording.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,11 +16,8 @@ use super::log_review::Review;
 use super::{View, ViewCtx, actions};
 use crate::{logfile, sessions, status, theme};
 
-/// What the user chose in this view.
 struct Choices {
-    /// Show this severity and the worse ones; `Debug` shows everything.
     min_severity: Severity,
-    /// Entries up to this session time were hidden with Clear.
     cleared_until: Option<Duration>,
 }
 
@@ -35,18 +30,12 @@ impl Default for Choices {
     }
 }
 
-/// What the user typed and what the view remembers of the on-board logs.
 #[derive(Default)]
 struct OnBoard {
-    /// The folder a download goes to; `None` until the first frame fills in the window's log directory.
     folder: Option<String>,
-    /// Why the last Download did not start (an existing file, a folder that cannot be made).
     start_error: Option<String>,
-    /// The file the last download writes to, with the log's number.
     target: Option<(u16, String)>,
-    /// Why the last download did not ask for the fast USB mode; `None` when it did.
     not_fast: Option<&'static str>,
-    /// The file a finished download asked to have reviewed (its Review button).
     review: Option<String>,
 }
 
@@ -80,16 +69,16 @@ impl View for Log {
             ui.add_space(4.0);
             self.sessions.ui(ui);
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::section(ui, "On-board logs (SD card)", |ui| {
             on_board_part(ui, cx, &mut self.on_board);
             if let Some(path) = self.on_board.review.take() {
                 self.review.open(ui.ctx(), PathBuf::from(path));
             }
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::section(ui, "Review a log file", |ui| self.review.ui(ui));
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::section(ui, "Vehicle messages", |ui| {
             texts_part(ui, cx, &mut self.choices)
         });
@@ -130,8 +119,6 @@ fn recording_part(ui: &mut egui::Ui, cx: &mut ViewCtx) {
 
 const MIB: f64 = 1_048_576.0;
 const LIST_HEIGHT: f32 = 170.0;
-/// The vehicle messages scroll in a box of this height: the whole tab scrolls, and a list without a limit would
-/// take all of it.
 const TEXTS_HEIGHT: f32 = 260.0;
 const LIST_BUSY: &str = "the list is being read";
 const KEEP_CONNECTED: &str = "Keep the USB cable connected until the download finishes.";
@@ -139,7 +126,6 @@ const DOWNLOAD_BUSY: &str = "a download is running";
 const NOT_SERIAL: &str = "the link is not a USB serial port";
 const MARKER_HELP: &str = "The vehicle's last log number: the log being written, or the highest present when none is open. Its size is as of the last flush.";
 
-/// Why a logs button is disabled, or `None`: configure-only, a session, and nothing else running.
 fn logs_gate(access: Access, state: &VehicleState, connected: bool) -> Option<&'static str> {
     if let Some(reason) = status::configure_blocked(access) {
         return Some(reason);
@@ -167,7 +153,6 @@ fn sd_row(state: &VehicleState, now: Option<Duration>) -> Option<DeviceRow> {
         .find(|row| row.device == devices::SD)
 }
 
-/// The SD row of `MARV_DEVICE_STATUS` in one line and its colour.
 fn sd_line(row: Option<&DeviceRow>) -> (String, Color32) {
     let Some(row) = row else {
         return ("no SD row yet".to_string(), status::GREY);
@@ -190,12 +175,10 @@ fn sd_ok(row: Option<&DeviceRow>) -> bool {
     row.is_some_and(|r| r.state == "OK")
 }
 
-/// Bytes and MiB of one log, as two cells.
 fn size_cells(size: u32) -> (String, String) {
     (size.to_string(), format!("{:.2}", f64::from(size) / MIB))
 }
 
-/// What the listing says, in words and colour. `sd_ok`: the SD row is OK (the vehicle answers nothing otherwise).
 fn list_line(list: &ListStatus, sd_ok: bool) -> (String, Color32) {
     match list {
         ListStatus::Idle => ("No list yet: press Refresh list".to_string(), status::GREY),
@@ -240,13 +223,11 @@ fn list_line(list: &ListStatus, sd_ok: bool) -> (String, Color32) {
     }
 }
 
-/// kB/s (1000 bytes) of a download between its start and `until`; `None` before time has passed.
 fn rate_kb_s(done: u32, started: Duration, until: Duration) -> Option<f64> {
     let seconds = until.saturating_sub(started).as_secs_f64();
     (seconds > 0.0).then(|| f64::from(done) / 1000.0 / seconds)
 }
 
-/// The mode line of a download: the mode, MB/s (1 000 000 bytes) and why the fast mode was not used.
 fn mode_line(
     d: &DownloadState,
     logs: &LogsState,
@@ -266,7 +247,6 @@ fn mode_line(
     format!("Mode: {}{rate}{why}", logs.mode.name())
 }
 
-/// The command of a Download button: the fast USB mode first on a serial link.
 fn download_route(command: Command, fast: bool) -> Command {
     match command {
         Command::DownloadLog { number, size, sink } if fast => {
@@ -280,7 +260,6 @@ fn rate_text(rate: Option<f64>) -> String {
     rate.map_or_else(String::new, |r| format!(", {r:.1} kB/s"))
 }
 
-/// The progress bar of a download: the fraction and its text.
 fn progress(d: &DownloadState, now: Option<Duration>) -> (f32, String) {
     let fraction = if d.size == 0 {
         1.0
@@ -299,7 +278,6 @@ fn progress(d: &DownloadState, now: Option<Duration>) -> (f32, String) {
     )
 }
 
-/// The result of the current or last download in words and colour.
 fn download_line(
     d: &DownloadState,
     target: Option<&str>,
@@ -521,7 +499,6 @@ fn download_part(ui: &mut egui::Ui, cx: &mut ViewCtx, on_board: &mut OnBoard) {
 
 const REPLAY_NOTE: &str = "Nothing is recorded while a log file is replayed";
 
-/// The log's file name, not its whole path, so the figures stay in sight.
 fn recording_text(label: &str, log: &LogState) -> String {
     let name = Path::new(label)
         .file_name()
@@ -542,7 +519,6 @@ fn severity_choice(severity: Severity) -> String {
 
 fn texts_part(ui: &mut egui::Ui, cx: &ViewCtx, choices: &mut Choices) {
     let entries = &cx.state.texts.entries;
-    // A new session starts its clock again: an old marker would hide its first messages.
     match (choices.cleared_until, entries.back()) {
         (Some(_), None) => choices.cleared_until = None,
         (Some(cleared), Some(last)) if last.time < cleared => choices.cleared_until = None,

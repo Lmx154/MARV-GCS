@@ -1,5 +1,3 @@
-//! The command buttons of the Parameters, Link and Devices views, drawn by egui_kittest.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,7 +41,7 @@ fn record(command: u32, params: [f32; 7], status: CommandStatus) -> CommandRecor
     CommandRecord {
         command,
         name: None,
-        params,
+        params_meas: params,
         status,
         sends: 1,
         started: Duration::ZERO,
@@ -148,7 +146,10 @@ fn on_configure_the_parameter_buttons_are_enabled_and_send_their_command() {
     let params: Vec<(MavCmd, f32)> = sent
         .iter()
         .map(|c| match c {
-            Command::SendCommand { command, params } => (*command, params[0]),
+            Command::SendCommand {
+                command,
+                params_meas: params,
+            } => (*command, params[0]),
             other => panic!("unexpected {other:?}"),
         })
         .collect();
@@ -174,7 +175,11 @@ fn the_two_resets_need_a_second_click_on_confirm() {
         h.run();
         let sent = commands.borrow();
         assert_eq!(sent.len(), 1, "{label}");
-        let Command::SendCommand { command, params } = &sent[0] else {
+        let Command::SendCommand {
+            command,
+            params_meas: params,
+        } = &sent[0]
+        else {
             panic!("not a SendCommand");
         };
         assert_eq!(*command, MavCmd::MAV_CMD_PREFLIGHT_STORAGE);
@@ -235,7 +240,11 @@ fn reboot_is_in_the_link_view_with_a_confirmation() {
     h.run();
     let sent = commands2.borrow();
     assert_eq!(sent.len(), 1);
-    let Command::SendCommand { command, params } = &sent[0] else {
+    let Command::SendCommand {
+        command,
+        params_meas: params,
+    } = &sent[0]
+    else {
         panic!("not a SendCommand");
     };
     assert_eq!(*command, MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN);
@@ -380,10 +389,8 @@ fn the_status_line_of_a_cancel() {
 fn the_device_buttons_appear_only_for_the_devices_that_have_the_action() {
     let (mut h, commands) = harness("Devices", devices_state(), Access::Configure);
     h.run();
-    // Restart: IMU1, IMU2, BARO, MAG, GNSS, BATT (6). Self-test: IMU1, IMU2, MAG (3). Not RC.
     assert_eq!(h.get_all_by_label("Restart").count(), 6);
     assert_eq!(h.get_all_by_label("Self-test").count(), 3);
-    // The first row is IMU1: its Restart is first, and the third row (BARO) has only a Restart.
     h.get_all_by_label("Restart").nth(2).expect("BARO").click();
     h.run();
     h.get_all_by_label("Self-test").nth(2).expect("MAG").click();
@@ -392,7 +399,10 @@ fn the_device_buttons_appear_only_for_the_devices_that_have_the_action() {
     let got: Vec<(MavCmd, f32, f32)> = sent
         .iter()
         .map(|c| match c {
-            Command::SendCommand { command, params } => (*command, params[0], params[1]),
+            Command::SendCommand {
+                command,
+                params_meas: params,
+            } => (*command, params[0], params[1]),
             other => panic!("unexpected {other:?}"),
         })
         .collect();
@@ -459,7 +469,10 @@ fn calibration_buttons_send_their_parameters_and_cancel_is_enabled_only_during_a
         let params: Vec<[f32; 7]> = sent
             .iter()
             .map(|c| match c {
-                Command::SendCommand { command, params } => {
+                Command::SendCommand {
+                    command,
+                    params_meas: params,
+                } => {
                     assert_eq!(*command, MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION);
                     *params
                 }
@@ -470,7 +483,6 @@ fn calibration_buttons_send_their_parameters_and_cancel_is_enabled_only_during_a
     }
     drop(h);
 
-    // A calibration runs: every command button is disabled, except Cancel.
     let mut state = devices_state();
     state.command = Some(record(
         241,
@@ -508,7 +520,10 @@ fn calibration_buttons_send_their_parameters_and_cancel_is_enabled_only_during_a
             .borrow()
             .iter()
             .map(|c| match c {
-                Command::SendCommand { params, .. } => *params,
+                Command::SendCommand {
+                    params_meas: params,
+                    ..
+                } => *params,
                 other => panic!("unexpected {other:?}"),
             })
             .collect::<Vec<_>>(),
@@ -516,7 +531,6 @@ fn calibration_buttons_send_their_parameters_and_cancel_is_enabled_only_during_a
     );
     drop(h);
 
-    // Not during another command, and not once the cancel was sent.
     for other in [record(245, p(0, 1.0), CommandStatus::Waiting), {
         let mut r = record(241, p(0, 1.0), CommandStatus::Waiting);
         r.cancel = Some(CancelStatus::Waiting);
@@ -568,7 +582,10 @@ fn the_unsaved_calibration_bar_names_the_calibrations_and_offers_save_and_discar
         .borrow()
         .iter()
         .map(|c| match c {
-            Command::SendCommand { command, params } => (*command, params[0]),
+            Command::SendCommand {
+                command,
+                params_meas: params,
+            } => (*command, params[0]),
             other => panic!("unexpected {other:?}"),
         })
         .collect();

@@ -1,6 +1,3 @@
-//! Log files: the name of a new `.tlog`, creating it, and the small notes the Log view and the
-//! app pass to each other through the egui context (a request for a new log, the last failure).
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -10,8 +7,6 @@ use eframe::egui;
 use gcs_mavlink::Command;
 use gcs_mavlink::tlog::LogSink;
 
-/// File name for a log started `unix_secs` seconds after the Unix epoch, in UTC:
-/// `2026-11-12_01-23-45Z.tlog`.
 pub fn file_name(unix_secs: u64) -> String {
     let days = unix_secs / 86_400;
     let rest = unix_secs % 86_400;
@@ -24,7 +19,6 @@ pub fn file_name(unix_secs: u64) -> String {
     )
 }
 
-/// Year, month and day of a day count since 1970-01-01 (proleptic Gregorian calendar).
 pub(crate) fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
@@ -43,8 +37,6 @@ pub(crate) fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (year, month, day)
 }
 
-/// Create the directory if needed and a new log file in it named after the current UTC time;
-/// the command that makes the session record to it.
 pub fn start_command(dir: &Path) -> Result<Command, String> {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -52,8 +44,6 @@ pub fn start_command(dir: &Path) -> Result<Command, String> {
     create_log(dir, secs)
 }
 
-/// As [`start_command`] for a log started at `unix_secs`. When that second's name is taken the
-/// next free one, with `-2`, `-3`, ... before the extension, is used.
 fn create_log(dir: &Path, unix_secs: u64) -> Result<Command, String> {
     fs::create_dir_all(dir)
         .map_err(|e| format!("cannot create log directory {}: {e}", dir.display()))?;
@@ -74,24 +64,18 @@ fn create_log(dir: &Path, unix_secs: u64) -> Result<Command, String> {
     }
 }
 
-/// The buffer of a downloaded log's writer (the one `marv-cli` uses).
 const DOWNLOAD_BUFFER: usize = 256 * 1024;
 
-/// The file a downloaded log is written to: `<dir>/NNNNNNNN.BIN`, the card's name.
 pub fn download_path(dir: &Path, number: u16) -> PathBuf {
     dir.join(format!("{number:08}.BIN"))
 }
 
-/// The file a download is written to until every byte is in: the final name and `.part`. It is never
-/// named like a log, so a half download is not taken for one.
 pub fn part_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".part");
     PathBuf::from(name)
 }
 
-/// The writer of a download: it fills the `.part` file and, when it is dropped, renames it to the
-/// final name if exactly `expected` bytes were written and flushed, else deletes it.
 struct PartFile {
     writer: Option<BufWriter<File>>,
     part: PathBuf,
@@ -127,10 +111,6 @@ impl Drop for PartFile {
     }
 }
 
-/// Create the directory if needed and the `.part` file of log `number`: the command that makes the
-/// session download the log of `size` bytes into it, and the final path. The `.part` file becomes the
-/// final file when every byte arrived, and is deleted when the download fails or is cancelled. An
-/// existing final file is never overwritten: it is refused with its name in the text.
 pub fn download_command(dir: &Path, number: u16, size: u32) -> Result<(Command, PathBuf), String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create folder {}: {e}", dir.display()))?;
     let path = download_path(dir, number);
@@ -193,8 +173,6 @@ fn fast_link_id() -> egui::Id {
     egui::Id::unique("marv_gcs_log_fast_link")
 }
 
-/// The app tells the Log view whether the session's link is a serial port, where a download asks the vehicle
-/// for its fast USB mode first.
 pub fn set_fast_link(ctx: &egui::Context, serial: bool) {
     ctx.data_mut(|d| d.insert_temp(fast_link_id(), serial));
 }
@@ -204,7 +182,6 @@ pub fn fast_link(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
-/// The app tells the Log view the window's log directory, the default folder of a downloaded log.
 pub fn set_log_dir(ctx: &egui::Context, dir: &Path) {
     ctx.data_mut(|d| d.insert_temp(log_dir_id(), dir.display().to_string()));
 }
@@ -213,27 +190,22 @@ pub fn log_dir(ctx: &egui::Context) -> Option<String> {
     ctx.data(|d| d.get_temp::<String>(log_dir_id()))
 }
 
-/// The app asks the Log view to open a `.BIN` file in its "Review a log file" section (`--review`).
 pub fn set_review(ctx: &egui::Context, path: &Path) {
     ctx.data_mut(|d| d.insert_temp(review_id(), path.to_path_buf()));
 }
 
-/// The file the app asked to review, once.
 pub fn take_review(ctx: &egui::Context) -> Option<PathBuf> {
     ctx.data_mut(|d| d.remove_temp::<PathBuf>(review_id()))
 }
 
-/// The Log view asks the app for a new log file.
 pub fn request_new_log(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(request_id(), true));
 }
 
-/// True once per request.
 pub fn take_request(ctx: &egui::Context) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(request_id())) == Some(true)
 }
 
-/// Why the app could not start recording; shown in the Log view. `None` clears it.
 pub fn set_error(ctx: &egui::Context, error: Option<String>) {
     ctx.data_mut(|d| match error {
         Some(e) => {
@@ -245,7 +217,6 @@ pub fn set_error(ctx: &egui::Context, error: Option<String>) {
     });
 }
 
-/// The app tells the Log view that the session replays a log file, so nothing can be recorded.
 pub fn set_replaying(ctx: &egui::Context, replaying: bool) {
     ctx.data_mut(|d| d.insert_temp(replaying_id(), replaying));
 }
@@ -270,9 +241,7 @@ mod tests {
 
     #[test]
     fn leap_day() {
-        // 2024-02-29 12:34:56 UTC
         assert_eq!(file_name(1_709_210_096), "2024-02-29_12-34-56Z.tlog");
-        // 2000-02-29 00:00:00 UTC, a leap day in a century year
         assert_eq!(file_name(951_782_400), "2000-02-29_00-00-00Z.tlog");
     }
 
@@ -361,7 +330,6 @@ mod tests {
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
-    /// What the session does with a download's command: takes the writer, writes `bytes`, drops it.
     fn run_download(command: Command, bytes: &[u8], flush: bool) {
         let Command::DownloadLog { sink, .. } = command else {
             panic!("not DownloadLog")
@@ -400,7 +368,6 @@ mod tests {
         run_download(command, b"half", true);
         assert!(!path.exists());
         assert!(!part_path(&path).exists());
-        // A command dropped without being run leaves nothing either.
         let (command, path) = download_command(&dir, 68, 10).expect("created");
         drop(command);
         assert!(!path.exists() && !part_path(&path).exists());
@@ -412,7 +379,6 @@ mod tests {
         let dir = temp("download-again");
         let (command, path) = download_command(&dir, 67, 10).expect("created");
         run_download(command, b"half", true);
-        // Even a part file a crash left behind does not block it.
         fs::write(part_path(&path), b"stale stale").unwrap();
         let (command, path) = download_command(&dir, 67, 4).expect("created again");
         run_download(command, b"full", true);

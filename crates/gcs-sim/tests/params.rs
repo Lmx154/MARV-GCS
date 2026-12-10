@@ -1,6 +1,3 @@
-//! The parameter protocol, status texts, frame-loss injection and the silent switch, driven with
-//! virtual time and read back with the mavlink library's own reader.
-
 use gcs_sim::{ParamEncoding, ParamValue, SimConfig, SimParam, SimVehicle};
 use mavlink::dialects::common::{
     HEARTBEAT_DATA, MavAutopilot, MavMessage, MavParamType, MavSeverity, MavType,
@@ -86,14 +83,12 @@ fn texts(bytes: &[u8]) -> Vec<(MavSeverity, String)> {
         .collect()
 }
 
-/// The `param_id` as the receiver must read it: up to the first NUL, or all 16 bytes.
 fn name(d: &PARAM_VALUE_DATA) -> String {
     let raw: &[u8; 16] = &d.param_id;
     let end = raw.iter().position(|&b| b == 0).unwrap_or(16);
     String::from_utf8(raw[..end].to_vec()).unwrap()
 }
 
-/// What the receiver reads from a PARAM_VALUE, by the encoding rules of the specification.
 fn read_value(d: &PARAM_VALUE_DATA, encoding: ParamEncoding) -> ParamValue {
     let b = d.param_value.to_le_bytes();
     match (encoding, d.param_type) {
@@ -131,12 +126,12 @@ fn read_value(d: &PARAM_VALUE_DATA, encoding: ParamEncoding) -> ParamValue {
         (ParamEncoding::CCast, MavParamType::MAV_PARAM_TYPE_INT32) => {
             ParamValue::Int32(d.param_value as i32)
         }
-        (_, MavParamType::MAV_PARAM_TYPE_REAL32) => ParamValue::Real32(d.param_value),
+        (_, MavParamType::MAV_PARAM_TYPE_REAL32) => ParamValue::Real32 {
+            value_meas: d.param_value,
+        },
         other => panic!("unexpected type {other:?}"),
     }
 }
-/// The parameters of a default configuration: the 13 of the first block, the 44 of the RC block, the 13 of the sensor block and the 23 of indices 70 to 92 (`fwparams`). A listing takes 2 ms a parameter.
-/// The parameters of a default configuration: the 13 of the first block, the 44 of the RC block and the 13 of the sensor block.
 const DEFAULT_PARAMS: usize = 13 + 44 + 13 + 23;
 
 fn vehicle_with(encoding: ParamEncoding) -> SimVehicle {
@@ -146,7 +141,6 @@ fn vehicle_with(encoding: ParamEncoding) -> SimVehicle {
     })
 }
 
-/// Steps 1 ms at a time from `from_ms` to `to_ms` (inclusive); `first` goes in the first step.
 fn run(vehicle: &mut SimVehicle, from_ms: u64, to_ms: u64, first: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for t in from_ms..=to_ms {
@@ -155,7 +149,6 @@ fn run(vehicle: &mut SimVehicle, from_ms: u64, to_ms: u64, first: &[u8]) -> Vec<
     bytes
 }
 
-/// Boots the vehicle so that the boot text is out of the way.
 fn booted(config: SimConfig) -> SimVehicle {
     let mut vehicle = SimVehicle::new(config);
     vehicle.step(0, &[]);
@@ -169,7 +162,7 @@ fn default_parameters_are_int32_and_real32_with_the_special_cases() {
     assert!(
         params
             .iter()
-            .all(|p| matches!(p.value, ParamValue::Int32(_) | ParamValue::Real32(_))),
+            .all(|p| matches!(p.value, ParamValue::Int32(_) | ParamValue::Real32 { .. })),
         "the contract allows only INT32 and REAL32"
     );
     assert!(
@@ -180,7 +173,7 @@ fn default_parameters_are_int32_and_real32_with_the_special_cases() {
     assert!(
         params
             .iter()
-            .any(|p| matches!(p.value, ParamValue::Real32(_)))
+            .any(|p| matches!(p.value, ParamValue::Real32 { .. }))
     );
     let uid: Vec<_> = params.iter().filter(|p| p.read_only).collect();
     assert_eq!(uid.len(), 1);
@@ -259,7 +252,6 @@ fn bytewise_values_decode_back_exactly() {
         );
     }
     let field = |n: &str| got.iter().find(|d| name(d) == n).unwrap().param_value;
-    // Own bytes in the low bytes, the rest zero: no sign extension.
     assert_eq!(field("SYS_TRIM").to_bits(), 0xFFFF_FFFD);
     assert_eq!(field("HIGHG_RANGE").to_bits(), 320);
     assert_eq!(field("SYS_UID").to_bits(), 1_592_460_852);
@@ -275,7 +267,6 @@ fn ccast_values_are_float_conversions() {
     assert_eq!(got.len(), defaults.len());
     for (d, want) in got.iter().zip(&defaults) {
         if want.name == "SYS_UID" {
-            // More than 24 bits: the float cast is what comes out.
             assert_eq!(d.param_value, 1_592_460_852i32 as f32);
             assert_eq!(d.param_value, 1_592_460_800.0);
             assert_eq!(
@@ -357,7 +348,6 @@ fn list_is_complete_in_order_and_paced_while_telemetry_flows() {
     }
     assert_eq!(name(&all[DEFAULT_PARAMS]), "P0000");
     assert_eq!(name(&all[total - 1]), "P0499");
-    // About 1148 ms (574 parameters, one per 2 ms) at 25 Hz.
     assert!((26..=31).contains(&telemetry), "{telemetry} IMU messages");
 }
 
@@ -400,7 +390,6 @@ fn read_by_index_and_by_name_including_sixteen_characters() {
         assert_eq!(by_index[0].param_count, DEFAULT_PARAMS as u16);
         assert_eq!(read_value(&by_index[0], encoding), ParamValue::Int32(320));
 
-        // The name is used only when the index is -1; an index wins otherwise.
         let index_wins = values(&vehicle.step(2, &request_read(0, "SYS_TRIM")));
         assert_eq!(name(&index_wins[0]), "IMU_RATE_HZ");
 
@@ -464,13 +453,11 @@ fn set_stores_the_value_and_replies_without_a_text() {
         assert_eq!(read_value(&got[0], encoding), ParamValue::Int32(1600));
         assert_eq!(got[0].param_type, MavParamType::MAV_PARAM_TYPE_INT32);
         assert!(texts(&bytes).is_empty(), "an accepted write sends no text");
-        // The new value is what a later read returns.
         let again = values(&vehicle.step(2, &request_read(-1, "IMU_RATE_HZ")));
         assert_eq!(read_value(&again[0], encoding), ParamValue::Int32(1600));
     }
 }
 
-/// Test-side encoding of the values the tests send.
 trait ToFieldForTest {
     fn to_field_for_test(self, encoding: ParamEncoding) -> f32;
 }
@@ -484,7 +471,7 @@ impl ToFieldForTest for ParamValue {
                 f32::from_le_bytes([v.to_le_bytes()[0], 0, 0, 0])
             }
             (ParamValue::Int8(v), ParamEncoding::CCast) => f32::from(v),
-            (ParamValue::Real32(v), _) => v,
+            (ParamValue::Real32 { value_meas: v }, _) => v,
             other => panic!("not needed by the tests: {other:?}"),
         }
     }
@@ -503,7 +490,7 @@ fn set_with_a_16_character_name_and_other_types() {
     );
     assert_eq!(
         vehicle.param("NAV_TEST_16CHARS"),
-        Some(ParamValue::Real32(2.25))
+        Some(ParamValue::Real32 { value_meas: 2.25 })
     );
     assert_eq!(values(&bytes)[0].param_value, 2.25);
     assert!(texts(&bytes).is_empty());
@@ -526,7 +513,6 @@ fn set_with_a_16_character_name_and_other_types() {
 #[test]
 fn refused_sets_reply_with_the_current_value_and_a_warning_text() {
     let mut vehicle = booted(SimConfig::default());
-    // Read-only.
     let bytes = vehicle.step(
         1,
         &set(
@@ -551,7 +537,6 @@ fn refused_sets_reply_with_the_current_value_and_a_warning_text() {
         )]
     );
 
-    // Wrong type.
     let bytes = vehicle.step(
         2,
         &set("IMU_RATE_HZ", 5.0, MavParamType::MAV_PARAM_TYPE_REAL32),
@@ -686,8 +671,6 @@ fn tx_loss_leaves_gaps_in_the_sequence_numbers() {
         seqs.windows(2).any(|w| w[1].wrapping_sub(w[0]) > 1),
         "a visible gap"
     );
-    // Every dropped frame is a missing number, apart from those before the first and after the
-    // last frame that arrived.
     let dropped = sent - arrived;
     assert!(
         dropped - gaps < 40,
@@ -753,8 +736,6 @@ fn silent_vehicle_sends_nothing_but_still_acts() {
     vehicle.set_silent(false);
     let after = run(&mut vehicle, 2201, 3200, &[]);
     let frames = decode(&after);
-    // About one second of the default streams (1 + 1 + 3 * 25 + 1 + 5 + 5 + 10 + 10 + 1), with no replay of what
-    // was missed.
     assert!(frames.len().abs_diff(109) <= 6, "{}", frames.len());
     assert!(values(&after).is_empty());
 }
@@ -794,7 +775,7 @@ fn synthetic_parameters_are_appended() {
     assert!(
         config.params[DEFAULT_PARAMS..]
             .iter()
-            .all(|p| matches!(p.value, ParamValue::Real32(_)) && !p.read_only)
+            .all(|p| matches!(p.value, ParamValue::Real32 { .. }) && !p.read_only)
     );
     let vehicle = SimVehicle::new(config);
     assert!(vehicle.param("P0002").is_some());

@@ -1,6 +1,3 @@
-//! `marv-cli logs get --fast` and the fast mode in a session, against the simulated vehicle over a real TCP
-//! socket: the bytes, the hand-back to MAVLink, and the fallback. Every wait is bounded.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -138,7 +135,6 @@ fn after_a_fast_download_the_same_session_is_back_on_mavlink_both_ways() {
         log_bytes(8, 60_001)
     );
     assert!(!rig.vehicle.lock().unwrap().raw_active());
-    // The station's heartbeats reach the vehicle again, and a MAVLink listing is answered.
     let heartbeats = rig.vehicle.lock().unwrap().heartbeats_received();
     assert!(wait(Duration::from_secs(3), || {
         rig.vehicle.lock().unwrap().heartbeats_received() > heartbeats
@@ -165,7 +161,6 @@ fn a_cancelled_fast_download_exits_the_mode_and_the_session_carries_on() {
         size: 40_000_000,
         sink: LogSink::new(std::io::sink()),
     });
-    // Raw for over a second: the station's 1 Hz HEARTBEAT and the rest of its MAVLink must not be written.
     let began = Instant::now();
     assert!(wait(Duration::from_secs(15), || {
         session

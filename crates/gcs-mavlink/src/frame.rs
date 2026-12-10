@@ -1,5 +1,3 @@
-//! MAVLink 2 framing: bytes in, frames out, and the other way round. No I/O, no clock.
-
 use mavlink::{MavHeader, MavlinkVersion, Message as _};
 
 use crate::Message;
@@ -11,17 +9,14 @@ const SIGNATURE_LEN: usize = 13;
 const INCOMPAT_SIGNED: u8 = 0x01;
 const MAX_PAYLOAD: usize = 255;
 const MAX_FRAME: usize = HEADER_LEN + MAX_PAYLOAD + CHECKSUM_LEN + SIGNATURE_LEN;
-/// Input is appended in slices of this size, so the buffer never exceeds `MAX_FRAME` + `FEED_CHUNK`.
 const FEED_CHUNK: usize = MAX_FRAME;
 
-/// One frame as received: header fields, the exact wire bytes and the decoded body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub system_id: u8,
     pub component_id: u8,
     pub sequence: u8,
     pub message_id: u32,
-    /// The whole frame exactly as it was on the wire.
     pub raw: Vec<u8>,
     pub body: Body,
 }
@@ -32,11 +27,8 @@ pub struct Frame {
     reason = "`Known(Message)` is the specified shape of the public API"
 )]
 pub enum Body {
-    /// Id in the dialect, checksum good, decoded.
     Known(Message),
-    /// Id in the dialect, checksum good, payload refused by the decoder.
     Undecodable(String),
-    /// Id not in the dialect: the checksum cannot be checked.
     Unknown,
 }
 
@@ -49,7 +41,6 @@ pub struct RxStats {
     pub discarded_bytes: u64,
 }
 
-/// Sans-IO MAVLink 2 deframer.
 #[derive(Debug, Default)]
 pub struct Deframer {
     buf: Vec<u8>,
@@ -63,11 +54,8 @@ pub struct Deframer {
     reason = "short-lived return value, never stored"
 )]
 enum Step {
-    /// Not enough bytes yet to decide about the candidate at the start of the buffer.
     Wait,
-    /// Not a frame: drop the first byte and search again.
     Drop,
-    /// A frame of this many bytes.
     Deliver(usize, Body),
 }
 
@@ -91,7 +79,6 @@ impl Deframer {
         self.stats
     }
 
-    /// Forgets the bytes held for an unfinished frame; the statistics stay.
     pub(crate) fn clear(&mut self) {
         self.buf.clear();
     }
@@ -145,7 +132,6 @@ impl Deframer {
     }
 }
 
-/// Decide about the candidate frame starting at `data[0]` (which is `STX`).
 fn examine(stats: &mut RxStats, data: &[u8]) -> Step {
     if data.len() < HEADER_LEN {
         return Step::Wait;
@@ -190,7 +176,6 @@ fn message_id(frame: &[u8]) -> u32 {
     u32::from(frame[7]) | u32::from(frame[8]) << 8 | u32::from(frame[9]) << 16
 }
 
-/// MAVLink 2 encoder with its own sequence counter.
 #[derive(Debug)]
 pub struct Encoder {
     system_id: u8,

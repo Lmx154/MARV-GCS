@@ -1,31 +1,18 @@
-//! The 3D quad of the Compass panel (decision `decision-compass-cal-20261120.md`, section 8): two arms, four rotor
-//! circles as 16-gons, a red nose marker and a curved arrow for the turn, projected orthographically and sorted back
-//! to front. Pure: a down vector in, 2D polygons out; [`draw`] only paints them.
-//!
-//! Frames. The body is FRD (x forward, y right, z down), units of one arm half-length. The world has x ahead (the
-//! heading the quad is drawn with), y to the right and z down; the pose only fixes where world down lies in the
-//! body, the heading is chosen so that the body's forward axis, projected on the horizontal, points ahead (for nose
-//! up and nose down, where it is vertical, the body's down axis is used instead). The camera is south of the quad
-//! and [`ELEVATION_DEG`] above the horizon, so ahead is up the screen and right is right.
-
 use crate::theme;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 
-/// Camera elevation above the horizon, degrees (a display choice).
 pub const ELEVATION_DEG: f64 = 35.0;
 
 const ARM_HALF: f64 = 0.7;
 const ARM_WIDTH: f64 = 0.07;
 const ROTOR_RADIUS: f64 = 0.32;
 const ROTOR_SIDES: usize = 16;
-/// A rotor sits this far above the arms (body z is down, so negative).
 const ROTOR_Z: f64 = -0.06;
 const NOSE_Z: f64 = -0.1;
 const ARROW_RADIUS: f64 = 1.2;
 const ARROW_WIDTH: f64 = 0.08;
 const ARROW_STEPS: usize = 20;
 
-/// What a polygon is, for its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Arm,
@@ -34,12 +21,11 @@ pub enum Part {
     Arrow,
 }
 
-/// One filled polygon in screen units (x right, y down, the quad about 2.5 wide) and its depth (larger is nearer).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Poly {
     pub part: Part,
-    pub points: Vec<[f32; 2]>,
-    pub depth: f32,
+    pub points_meas: Vec<[f32; 2]>,
+    pub depth_meas: f32,
 }
 
 type V3 = [f64; 3];
@@ -61,14 +47,11 @@ fn unit(a: V3) -> Option<V3> {
     (n > 1e-9 && n.is_finite()).then(|| [a[0] / n, a[1] / n, a[2] / n])
 }
 
-/// The unit down vector in the body from an accelerometer reading (specific force points up, so down is minus
-/// its direction); `None` when the reading has no direction.
-pub fn down_from_accel(accel: [f32; 3]) -> Option<[f64; 3]> {
-    let a = accel.map(f64::from);
+pub fn down_from_accel_norm(accel_mps2: [f32; 3]) -> Option<[f64; 3]> {
+    let a = accel_mps2.map(f64::from);
     unit([-a[0], -a[1], -a[2]])
 }
 
-/// The world axes in body coordinates for a body-frame down vector: (ahead, right, down).
 fn world_axes(down: V3) -> Option<[V3; 3]> {
     let d = unit(down)?;
     let project = |v: V3| {
@@ -79,15 +62,11 @@ fn world_axes(down: V3) -> Option<[V3; 3]> {
     Some([ahead, cross(d, ahead), d])
 }
 
-/// The polygons of the quad whose body-frame down vector is `down`, farthest first; with `arrow` the curved arrow
-/// of the turn about the vertical (fixed in the world, not in the body) is included. Empty for a `down` with no
-/// direction.
-pub fn quad(down: [f64; 3], arrow: bool) -> Vec<Poly> {
-    let Some(axes) = world_axes(down) else {
+pub fn quad(down_norm: [f64; 3], arrow: bool) -> Vec<Poly> {
+    let Some(axes) = world_axes(down_norm) else {
         return Vec::new();
     };
     let (sin_e, cos_e) = ELEVATION_DEG.to_radians().sin_cos();
-    // World (ahead, right, down) to the screen (right, down) and the depth.
     let project = |w: V3| -> ([f32; 2], f32) {
         let up = -w[2];
         let x = w[1];
@@ -104,13 +83,12 @@ pub fn quad(down: [f64; 3], arrow: bool) -> Vec<Poly> {
         let depth = projected.iter().map(|p| p.1).sum::<f32>() / projected.len() as f32;
         Poly {
             part,
-            points: projected.into_iter().map(|p| p.0).collect(),
-            depth,
+            points_meas: projected.into_iter().map(|p| p.0).collect(),
+            depth_meas: depth,
         }
     };
 
     let mut polys = Vec::new();
-    // Two arms, along the diagonals of an X frame.
     for sign in [1.0, -1.0] {
         let along = unit([1.0, sign, 0.0]).unwrap_or([1.0, 0.0, 0.0]);
         let across = [-along[1], along[0], 0.0];
@@ -128,7 +106,6 @@ pub fn quad(down: [f64; 3], arrow: bool) -> Vec<Poly> {
             &[corner(-l, -w), corner(l, -w), corner(l, w), corner(-l, w)],
         ));
     }
-    // Four rotor circles at the ends of the arms.
     for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
         let ring: Vec<V3> = (0..ROTOR_SIDES)
             .map(|i| {
@@ -142,7 +119,6 @@ pub fn quad(down: [f64; 3], arrow: bool) -> Vec<Poly> {
             .collect();
         polys.push(polygon(Part::Rotor, false, &ring));
     }
-    // The nose marker, a triangle ahead of the centre.
     polys.push(polygon(
         Part::Nose,
         false,
@@ -153,7 +129,6 @@ pub fn quad(down: [f64; 3], arrow: bool) -> Vec<Poly> {
         ],
     ));
     if arrow {
-        // An arc about the vertical, clockwise seen from above, from 40 to 300 degrees from ahead, with a head.
         let (from, to) = (40f64.to_radians(), 300f64.to_radians());
         let at = |t: f64, r: f64| [r * t.cos(), r * t.sin(), 0.0];
         let mut band: Vec<V3> = Vec::new();
@@ -177,12 +152,11 @@ pub fn quad(down: [f64; 3], arrow: bool) -> Vec<Poly> {
             ],
         ));
     }
-    polys.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+    polys.sort_by(|a, b| a.depth_meas.total_cmp(&b.depth_meas));
     polys
 }
 
-/// Paints `polys` into `rect`, centred, `scale` pixels per screen unit; `ghost` draws them all in grey.
-pub fn draw(painter: &Painter, rect: Rect, scale: f32, polys: &[Poly], ghost: bool) {
+pub fn draw(painter: &Painter, rect: Rect, scale_meas: f32, polys: &[Poly], ghost: bool) {
     let centre = rect.center();
     for poly in polys {
         let (fill, edge) = if ghost {
@@ -199,9 +173,9 @@ pub fn draw(painter: &Painter, rect: Rect, scale: f32, polys: &[Poly], ghost: bo
             }
         };
         let points: Vec<Pos2> = poly
-            .points
+            .points_meas
             .iter()
-            .map(|p| Pos2::new(centre.x + p[0] * scale, centre.y + p[1] * scale))
+            .map(|p| Pos2::new(centre.x + p[0] * scale_meas, centre.y + p[1] * scale_meas))
             .collect();
         painter.add(Shape::convex_polygon(points, fill, Stroke::new(1.0, edge)));
     }
@@ -218,7 +192,7 @@ mod tests {
         let points: Vec<[f32; 2]> = polys
             .iter()
             .filter(|p| p.part == part)
-            .flat_map(|p| p.points.iter().copied())
+            .flat_map(|p| p.points_meas.iter().copied())
             .collect();
         let n = points.len() as f32;
         [
@@ -233,7 +207,7 @@ mod tests {
         let nose = centroid(&polys, Part::Nose);
         let all: Vec<[f32; 2]> = polys
             .iter()
-            .flat_map(|p| p.points.iter().copied())
+            .flat_map(|p| p.points_meas.iter().copied())
             .collect();
         let centre_y = all.iter().map(|p| p[1]).sum::<f32>() / all.len() as f32;
         assert!(nose[1] < centre_y - 0.3, "{nose:?} {centre_y}");
@@ -244,15 +218,13 @@ mod tests {
     fn upside_down_mirrors_left_and_right_and_keeps_the_nose_ahead() {
         let level = quad(LEVEL, false);
         let flipped = quad(UPSIDE_DOWN, false);
-        // The red marker stays on the centre line and ahead; it is no longer the nearest-to-camera part of the
-        // body in the same order: its depth relative to the rotors changes sign (the rotors are below the arms).
         assert!(centroid(&flipped, Part::Nose)[1] < 0.0);
         assert!(centroid(&flipped, Part::Nose)[0].abs() < 1e-6);
         let depth = |polys: &[Poly], part| {
             let all: Vec<f32> = polys
                 .iter()
                 .filter(|p| p.part == part)
-                .map(|p| p.depth)
+                .map(|p| p.depth_meas)
                 .collect();
             all.iter().sum::<f32>() / all.len() as f32
         };
@@ -262,7 +234,6 @@ mod tests {
 
     #[test]
     fn the_right_hand_rotors_swap_sides_when_upside_down() {
-        // The rotor at body (+x, +y) is the first rotor polygon pushed; find it by its position instead of its order.
         let right_x = |down| {
             let axes = world_axes(down).unwrap();
             let p = [ARM_HALF, ARM_HALF, 0.0];
@@ -289,18 +260,18 @@ mod tests {
                 assert_eq!(polys.iter().filter(|p| p.part == Part::Rotor).count(), 4);
                 assert_eq!(polys.iter().filter(|p| p.part == Part::Arm).count(), 2);
                 for p in &polys {
-                    assert!(p.depth.is_finite());
-                    assert!(p.points.len() >= 3);
+                    assert!(p.depth_meas.is_finite());
+                    assert!(p.points_meas.len() >= 3);
                     assert!(
-                        p.points
+                        p.points_meas
                             .iter()
                             .all(|q| q[0].is_finite() && q[1].is_finite())
                     );
                     if p.part == Part::Rotor {
-                        assert_eq!(p.points.len(), ROTOR_SIDES);
+                        assert_eq!(p.points_meas.len(), ROTOR_SIDES);
                     }
                 }
-                assert!(polys.windows(2).all(|w| w[0].depth <= w[1].depth));
+                assert!(polys.windows(2).all(|w| w[0].depth_meas <= w[1].depth_meas));
             }
         }
     }
@@ -309,8 +280,8 @@ mod tests {
     fn a_down_vector_without_a_direction_draws_nothing() {
         assert!(quad([0.0; 3], true).is_empty());
         assert!(quad([f64::NAN, 0.0, 1.0], true).is_empty());
-        assert_eq!(down_from_accel([0.0; 3]), None);
-        let d = down_from_accel([0.0, 0.0, -9.81]).unwrap();
+        assert_eq!(down_from_accel_norm([0.0; 3]), None);
+        let d = down_from_accel_norm([0.0, 0.0, -9.81]).unwrap();
         assert!((d[2] - 1.0).abs() < 1e-6);
     }
 }

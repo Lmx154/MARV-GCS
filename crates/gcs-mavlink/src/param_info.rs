@@ -1,25 +1,11 @@
-//! What each parameter of the MARV V2 firmware means: a one-line description, the unit and the
-//! allowed values in words. A station feature like `presets`: the firmware's parameter definitions
-//! carry no description and MAVLink's PARAM_VALUE no metadata (`docs/link-contract.md`), so the
-//! station holds this table, keyed by name. A name that is not here has no entry: callers show
-//! nothing extra for it.
-//!
-//! Source: the firmware's `fw-settings` tables (names, ranges) and its README's parameter tables
-//! (descriptions, units); `AHRS_ORIENTATION` and `MAG_ORIENT` from the orientation decision, `MOT_POLES` from the ESC telemetry decision.
-
-/// What the station knows about one parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParamInfo {
     pub name: &'static str,
-    /// One line, in plain words.
     pub description: &'static str,
-    /// The unit of the value; none for a count, a choice or a gain.
     pub unit: Option<&'static str>,
-    /// The allowed values or range, in words.
     pub range: &'static str,
 }
 
-/// The number of parameters of the firmware (`fw_settings::COUNT`).
 pub const COUNT: usize = 93;
 
 const fn p(
@@ -44,7 +30,6 @@ const IMU_ODR_RANGE: &str = "25, 50, 100, 200, 400 or 800";
 const OSR_RANGE: &str = "1, 2, 4, 8, 16, 32, 64 or 128";
 const IIR_RANGE: &str = "0 (off), 1, 3, 7, 15, 31, 63 or 127";
 
-/// Every parameter except the RC channels' (see [`RC`]), in the firmware's order.
 pub static GENERAL: [ParamInfo; 40] = [
     p(
         "BARO_ODR_HZ",
@@ -273,7 +258,6 @@ pub static GENERAL: [ParamInfo; 40] = [
     ),
 ];
 
-/// The five parameters of each RC channel 1 to 8: low end, centre, high end, reversed, dead zone.
 macro_rules! rc_channels {
     ($($n:literal),*) => {
         [$(
@@ -311,11 +295,8 @@ macro_rules! rc_channels {
     };
 }
 
-/// The RC channels' parameters, in the firmware's order.
 pub static RC: [ParamInfo; 40] = rc_channels!("1", "2", "3", "4", "5", "6", "7", "8");
 
-/// `GPS_RATE_MS` (index 80), the compass calibration block (indices 81 to 91) and `GPS_GNSS` (index 92), `docs/link-contract.md`
-/// section 16 and the firmware's `gnss.rs` and `mag.rs`.
 pub static COMPASS: [ParamInfo; 13] = [
     p(
         "GPS_RATE_MS",
@@ -397,12 +378,10 @@ pub static COMPASS: [ParamInfo; 13] = [
     ),
 ];
 
-/// Every entry, [`GENERAL`], [`RC`] then [`COMPASS`].
 pub fn entries() -> impl Iterator<Item = &'static ParamInfo> {
     GENERAL.iter().chain(RC.iter()).chain(COMPASS.iter())
 }
 
-/// The entry of a parameter, or `None` for a name the table does not know.
 pub fn lookup(name: &str) -> Option<&'static ParamInfo> {
     entries().find(|info| info.name == name)
 }

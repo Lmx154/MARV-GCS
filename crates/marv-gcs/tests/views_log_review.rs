@@ -1,6 +1,3 @@
-//! The Log tab's section "Review a log file", drawn by egui_kittest over synthetic `.BIN` files written to a
-//! temporary folder (no real log, no real position anywhere). Waiting for a background pass is a bounded loop.
-
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,8 +15,6 @@ use marv_gcs::logfile;
 use marv_gcs::views::{self, ViewCtx};
 
 type Commands = Rc<RefCell<Vec<Command>>>;
-
-// ---- synthetic logs ------------------------------------------------------------------------------------------
 
 fn fmt(type_id: u8, name: &str, format: &str, columns: &str, length: u8) -> Vec<u8> {
     let pad = |text: &str, size: usize| {
@@ -77,8 +72,6 @@ fn bat(t: f64, volt: f32) -> Vec<u8> {
     r
 }
 
-/// Three messages, two device records (IMU1 goes from OK to DEGRADED for a timeout), six battery readings of
-/// which two stretches are below 14.8 V; 6.000 s from the first to the last `TimeUS`.
 fn small_log() -> Vec<u8> {
     let mut b = header();
     b.extend(dev(0.5, 1, 2, 0));
@@ -95,7 +88,6 @@ fn small_log() -> Vec<u8> {
     b
 }
 
-/// The small log with two bad bytes before it and an unfinished record after it.
 fn damaged_log() -> Vec<u8> {
     let mut b = vec![0x01, 0x02];
     b.extend(small_log());
@@ -103,7 +95,6 @@ fn damaged_log() -> Vec<u8> {
     b
 }
 
-/// The small log and then a long run of battery readings, so that a pass over it is not instantaneous.
 fn big_log() -> Vec<u8> {
     let mut b = small_log();
     for i in 0..2_000_000u32 {
@@ -111,8 +102,6 @@ fn big_log() -> Vec<u8> {
     }
     b
 }
-
-// ---- the rig -------------------------------------------------------------------------------------------------
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -164,7 +153,6 @@ fn rig(tag: &str) -> Rig {
     Rig { h, commands, dir }
 }
 
-/// Steps the harness until `done`, at most about twenty seconds.
 fn wait(h: &mut Harness<'_>, what: &str, done: impl Fn(&Harness<'_>) -> bool) {
     for _ in 0..4000 {
         h.step();
@@ -200,7 +188,6 @@ impl Rig {
         path
     }
 
-    /// Types the path, presses Open and waits until the summary shows.
     fn open(&mut self, path: &Path) {
         type_into(&mut self.h, "review file", path.to_str().unwrap());
         self.h.get_by_label("Open").click();
@@ -221,8 +208,6 @@ impl Rig {
         );
     }
 }
-
-// ---- tests ---------------------------------------------------------------------------------------------------
 
 #[test]
 fn opening_a_file_shows_the_summary_and_the_events_and_a_source_box_hides_its_events() {
@@ -290,7 +275,6 @@ fn a_bad_condition_shows_its_position_and_reason_and_starts_no_pass() {
     r.find("BAT.Volt <");
     let error = shown(&r.h);
     assert!(error.contains("at character 10"), "{error}");
-    // A pass over this tiny file would have ended and shown its result well within this time.
     for _ in 0..40 {
         r.h.step();
         std::thread::sleep(Duration::from_millis(5));
@@ -357,7 +341,6 @@ fn export_writes_the_chosen_types_and_a_second_export_names_the_file_it_will_not
     let mut r = rig("export");
     let path = r.write("flight.BIN", &small_log());
     r.open(&path);
-    // The folder starts as the folder of the opened file.
     checkbox(&r.h, "MSG (3 records)");
     checkbox(&r.h, "BAT (6 records)");
     r.h.run();
@@ -422,7 +405,6 @@ fn export_with_a_rate_and_a_condition_counts_what_it_left_out() {
     let csv = fs::read_to_string(out.join("flight_BAT.csv")).unwrap();
     assert_eq!(csv, "TimeUS,Volt\n2250000,14\n5250000,13\n");
 
-    // Nothing chosen, and a rate that is not a rate: said, and no pass.
     checkbox(&r.h, "BAT (6 records)");
     r.h.get_by_label("Export CSV").click();
     r.h.run();
@@ -442,7 +424,6 @@ fn cancel_during_a_pass_leaves_the_section_usable() {
     let big = r.write("big.BIN", &big_log());
     let small = r.write("small.BIN", &small_log());
 
-    // Cancel while the file is being opened.
     type_into(&mut r.h, "review file", big.to_str().unwrap());
     r.h.get_by_label("Open").click();
     r.h.run();
@@ -453,11 +434,9 @@ fn cancel_during_a_pass_leaves_the_section_usable() {
     assert!(!present(&r.h, "File: "));
     assert!(r.h.query_by_label("Cancel").is_none());
 
-    // Another file opens at once.
     r.open(&small);
     r.h.get_by_label("File: small.BIN");
 
-    // Opening a file while another is being read cancels the first pass: only the last file shows.
     type_into(&mut r.h, "review file", big.to_str().unwrap());
     r.h.get_by_label("Open").click();
     r.h.run();
@@ -470,7 +449,6 @@ fn cancel_during_a_pass_leaves_the_section_usable() {
     });
     assert!(!present(&r.h, "File: big.BIN"));
 
-    // Cancel a search and an export of the big file.
     r.open(&big);
     r.find("BAT.Volt < 14.8");
     r.h.get_by_label_contains("searching");
@@ -494,7 +472,6 @@ fn cancel_during_a_pass_leaves_the_section_usable() {
     r.h.run();
     assert!(r.h.query_by_label("Cancel").is_none());
 
-    // Still usable: a bad condition is said, a source box works, a new search runs to its end.
     r.find("BAT.Nope < 1");
     r.h.get_by_label_contains("Condition error at character ");
     checkbox(&r.h, "MSG");
@@ -522,11 +499,9 @@ fn the_section_sends_no_command_and_needs_no_session() {
     r.h.run();
     wait(&mut r.h, "the export", |h| present(h, "Export finished"));
     r.no_commands();
-    // Not a log at all.
     let text = r.write("notes.BIN", b"this is not a DataFlash log, only some text");
     r.open(&text);
     r.h.get_by_label_contains("No record found");
-    // A file that is not there.
     let missing = r.dir.join("missing.BIN");
     type_into(&mut r.h, "review file", missing.to_str().unwrap());
     r.h.get_by_label("Open").click();
@@ -576,11 +551,9 @@ fn a_finished_download_offers_review_and_the_file_opens() {
             view.ui(ui, &mut cx);
         });
     h.run();
-    // Before a Download of that log there is no known target file, so no Review button.
     assert!(h.query_by_label("Review").is_none());
     h.get_by_label("Download").click();
     h.run();
-    // The download wrote to the folder; the log's bytes arrive in it (here: the test writes them).
     let file = dir.join("00000004.BIN");
     assert!(logfile::part_path(&file).is_file());
     fs::write(&file, small_log()).unwrap();

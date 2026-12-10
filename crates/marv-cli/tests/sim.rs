@@ -1,5 +1,3 @@
-//! The CLI against the simulated vehicle over a real TCP socket, in real time.
-
 mod common;
 
 use std::net::TcpListener;
@@ -15,7 +13,6 @@ fn last(lines: &[&str]) -> String {
 fn status_shows_the_vehicle() {
     let rig = Rig::start();
     let session = connected(&rig);
-    // A text that certainly arrives: the vehicle says why it refuses a write.
     let r = on(&session, "param set SYS_UID 5");
     assert_eq!(r.code, 1, "{r:?}");
     let r = on(&session, "status");
@@ -63,7 +60,6 @@ fn devices_prints_nine_rows() {
     }
 }
 
-/// A session on the rig's vehicle that has seen the heartbeat.
 fn connected(rig: &Rig) -> gcs_mavlink::Session {
     let endpoint = format!("tcp:{}", rig.addr).parse().expect("endpoint");
     let session =
@@ -77,7 +73,6 @@ fn connected(rig: &Rig) -> gcs_mavlink::Session {
     session
 }
 
-/// Runs the command line on a session that exists already.
 fn on(session: &gcs_mavlink::Session, words: &str) -> common::Output {
     let args: Vec<String> = format!("--connect tcp:127.0.0.1:5760 {words}")
         .split_whitespace()
@@ -105,14 +100,12 @@ fn on(session: &gcs_mavlink::Session, words: &str) -> common::Output {
 fn texts_and_watch_show_what_the_vehicle_says() {
     let rig = Rig::start();
     let session = connected(&rig);
-    // A refused action makes the vehicle say why, in a STATUSTEXT.
     session.send(gcs_mavlink::Command::SendCommand {
         command: gcs_mavlink::dialect::MavCmd::MAV_CMD_MARV_DEVICE,
-        params: [7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     });
     let r = on(&session, "texts --for 1");
     assert_eq!(r.code, 0, "{r:?}");
-    // The vehicle's boot text may or may not have reached this first connection: one line or two.
     assert!(!r.lines().is_empty() && r.lines().len() <= 2, "{r:?}");
     for line in r.lines() {
         let cells: Vec<&str> = line.split('\t').collect();
@@ -229,8 +222,6 @@ fn a_refused_param_set_shows_the_vehicles_reason_as_a_text_line_on_stderr() {
     assert!(text_at < refusal_at, "the reason comes first: {r:?}");
 }
 
-/// The simulator's `stale_echo_delay_ms` makes the order: a PARAM_VALUE with the OLD value right
-/// after the PARAM_SET (read by the service as a refusal), the accepting echo 50 ms later.
 #[test]
 fn a_stale_old_value_before_the_accepting_echo_is_not_reported_as_a_refusal() {
     let rig = Rig::with(gcs_sim::SimConfig {
@@ -243,7 +234,6 @@ fn a_stale_old_value_before_the_accepting_echo_is_not_reported_as_a_refusal() {
     assert!(!r.err.contains("keeps"), "{r:?}");
     let r = rig.cli("param get LOG_RATE_HZ");
     assert_eq!(r.out, "LOG_RATE_HZ\t200\ti32\n", "{r:?}");
-    // The plain refusal is still a refusal.
     let r = rig.cli("param set SYS_UID 5");
     assert_eq!(r.code, 1, "{r:?}");
     assert_eq!(r.out, "SYS_UID\t1592460852\ti32\n", "{r:?}");
@@ -252,7 +242,6 @@ fn a_stale_old_value_before_the_accepting_echo_is_not_reported_as_a_refusal() {
 #[test]
 fn an_accepted_param_set_has_no_text_line() {
     let rig = Rig::start();
-    // The boot text belongs to the first session only.
     let r = rig.cli("status --for 0.3");
     assert_eq!(r.code, 0, "{r:?}");
     let r = rig.cli("param set LOG_RATE_HZ 200");
@@ -280,7 +269,6 @@ fn texts_prints_on_stdout_only_and_a_text_before_the_command_is_shown() {
         "{r:?}"
     );
     assert_eq!(r.err, "", "no second copy on stderr: {r:?}");
-    // Another command on the same session shows the earlier text, as the session's own.
     let r = on(&session, "devices --for 0.3");
     assert_eq!(r.code, 0, "{r:?}");
     assert!(
@@ -361,7 +349,7 @@ fn calibrate_cancel_during_a_compass_calibration_stops_it() {
         }
         session.send(gcs_mavlink::Command::SendCommand {
             command: gcs_mavlink::dialect::MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
-            params: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            params_meas: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         while !matches!(
@@ -388,9 +376,6 @@ fn calibrate_cancel_during_a_compass_calibration_stops_it() {
     );
 }
 
-/// The simulator serves one client at a time, as the board's one USB port does: a calibration
-/// started by one invocation can be cancelled by the next one only after the first has let go of the
-/// link (Ctrl-C), and the vehicle goes on calibrating meanwhile.
 #[test]
 fn calibrate_cancel_during_a_calibration_stops_it_and_a_second_cancel_has_nothing_to_cancel() {
     let rig = Rig::start();
@@ -406,7 +391,7 @@ fn calibrate_cancel_during_a_calibration_stops_it_and_a_second_cancel_has_nothin
         }
         session.send(gcs_mavlink::Command::SendCommand {
             command: gcs_mavlink::dialect::MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
-            params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         while !matches!(

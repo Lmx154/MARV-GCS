@@ -1,6 +1,3 @@
-//! In-memory byte pipe for tests. The reader follows the transport contract: `read` returns as soon
-//! as there is data, `TimedOut` after 100 ms without data, `Ok(0)` once the writer is gone.
-
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,7 +57,6 @@ impl Read for PipeReader {
     }
 }
 
-/// Wraps a reader or writer and sets a flag when it is dropped.
 pub struct DropFlag<T> {
     inner: T,
     flag: Arc<AtomicBool>,

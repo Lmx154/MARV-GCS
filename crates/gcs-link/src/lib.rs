@@ -1,18 +1,8 @@
-//! Joins a transport to the MAVLink layer, for every application (the window and the command line).
-//!
-//! Layer rule: this crate and the applications are the only ones that depend on both `gcs-transport`
-//! and `gcs-mavlink`. It must never depend on a GUI crate. It holds the one mapping from an endpoint
-//! to a role (`access_of`) and the one way to start a session on an endpoint (`start_session`); the
-//! transport knows only bytes and `gcs-mavlink` knows no transport.
-
 pub mod session_folder;
 
 use gcs_mavlink::{Access, Session, SessionConfig};
 use gcs_transport::{Endpoint, OpenError};
 
-/// The role a link gives the station (docs/link-contract.md, "Access"). The one place that maps a
-/// link to an `Access`, exhaustive over the endpoints: a new link kind does not compile until it has a
-/// role.
 pub fn access_of(endpoint: &Endpoint) -> Access {
     match endpoint {
         Endpoint::Serial { .. } => Access::Configure,
@@ -21,7 +11,6 @@ pub fn access_of(endpoint: &Endpoint) -> Access {
     }
 }
 
-/// Open the endpoint and start a session on it with `access`; `wake` is called when the state changed.
 pub fn start_session(
     endpoint: &Endpoint,
     access: Access,
@@ -65,7 +54,7 @@ mod tests {
         for command in [
             Command::UploadMission {
                 items: Vec::new(),
-                return_height: 20.0,
+                return_height_m: 20.0,
             },
             Command::DownloadMission,
             Command::ClearMission,

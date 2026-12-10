@@ -10,7 +10,6 @@ fn param(name: &str, index: u16, kind: ParamType, raw: [u8; 4]) -> Param {
     }
 }
 
-/// Three parameters, byte-wise: an I32 (-3), a U8 (200) and an F32 (1.5).
 fn table() -> ParamTable {
     let mut table = ParamTable {
         encoding: ParamEncoding::Bytewise,
@@ -93,16 +92,28 @@ fn an_edited_line_is_one_change_in_the_parameters_own_type() {
 
     let text = to_text(&table).replace("RATE_MAX,1.5", "RATE_MAX,2");
     let (changed, _) = changes(&table, &parse(&text).unwrap());
-    assert_eq!(changed, vec![("RATE_MAX".to_owned(), ParamValue::F32(2.0))]);
+    assert_eq!(
+        changed,
+        vec![("RATE_MAX".to_owned(), ParamValue::F32 { value_meas: 2.0 })]
+    );
 }
 
 #[test]
 fn an_unknown_name_and_a_number_that_does_not_fit_give_one_problem_line_each() {
     let table = table();
     let wanted = vec![
-        ("NOPE".to_owned(), 1.0),
-        ("MODE".to_owned(), 300.0),
-        ("GAIN_OFFSET".to_owned(), 1.5),
+        ParamEntry {
+            name: "NOPE".to_owned(),
+            value_meas: 1.0,
+        },
+        ParamEntry {
+            name: "MODE".to_owned(),
+            value_meas: 300.0,
+        },
+        ParamEntry {
+            name: "GAIN_OFFSET".to_owned(),
+            value_meas: 1.5,
+        },
     ];
     let (changed, problems) = changes(&table, &wanted);
     assert!(changed.is_empty());
@@ -120,7 +131,16 @@ fn an_unknown_name_and_a_number_that_does_not_fit_give_one_problem_line_each() {
 
 #[test]
 fn problems_do_not_hide_valid_changes() {
-    let wanted = vec![("NOPE".to_owned(), 1.0), ("MODE".to_owned(), 1.0)];
+    let wanted = vec![
+        ParamEntry {
+            name: "NOPE".to_owned(),
+            value_meas: 1.0,
+        },
+        ParamEntry {
+            name: "MODE".to_owned(),
+            value_meas: 1.0,
+        },
+    ];
     let (changed, problems) = changes(&table(), &wanted);
     assert_eq!(changed, vec![("MODE".to_owned(), ParamValue::U8(1))]);
     assert_eq!(problems.len(), 1);
@@ -132,11 +152,26 @@ fn parse_ignores_blank_lines_and_comments_and_accepts_both_separators() {
     assert_eq!(
         parse(text).unwrap(),
         vec![
-            ("A".to_owned(), 1.0),
-            ("B".to_owned(), 2.0),
-            ("C".to_owned(), 3.0),
-            ("D".to_owned(), 4.0),
-            ("E".to_owned(), 5.5),
+            ParamEntry {
+                name: "A".to_owned(),
+                value_meas: 1.0
+            },
+            ParamEntry {
+                name: "B".to_owned(),
+                value_meas: 2.0
+            },
+            ParamEntry {
+                name: "C".to_owned(),
+                value_meas: 3.0
+            },
+            ParamEntry {
+                name: "D".to_owned(),
+                value_meas: 4.0
+            },
+            ParamEntry {
+                name: "E".to_owned(),
+                value_meas: 5.5
+            },
         ]
     );
 }
@@ -145,14 +180,29 @@ fn parse_ignores_blank_lines_and_comments_and_accepts_both_separators() {
 fn parse_accepts_windows_line_ends_and_negative_and_exponent_numbers() {
     assert_eq!(
         parse("A,-2\r\nB,1e3\r\n").unwrap(),
-        vec![("A".to_owned(), -2.0), ("B".to_owned(), 1000.0)]
+        vec![
+            ParamEntry {
+                name: "A".to_owned(),
+                value_meas: -2.0
+            },
+            ParamEntry {
+                name: "B".to_owned(),
+                value_meas: 1000.0
+            }
+        ]
     );
 }
 
 #[test]
 fn parse_accepts_a_name_of_exactly_16_characters() {
     let wanted = parse("ABCDEFGHIJKLMNOP,1").unwrap();
-    assert_eq!(wanted, vec![("ABCDEFGHIJKLMNOP".to_owned(), 1.0)]);
+    assert_eq!(
+        wanted,
+        vec![ParamEntry {
+            name: "ABCDEFGHIJKLMNOP".to_owned(),
+            value_meas: 1.0
+        }]
+    );
 }
 
 #[test]
@@ -185,11 +235,23 @@ fn parse_refuses_a_line_without_a_name() {
 fn parse_ignores_a_byte_order_mark_at_the_start() {
     assert_eq!(
         parse("\u{feff}A,1\nB,2\n").unwrap(),
-        vec![("A".to_owned(), 1.0), ("B".to_owned(), 2.0)]
+        vec![
+            ParamEntry {
+                name: "A".to_owned(),
+                value_meas: 1.0
+            },
+            ParamEntry {
+                name: "B".to_owned(),
+                value_meas: 2.0
+            }
+        ]
     );
     assert_eq!(
         parse("\u{feff}# MARV GCS parameters\nA,1\n").unwrap(),
-        vec![("A".to_owned(), 1.0)]
+        vec![ParamEntry {
+            name: "A".to_owned(),
+            value_meas: 1.0
+        }]
     );
     assert_eq!(parse("\u{feff}").unwrap(), vec![]);
 }

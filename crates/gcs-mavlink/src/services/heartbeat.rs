@@ -1,5 +1,3 @@
-//! Heartbeat service: sends the ground station's HEARTBEAT and tracks the vehicle's.
-
 use std::time::Duration;
 
 use crate::dialect::{HEARTBEAT_DATA, MavAutopilot, MavModeFlag, MavState, MavType};
@@ -14,7 +12,6 @@ const INTERVAL: Duration = Duration::from_millis(1000);
 pub struct Heartbeat {
     system_id: u8,
     timeout: Duration,
-    /// Session time of the next heartbeat to send; `None` until the first tick.
     next_send: Option<Duration>,
 }
 

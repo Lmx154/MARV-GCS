@@ -1,14 +1,3 @@
-//! Monitoring sessions: the owner names a stretch of monitoring on the Sensors tab, drops marks,
-//! and stops; the window then writes a session folder (`gcs_link::session_folder`) into
-//! `<log dir>/sessions/`.
-//!
-//! While a session runs, its frames go to a recording of their own, `<log dir>/sessions/.recording-<UTC time>.tlog`,
-//! beside the automatic recording (which is not touched). The export runs on a thread of its own; the recording
-//! is deleted when the folder is written and kept (its path is in the message) when the export fails.
-//!
-//! The views and the app talk through the egui context, as in [`crate::logfile`]: the app publishes a
-//! [`BarStatus`] every frame, the views leave [`Request`]s.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -21,23 +10,21 @@ use eframe::egui;
 use gcs_link::session_folder::{
     Exported, SessionInfo, SessionOptions, UserMark, export_session, list_sessions,
 };
+use gcs_mavlink::param_file::ParamEntry;
 use gcs_mavlink::services::params::{FetchStatus, ParamTable, ParamValue};
 use gcs_mavlink::tlog::{LogSink, TlogReader};
 use gcs_mavlink::{Command, Session};
 
 use crate::logfile;
 
-/// The folder of the session folders, inside the log directory.
 pub const SUBDIR: &str = "sessions";
 
-/// How long a stop waits for the session thread to close the recording before it exports anyway.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 pub const REPLAYING: &str = "replaying a recording";
 pub const RECORDING_OFF: &str = "recording is off (--no-log)";
 const CLOSING: &str = "closing the previous session";
 
-/// Writes a session folder from a recording; the window uses [`export_session`], a test may hold it up.
 pub type Exporter =
     Arc<dyn Fn(&Path, &Path, &SessionOptions) -> io::Result<Exported> + Send + Sync>;
 
@@ -45,17 +32,11 @@ pub fn default_exporter() -> Exporter {
     Arc::new(export_session)
 }
 
-// ---- what the views see and ask ----
-
-/// What the Sensors tab's bar shows; published by the app every frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BarStatus {
     pub running: Option<RunningStatus>,
-    /// Why Start is disabled, or `None`.
     pub blocked: Option<String>,
-    /// An export is under way.
     pub saving: bool,
-    /// The outcome of the last stop: the folder written, or the error in words.
     pub last: Option<Result<String, String>>,
 }
 
@@ -63,18 +44,14 @@ pub struct BarStatus {
 pub struct RunningStatus {
     pub name: String,
     pub elapsed: Duration,
-    /// Time since the start and the note, in the order made.
     pub marks: Vec<(Duration, String)>,
 }
 
-/// What a view asks of the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// An empty name means the start time.
     Start(String),
     Mark(String),
     Stop,
-    /// Replay this `.tlog` (the Log tab's session list).
     Replay(PathBuf),
 }
 
@@ -111,7 +88,6 @@ pub fn take_requests(ctx: &egui::Context) -> Vec<Request> {
         .unwrap_or_default()
 }
 
-/// A session folder was written: the Log tab's list is out of date.
 pub fn bump_generation(ctx: &egui::Context) {
     ctx.data_mut(|d| *d.get_temp_mut_or_default::<u64>(generation_id()) += 1);
 }
@@ -121,7 +97,6 @@ pub fn generation(ctx: &egui::Context) -> u64 {
         .unwrap_or(0)
 }
 
-/// `m:ss`, or `h:mm:ss` from an hour on.
 pub fn clock(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     if secs >= 3600 {
@@ -131,21 +106,18 @@ pub fn clock(elapsed: Duration) -> String {
     }
 }
 
-// ---- the session ----
-
 struct Run {
     name: String,
     started: Instant,
     tlog: PathBuf,
     label: String,
-    parameters: Option<Vec<(String, f64)>>,
+    parameters: Option<Vec<ParamEntry>>,
     marks: Vec<UserMark>,
     shown_marks: Vec<(Duration, String)>,
 }
 
 enum Active {
     Running(Run),
-    /// Stopped: waiting until the session thread has closed the recording.
     Closing {
         run: Run,
         since: Instant,
@@ -168,7 +140,6 @@ pub struct Manager {
 }
 
 impl Manager {
-    /// `log_dir` is the window's log directory; the session folders go to its `sessions` folder.
     pub fn new(ctx: &egui::Context, log_dir: &Path) -> Self {
         Manager {
             dir: log_dir.join(SUBDIR),
@@ -184,11 +155,6 @@ impl Manager {
         self.exporter = exporter;
     }
 
-    pub fn sessions_dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// A session is running or closing: no other can start.
     pub fn busy(&self) -> bool {
         self.active.is_some()
     }
@@ -197,7 +163,6 @@ impl Manager {
         matches!(self.active, Some(Active::Running(_)))
     }
 
-    /// What the bar shows. `blocked` is the reason from the app (connection, replay, `--no-log`).
     pub fn bar_status(&self, blocked: Option<String>) -> BarStatus {
         let blocked = blocked.or_else(|| {
             matches!(self.active, Some(Active::Closing { .. })).then(|| CLOSING.to_owned())
@@ -217,7 +182,6 @@ impl Manager {
         }
     }
 
-    /// Open the recording and tell the session to write to it.
     pub fn start(&mut self, session: &Session, name: &str) -> Result<(), String> {
         if self.active.is_some() {
             return Err("a session is already running".into());
@@ -238,7 +202,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Show an error in the bar (a session that could not start).
     pub fn report(&mut self, error: String) {
         self.last = Some(Err(error));
     }
@@ -254,8 +217,6 @@ impl Manager {
         }
     }
 
-    /// End a running session: the recording is closed, then the export starts (see [`Manager::poll`]).
-    /// With a `session` the close is asked of it; without, the recording is already complete.
     pub fn stop(&mut self, session: Option<&Session>) {
         if !self.running() {
             return;
@@ -273,15 +234,12 @@ impl Manager {
         });
     }
 
-    /// The session thread has ended (its handle was dropped and joined): a recording being closed is complete.
     pub fn session_gone(&mut self) {
         if let Some(Active::Closing { complete, .. }) = &mut self.active {
             *complete = true;
         }
     }
 
-    /// Once a frame. `closed` is the label of the recording the session closed last. Starts the export of a
-    /// closed recording and picks up the result of the finished exports.
     pub fn poll(&mut self, closed: Option<&str>) {
         if let Some(Active::Closing {
             run,
@@ -329,8 +287,6 @@ impl Manager {
         self.exports.push(Export { done, thread });
     }
 
-    /// The window is closing and its session is gone: end what runs, write it, and wait for the exports. Nothing is shown any more,
-    /// so a failure is reported on stderr. Blocks for as long as the exports take.
     pub fn finish(&mut self) {
         self.stop(None);
         self.session_gone();
@@ -356,8 +312,6 @@ fn unix_micros() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
-/// Create `<dir>/.recording-<UTC time>.tlog` (a second one in the same second gets `-2`, `-3`, ...); the command that
-/// makes the session record to it, the path and the label the session will report as closed.
 fn recording(dir: &Path, unix_secs: u64) -> Result<(Command, PathBuf, String), String> {
     fs::create_dir_all(dir)
         .map_err(|e| format!("cannot create session folder {}: {e}", dir.display()))?;
@@ -385,9 +339,7 @@ fn recording(dir: &Path, unix_secs: u64) -> Result<(Command, PathBuf, String), S
     }
 }
 
-/// The parameters as the vehicle sent them, when the whole list is here; `None` otherwise (the converter then
-/// takes the first `PARAM_VALUE` of each name).
-pub fn parameter_snapshot(table: &ParamTable) -> Option<Vec<(String, f64)>> {
+pub fn parameter_snapshot(table: &ParamTable) -> Option<Vec<ParamEntry>> {
     if table.fetch != FetchStatus::Complete || table.params.is_empty() {
         return None;
     }
@@ -397,17 +349,20 @@ pub fn parameter_snapshot(table: &ParamTable) -> Option<Vec<(String, f64)>> {
             .keys()
             .filter_map(|name| {
                 let value = match table.value(name)? {
-                    // The same shortest decimal form the converter gives the values it decodes.
-                    ParamValue::F32(v) => v.to_string().parse().unwrap_or_else(|_| f64::from(v)),
-                    other => other.as_f64(),
+                    ParamValue::F32 { value_meas: v } => {
+                        v.to_string().parse().unwrap_or_else(|_| f64::from(v))
+                    }
+                    other => other.as_f64_meas(),
                 };
-                Some((name.clone(), value))
+                Some(ParamEntry {
+                    name: name.clone(),
+                    value_meas: value,
+                })
             })
             .collect(),
     )
 }
 
-/// The name of a session started without one: the time of its first frame, like the recordings' names.
 fn time_name(tlog: &Path) -> String {
     File::open(tlog)
         .ok()
@@ -422,7 +377,6 @@ fn time_name(tlog: &Path) -> String {
         )
 }
 
-/// Write the folder; delete the recording on success. The text is what the bar shows.
 fn export_run(exporter: &Exporter, dir: &Path, run: Run) -> Result<String, String> {
     if fs::metadata(&run.tlog).is_ok_and(|m| m.len() == 0) {
         let _ = fs::remove_file(&run.tlog);
@@ -450,16 +404,12 @@ fn export_run(exporter: &Exporter, dir: &Path, run: Run) -> Result<String, Strin
     }
 }
 
-// ---- the bar ----
-
-/// What the user typed in the bar.
 #[derive(Default)]
 pub struct BarInput {
     name: String,
     note: String,
 }
 
-/// The session bar: compact, at the top of the Sensors tab.
 pub fn bar_ui(ui: &mut egui::Ui, input: &mut BarInput) {
     let ctx = ui.ctx().clone();
     let status = status(&ctx);
@@ -544,7 +494,6 @@ fn outcome(ui: &mut egui::Ui, status: &BarStatus) {
     }
 }
 
-/// `No marks yet`, or `Marks (2): 0:05 door open; 0:31 gain up`.
 pub fn marks_line(marks: &[(Duration, String)]) -> String {
     if marks.is_empty() {
         return "No marks yet".into();
@@ -562,24 +511,17 @@ pub fn marks_line(marks: &[(Duration, String)]) -> String {
     format!("Marks ({}): {}", marks.len(), list.join("; "))
 }
 
-// ---- the list in the Log tab ----
-
-/// The session folders under `<log dir>/sessions`, newest first, read when the tab opens and after a session
-/// was written.
 #[derive(Default)]
 pub struct SessionList {
     rows: Vec<SessionInfo>,
     error: Option<String>,
     dir: Option<PathBuf>,
-    /// The generation the rows were read at; `None` before the first read.
     read_at: Option<u64>,
-    /// The tab was drawn in the previous frame (set by `update`, which runs for every view every frame).
     was_drawn: bool,
     drawn: bool,
 }
 
 impl SessionList {
-    /// Called every frame, shown or not.
     pub fn update(&mut self) {
         self.was_drawn = self.drawn;
         self.drawn = false;

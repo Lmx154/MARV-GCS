@@ -1,8 +1,3 @@
-//! The negative control (the design's: "a `udp:` endpoint: configure commands refused, 0 frames"):
-//! on an Operate session every command that writes is refused by `Session::send` and a counting
-//! writer sees no `PARAM_SET` and no `COMMAND_LONG` other than the session's own capability request;
-//! the reads work on the same session.
-
 mod common;
 
 use std::io::Write;
@@ -14,7 +9,6 @@ use gcs_mavlink::{Access, Body, Deframer, Session, SessionConfig};
 
 use common::{Rig, Shared, TempDir};
 
-/// Passes every write on and keeps a copy of the bytes.
 struct Tee {
     inner: Box<dyn Write + Send>,
     seen: Arc<Mutex<Vec<u8>>>,
@@ -35,7 +29,6 @@ impl Write for Tee {
     }
 }
 
-/// A session on the rig's vehicle with the given role, and the bytes it wrote.
 fn session(rig: &Rig, access: Access) -> (Session, Arc<Mutex<Vec<u8>>>) {
     let endpoint = format!("tcp:{}", rig.addr).parse().expect("endpoint");
     let link = gcs_transport::open(&endpoint).expect("open");
@@ -56,7 +49,6 @@ fn session(rig: &Rig, access: Access) -> (Session, Arc<Mutex<Vec<u8>>>) {
     (session, seen)
 }
 
-/// The frames written, as names: `COMMAND_LONG(512)` for a command, `PARAM_SET`, ...
 fn frames_written(seen: &Mutex<Vec<u8>>) -> Vec<String> {
     let bytes = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut frames = Vec::new();
@@ -121,7 +113,6 @@ fn on_an_operate_session_every_write_is_refused_with_zero_frames() {
         Some(5)
     );
 
-    // The reads work on the same session.
     let (code, out, _) = invoke("devices --for 1.5", &session, Access::Operate);
     assert_eq!((code, out.lines().count()), (0, 9), "{out:?}");
     let (code, out, _) = invoke("status --for 0.2", &session, Access::Operate);
@@ -188,7 +179,6 @@ fn on_an_operate_session_both_log_commands_are_refused_with_nothing_sent() {
         session.state().link.refused.as_ref().map(|r| r.count),
         Some(2)
     );
-    // The reads still work on the same session.
     let (code, _, _) = invoke("status --for 0.2", &session, Access::Operate);
     assert_eq!(code, 0);
     std::thread::sleep(Duration::from_millis(100));

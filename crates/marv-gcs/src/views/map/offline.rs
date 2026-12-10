@@ -1,6 +1,3 @@
-//! "Download this area": every tile of the visible map, from the zoom on screen down to the layer's last zoom,
-//! into the tile folder (`tilestore.rs`), so the map can be drawn later without a network.
-
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,27 +8,20 @@ use walkers::TileId;
 use super::tile_at;
 use super::tilestore::{Fetched, Fetcher, Layer};
 
-/// A download of more tiles than this is refused.
 pub const MAX_TILES: u64 = 20_000;
-/// Tiles fetched at once.
 const THREADS: usize = 6;
-/// Tries per tile after a failure.
 const RETRIES: u32 = 2;
-/// This many tiles failing in a row (the network is gone) stop the download.
 const GIVE_UP_AFTER: u32 = 25;
 
-/// The visible part of the map.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
-    pub north: f64,
-    pub south: f64,
-    pub west: f64,
-    pub east: f64,
-    /// The map's zoom.
-    pub zoom: f64,
+    pub north_deg: f64,
+    pub south_deg: f64,
+    pub west_deg: f64,
+    pub east_deg: f64,
+    pub zoom_meas: f64,
 }
 
-/// The tiles of one zoom: columns `x0..=x1`, rows `y0..=y1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub zoom: u8,
@@ -47,7 +37,6 @@ impl Span {
     }
 }
 
-/// What a download would fetch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub layers: Vec<(Layer, Vec<Span>)>,
@@ -62,7 +51,6 @@ impl Plan {
             .sum()
     }
 
-    /// The most the download can weigh, from the layers' average tile.
     pub fn bytes(&self) -> u64 {
         self.layers
             .iter()
@@ -74,7 +62,6 @@ impl Plan {
         self.tiles() > MAX_TILES
     }
 
-    /// Every tile, the zoomed-out ones first so that a download cut short still covers the area coarsely.
     fn list(&self) -> Vec<(Layer, TileId)> {
         let mut out = Vec::new();
         for (layer, spans) in &self.layers {
@@ -99,16 +86,14 @@ impl Plan {
     }
 }
 
-/// The tiles of `layers` that cover `area`, from the zoom of the tiles on screen down to the layer's last zoom
-/// (just the last one when the map is zoomed closer than that).
 pub fn plan(area: &Area, layers: &[Layer]) -> Plan {
-    let north_west = walkers::lat_lon(area.north, area.west);
-    let south_east = walkers::lat_lon(area.south, area.east);
+    let north_west = walkers::lat_lon(area.north_deg, area.west_deg);
+    let south_east = walkers::lat_lon(area.south_deg, area.east_deg);
     Plan {
         layers: layers
             .iter()
             .map(|&layer| {
-                let spans = (layer.tile_zoom(area.zoom)..=layer.max_zoom())
+                let spans = (layer.tile_zoom(area.zoom_meas)..=layer.max_zoom())
                     .map(|zoom| {
                         let (x0, y0) = tile_at(north_west, zoom);
                         let (x1, y1) = tile_at(south_east, zoom);
@@ -127,7 +112,6 @@ pub fn plan(area: &Area, layers: &[Layer]) -> Plan {
     }
 }
 
-/// 12345 as "12,345".
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -150,7 +134,6 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
-/// The line shown before a download starts.
 pub fn estimate(plan: &Plan) -> String {
     let tiles = plan.tiles();
     if plan.too_big() {
@@ -174,11 +157,9 @@ pub fn estimate(plan: &Plan) -> String {
     )
 }
 
-/// How far a download has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
     pub total: u64,
-    /// Tiles dealt with: fetched, already on disk, absent or failed.
     pub done: u64,
     pub fetched: u64,
     pub absent: u64,
@@ -186,7 +167,6 @@ pub struct Progress {
     pub bytes: u64,
     pub finished: bool,
     pub cancelled: bool,
-    /// Why it stopped by itself.
     pub gave_up: Option<String>,
 }
 
@@ -241,13 +221,11 @@ struct Shared {
     gave_up: Mutex<Option<String>>,
 }
 
-/// A running or finished download.
 pub struct Job {
     shared: Arc<Shared>,
 }
 
 impl Job {
-    /// Starts fetching `plan` on worker threads. The tiles already on disk are left as they are.
     pub fn start(plan: &Plan, fetcher: &Fetcher, ctx: &egui::Context) -> Self {
         let list = Arc::new(plan.list());
         let shared = Arc::new(Shared {
@@ -343,14 +321,11 @@ fn run(list: &[(Layer, TileId)], s: &Shared, fetcher: &Fetcher) {
     }
 }
 
-/// The download control under the map's top row.
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
-    /// Both layers, not only the one shown.
     both: bool,
     job: Option<Job>,
-    /// The result of the last download, kept until the next.
     last: Option<String>,
 }
 

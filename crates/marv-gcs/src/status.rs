@@ -1,5 +1,3 @@
-//! The link status line: a pure function from the link state and the session time.
-
 use std::time::Duration;
 
 use eframe::egui::Color32;
@@ -14,7 +12,6 @@ pub const GREEN: Color32 = theme::OK;
 pub const RED: Color32 = theme::ERROR;
 pub const GREY: Color32 = theme::STALE;
 
-/// The session's role as shown in the bar and the Link view.
 pub fn role(access: Access) -> &'static str {
     match access {
         Access::Operate => "Operate (read only)",
@@ -22,7 +19,6 @@ pub fn role(access: Access) -> &'static str {
     }
 }
 
-/// Why a configure control is disabled on an operate-only session; `None` when it is allowed.
 pub fn configure_blocked(access: Access) -> Option<&'static str> {
     match access {
         Access::Operate => Some(CONFIGURE_BLOCKED),
@@ -33,13 +29,9 @@ pub fn configure_blocked(access: Access) -> Option<&'static str> {
 pub const CONFIGURE_BLOCKED: &str =
     "Configure needs a serial or TCP link; this link is operate-only";
 
-/// Why every command button is disabled while a command is outstanding.
 pub const COMMAND_RUNNING: &str = "a command is running";
-/// Why a command button is disabled with no session.
 pub const NOT_CONNECTED: &str = "not connected";
 
-/// Why a command button is disabled; `None` when it may be pressed. The role first, then the
-/// session, then a command that is still outstanding.
 pub fn command_gate(access: Access, state: &VehicleState, connected: bool) -> Option<&'static str> {
     if let Some(reason) = configure_blocked(access) {
         return Some(reason);
@@ -57,8 +49,6 @@ pub fn command_gate(access: Access, state: &VehicleState, connected: bool) -> Op
     None
 }
 
-/// Why the cancel button is disabled; `None` exactly while a calibration is outstanding (and no
-/// cancel already waits for its answer).
 pub fn cancel_gate(access: Access, state: &VehicleState, connected: bool) -> Option<&'static str> {
     if let Some(reason) = configure_blocked(access) {
         return Some(reason);
@@ -77,14 +67,11 @@ pub fn cancel_gate(access: Access, state: &VehicleState, connected: bool) -> Opt
 }
 
 fn is_calibration(record: &CommandRecord) -> bool {
-    record.command == 241 && record.params.iter().any(|p| *p != 0.0)
+    record.command == 241 && record.params_meas.iter().any(|p| *p != 0.0)
 }
 
-/// What the user does while the compass calibration runs.
 pub const COMPASS_HINT: &str = "rotate the vehicle through all orientations";
 
-/// The hint shown next to the status line: only while the compass calibration is waiting or in
-/// progress.
 pub fn compass_hint(state: &VehicleState) -> Option<&'static str> {
     state
         .command
@@ -95,15 +82,14 @@ pub fn compass_hint(state: &VehicleState) -> Option<&'static str> {
 
 fn is_compass_calibration(record: &CommandRecord) -> bool {
     record.command == 241
-        && record.params[1] == 1.0
+        && record.params_meas[1] == 1.0
         && record
-            .params
+            .params_meas
             .iter()
             .enumerate()
             .all(|(i, p)| i == 1 || *p == 0.0)
 }
 
-/// The names of the `MARV_DEVICE` ids (`docs/link-contract.md` section 8).
 pub fn device_name(id: u32) -> Option<&'static str> {
     Some(match id {
         1 => "IMU1",
@@ -121,9 +107,8 @@ pub fn device_name(id: u32) -> Option<&'static str> {
     })
 }
 
-/// What a command is called in the status line.
 pub fn command_label(record: &CommandRecord) -> String {
-    let p = &record.params;
+    let p = &record.params_meas;
     match record.command {
         241 if p.iter().all(|v| *v == 0.0) => "Cancel calibration".into(),
         241 if p[0] == 1.0 => "Gyro calibration".into(),
@@ -156,7 +141,6 @@ pub fn command_label(record: &CommandRecord) -> String {
     }
 }
 
-/// The status line of the last command: its words and colour.
 pub fn command_line(record: &CommandRecord) -> (String, Color32) {
     let label = command_label(record);
     let (mut text, colour) = match &record.status {
@@ -203,22 +187,16 @@ pub fn command_line(record: &CommandRecord) -> (String, Color32) {
     (text, colour)
 }
 
-/// What is shown when there is no session.
 pub fn not_connected() -> (String, Color32) {
     ("Not connected".to_string(), GREY)
 }
 
-/// The reason the session gives when its reader reaches the end (`gcs-mavlink`, `read_loop`); for a
-/// replay that is the normal end.
 const END_OF_INPUT: &str = "link closed by the other end";
 
-/// Text and colour of the status. `now` is the time since the session started.
 pub fn describe(link: &LinkState, now: Duration) -> (String, Color32) {
     describe_session(link, now, false)
 }
 
-/// As [`describe`]; `replaying` is true when the session replays a log file, whose end is not a
-/// failure.
 pub fn describe_session(link: &LinkState, now: Duration, replaying: bool) -> (String, Color32) {
     match &link.status {
         LinkStatus::Connecting => ("Connecting…".to_string(), YELLOW),

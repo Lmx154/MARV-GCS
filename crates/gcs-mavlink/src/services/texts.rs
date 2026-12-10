@@ -1,5 +1,3 @@
-//! Text messages from the vehicle (STATUSTEXT).
-
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
@@ -7,10 +5,8 @@ use super::{Ctx, Service};
 use crate::dialect::MavSeverity;
 use crate::{Body, Frame, Message};
 
-/// The most entries the log keeps; the oldest go first.
 pub const MAX_TEXTS: usize = 1000;
 
-/// MAV_SEVERITY, most severe first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Emergency,
@@ -40,7 +36,6 @@ impl Severity {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextEntry {
-    /// Session time it arrived.
     pub time: Duration,
     pub severity: Severity,
     pub text: String,
@@ -48,27 +43,21 @@ pub struct TextEntry {
     pub component_id: u8,
 }
 
-/// Oldest first.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextLog {
     pub entries: VecDeque<TextEntry>,
-    /// How many entries were ever added (the dropped ones included): a reader keeps the count it has seen.
     pub total: u64,
 }
 
-/// The chunks of one long text seen so far from one sender.
 #[derive(Debug)]
 struct Chain {
     id: u16,
     chunk_seq: u8,
-    /// The bytes of all chunks, so a character split between chunks decodes whole.
     bytes: Vec<u8>,
 }
 
-/// The service that fills the log.
 #[derive(Debug, Default)]
 pub struct Texts {
-    /// Per sender, the long text its newest entry belongs to.
     chains: HashMap<(u8, u8), Chain>,
 }
 

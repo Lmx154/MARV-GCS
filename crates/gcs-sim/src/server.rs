@@ -1,5 +1,3 @@
-//! TCP server around [`SimVehicle`]: real time, one client at a time.
-
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,15 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::SimVehicle;
 
-/// Time between steps of the vehicle, and the longest wait for a client's bytes.
 const TICK: Duration = Duration::from_millis(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// Runs `vehicle` on `listener` until `stop` is set (checked every few milliseconds).
-///
-/// `now_ms` is the time since this call started. The vehicle keeps stepping, and keeps its state,
-/// while no client is connected; what it sends then is dropped. A client that disconnects or
-/// stops reading is dropped and the next one accepted.
 pub fn serve_tcp(listener: TcpListener, vehicle: Arc<Mutex<SimVehicle>>, stop: Arc<AtomicBool>) {
     if listener.set_nonblocking(true).is_err() {
         return;

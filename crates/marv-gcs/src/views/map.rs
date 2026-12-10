@@ -1,20 +1,3 @@
-//! The Map tab: the vehicle's GPS position and this session's track on a dark map drawn from OpenFreeMap's
-//! vector tiles (OpenStreetMap data), and a waypoint editor. The position comes from GPS_RAW_INT (`lat` and
-//! `lon` in degE7, `cog`, `fix_type`) and nothing is computed from it. The tiles are fetched over HTTPS only
-//! for what is on the screen and kept on disk (`cache_dir`); the vehicle's position is never written anywhere.
-//! The marker turns by the yaw of ATTITUDE (radians, 0 = north, clockwise)
-//! while that message is fresh (the HUD's rule); otherwise by the GPS course when there is one, otherwise it is
-//! a circle. The map is always north up.
-//!
-//! Waypoints: a left click on the map adds one to the end of the current list (while "Add on click" is on),
-//! a right click within `HIT_RADIUS` of one removes it. The side panel edits the lists (new, rename,
-//! duplicate, delete), the points (coordinates typed or pasted, altitude, order) and saves every change to
-//! the list's file (`crate::missions`, QGC WPL 110). The panel's "On the vehicle" part sends the current list
-//! to the vehicle (Upload), reads the vehicle's list (Read) and empties it (Clear) through the mission service
-//! (`mission`, docs/link-contract.md section 17); the vehicle only stores the list, nothing here makes it follow
-//! it. What the vehicle holds is drawn on the map in another style and compared with the edited list; reading it
-//! never changes the edited list or its file.
-
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,21 +30,15 @@ mod tilestore;
 
 use tilestore::{DiskTiles, Fetcher, Layer};
 
-/// Sent with every tile request (the tile policies ask for one that names the application).
 pub const USER_AGENT: &str = concat!(
     "MARV-GCS/",
     env!("CARGO_PKG_VERSION"),
     " (MARV V2 ground station)"
 );
-/// Always drawn on the map.
 pub const ATTRIBUTION: &str = "OpenFreeMap © OpenMapTiles © OpenStreetMap contributors";
-/// The most positions the track keeps; the oldest are dropped.
 pub const TRACK_MAX: usize = 10_000;
-/// A GPS_RAW_INT older than this is not a position.
 const GPS_STALE: Duration = Duration::from_secs(3);
-/// GPS_RAW_INT `cog` when unknown.
 const UNKNOWN_COURSE: f64 = 65_535.0;
-/// Zoom of the world view, before any position, and of the first position.
 const WORLD_ZOOM: f64 = 2.0;
 const VEHICLE_ZOOM: f64 = 16.0;
 const ARROW: f32 = 11.0;
@@ -70,16 +47,9 @@ pub const WAITING: &str = "waiting for a GPS fix";
 pub const NO_FIX: &str = "no GPS fix";
 pub const NO_POSITION: &str = "no position";
 
-/// OpenFreeMap's vector tiles (<https://openfreemap.org>: no key, no account, no limit on requests; the
-/// OpenMapTiles schema, made from OpenStreetMap data), 512 px with data up to zoom 14. The station draws their
-/// areas, lines and labels itself (`draw_base`), so they stay sharp at every zoom. The raster maps tried
-/// before have no keyless dark tile past zoom 16 (Esri's Dark Gray Canvas) or need a key (CARTO since
-/// 2026-09-25, Stadia).
 pub struct OpenFreeMap;
 
-/// The size of an OpenFreeMap tile, in the pixels its drawables are given in.
 const TILE_SIZE: u32 = 512;
-/// The last zoom with tiles; closer, the zoom 14 tile is drawn larger.
 const DATA_ZOOM: u8 = 14;
 
 impl TileSourceTrait for OpenFreeMap {
@@ -108,30 +78,27 @@ impl TileSourceTrait for OpenFreeMap {
     }
 }
 
-/// walkers' dark style for the OpenMapTiles schema, with each colour of its palette replaced by the
-/// station's: grey land, lighter roads (highways the lightest), buildings a step above the land, muted water,
-/// light grey labels. Stations and peaks keep walkers' colours.
 const RECOLOUR: [(&str, &str); 20] = [
-    ("#000000", "#2e3035"), // land, and the rail under its ties
-    ("#061009", "#2b3a2f"), // parks and woods (half transparent)
-    ("#000c00", "#2f3b33"), // allotments, playgrounds
-    ("#0a0a0a", "#3a3c41"), // piers
-    ("#101010", "#34363b"), // tunnel edges
-    ("#141414", "#26282c"), // label halos
-    ("#191919", "#36383d"), // hospitals, pedestrian areas, aerodromes
-    ("#1f1f1f", "#55585e"), // slip roads, beaches
-    ("#292929", "#44474d"), // buildings, tunnels
-    ("#3a2312", "#4f4a44"), // paths and tracks
-    ("#333333", "#45474c"), // runways
-    ("#352121", "#7a6f62"), // motorways and trunk roads
-    ("#464646", "#5d6066"), // other roads
-    ("#5c5c5c", "#a3a7ad"), // minor labels
-    ("#707070", "#c3c7cc"), // labels, borders
-    ("#999999", "#dadde1"), // towns and cities
-    ("#161e31", "#1f2d3d"), // water
-    ("#134164", "#7d98b3"), // water labels
-    ("#0d1526", "#1f2d3d"), // water label halos
-    ("#bfbfbf", "#8a8d92"), // rail ties
+    ("#000000", "#2e3035"),
+    ("#061009", "#2b3a2f"),
+    ("#000c00", "#2f3b33"),
+    ("#0a0a0a", "#3a3c41"),
+    ("#101010", "#34363b"),
+    ("#141414", "#26282c"),
+    ("#191919", "#36383d"),
+    ("#1f1f1f", "#55585e"),
+    ("#292929", "#44474d"),
+    ("#3a2312", "#4f4a44"),
+    ("#333333", "#45474c"),
+    ("#352121", "#7a6f62"),
+    ("#464646", "#5d6066"),
+    ("#5c5c5c", "#a3a7ad"),
+    ("#707070", "#c3c7cc"),
+    ("#999999", "#dadde1"),
+    ("#161e31", "#1f2d3d"),
+    ("#134164", "#7d98b3"),
+    ("#0d1526", "#1f2d3d"),
+    ("#bfbfbf", "#8a8d92"),
 ];
 
 fn dark_style() -> Style {
@@ -161,7 +128,6 @@ fn dark_style() -> Style {
     style
 }
 
-/// Replaces the palette's colours wherever they are in a style value, expressions included.
 fn recolour(value: &mut Value) {
     match value {
         Value::String(text) => {
@@ -177,9 +143,6 @@ fn recolour(value: &mut Value) {
     }
 }
 
-/// Where the tiles are kept: `$XDG_CACHE_HOME/marv-gcs/tiles`, else `$HOME/.cache/marv-gcs/tiles`; `None`
-/// when neither is set to an absolute path (the tiles are then not kept). The folder is created when the
-/// first tile is stored.
 pub fn cache_dir(xdg_cache_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
     let absolute = |value: Option<&str>| value.map(PathBuf::from).filter(|path| path.is_absolute());
     let base =
@@ -194,17 +157,13 @@ fn environment_cache_dir() -> Option<PathBuf> {
     )
 }
 
-/// A position the vehicle reported with a fix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Fix {
-    /// Degrees.
     lat: f64,
     lon: f64,
-    /// Degrees clockwise from north.
     course: Option<f64>,
 }
 
-/// What the latest GPS_RAW_INT was.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Latest {
     seen: Duration,
@@ -213,57 +172,47 @@ struct Latest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
-    /// No position yet in this session.
     Waiting,
-    /// A fix, and the message is young.
     Live,
-    /// The latest message is young but has no 2D fix: the marker is the last known position.
     NoFix,
-    /// The latest message is old, or there is no session.
     NoPosition,
 }
 
-/// 2D fix or better: `fix_type` 2 and up (as text `GPS_FIX_TYPE_3D_FIX`, or as a number).
 fn has_fix(entry: &MessageEntry) -> bool {
     match entry.text("fix_type") {
         Some(text) => matches!(
             text.strip_prefix("GPS_FIX_TYPE_").unwrap_or(text),
             "2D_FIX" | "3D_FIX" | "DGPS" | "RTK_FLOAT" | "RTK_FIXED" | "STATIC" | "PPP"
         ),
-        None => entry.number("fix_type").is_some_and(|n| n >= 2.0),
+        None => entry.number_meas("fix_type").is_some_and(|n| n >= 2.0),
     }
 }
 
-/// The position of a GPS_RAW_INT that has a fix and coordinates on the globe.
 fn read_fix(entry: &MessageEntry) -> Option<Fix> {
     if !has_fix(entry) {
         return None;
     }
-    let lat = entry.number("lat")? / 1e7;
-    let lon = entry.number("lon")? / 1e7;
+    let lat = entry.number_meas("lat")? / 1e7;
+    let lon = entry.number_meas("lon")? / 1e7;
     if !(lat.abs() <= 90.0 && lon.abs() <= 180.0) {
         return None;
     }
     let course = entry
-        .number("cog")
+        .number_meas("cog")
         .filter(|c| *c != UNKNOWN_COURSE && c.is_finite())
         .map(|c| c / 100.0);
     Some(Fix { lat, lon, course })
 }
 
-/// The positions of this session and what the latest GPS_RAW_INT said.
 #[derive(Debug, Default)]
 struct Tracker {
     track: VecDeque<(f64, f64)>,
-    /// The latest position that had a fix.
     last: Option<Fix>,
     latest: Option<Latest>,
-    /// Session time of the GPS_RAW_INT already taken in.
     handled: Option<Duration>,
 }
 
 impl Tracker {
-    /// Take in the latest GPS_RAW_INT, once.
     fn update(&mut self, store: &MessageStore) {
         let Some(entry) = store.entry("GPS_RAW_INT", 0) else {
             return;
@@ -301,14 +250,11 @@ impl Tracker {
 }
 
 enum TileSource {
-    /// No tiles at all (the tests, and every view list built by `views::all`).
     None,
-    /// Created at the first frame, which has the egui context.
     Pending,
     Ready(Box<Tiling>),
 }
 
-/// The tiles of both map types, on disk and fetched when missing.
 struct Tiling {
     streets: DiskTiles,
     imagery: DiskTiles,
@@ -318,37 +264,25 @@ struct Tiling {
 pub struct MapView {
     tracker: Tracker,
     memory: MapMemory,
-    /// The map has been zoomed to the vehicle once, at its first position.
     zoomed: bool,
     tiles: TileSource,
     waypoints: WaypointEditor,
-    /// The flight command buttons and the take-over panel.
     flight: flight::Controls,
-    /// The map type shown.
     layer: Layer,
-    /// Only the tiles on disk are used; none is fetched.
     offline: Arc<AtomicBool>,
-    /// "Download this area".
     download: offline::Panel,
-    /// The part of the map on screen at the last frame.
     visible: Option<offline::Area>,
-    /// The marks the vehicle sent, each taken once.
     marks: marks::Marks,
-    /// The latest mark's notice and the session time it arrived.
     notice: Option<(String, Duration)>,
 }
 
-/// How long the notice of a mark stays on the map.
 const NOTICE_SECS: u64 = 12;
 
 impl MapView {
-    /// `online`: fetch tiles and keep the waypoint lists in the data folder; otherwise the map has no
-    /// background, nothing is fetched and the lists stay in memory (the tests).
     pub fn new(online: bool) -> Self {
         Self::with_store(online, online.then(Store::from_environment).flatten())
     }
 
-    /// As `new`, with the waypoint lists in `store` (`None`: in memory only).
     pub fn with_store(online: bool, store: Option<Store>) -> Self {
         Self {
             waypoints: WaypointEditor::new(store),
@@ -371,7 +305,6 @@ impl MapView {
     }
 }
 
-/// The tiles, created at the first frame that wants them.
 fn tiles<'a>(
     source: &'a mut TileSource,
     ctx: &egui::Context,
@@ -398,7 +331,6 @@ fn tiles<'a>(
     }
 }
 
-/// The tile `(x, y)` of `zoom` that holds `position`, kept on the grid.
 fn tile_at(position: Position, zoom: u8) -> (u32, u32) {
     let count = f64::from(1u32 << zoom);
     let x = (position.x() + 180.0) / 360.0 * count;
@@ -407,7 +339,6 @@ fn tile_at(position: Position, zoom: u8) -> (u32, u32) {
     (cell(x), cell(y))
 }
 
-/// The north-west corner of the tile `(x, y)` of `zoom`.
 fn tile_corner(x: u32, y: u32, zoom: u8) -> Position {
     let count = f64::from(1u32 << zoom);
     let lon = f64::from(x) / count * 360.0 - 180.0;
@@ -418,15 +349,10 @@ fn tile_corner(x: u32, y: u32, zoom: u8) -> Position {
     lat_lon(lat, lon)
 }
 
-/// Draws the vector tiles on the screen part of the map, below everything else. walkers can draw them only
-/// with wgpu and the window uses glow, so the station paints each tile's areas, lines and labels with egui.
-/// A tile drawn larger than its 512 px (closer than zoom 15) widens its lines with it, so that a road keeps
-/// its width on the ground instead of turning into a hairline.
 fn draw_base(ui: &egui::Ui, projector: &Projector, tiles: &mut dyn Tiles) {
     let area = projector.clip_rect();
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let zoom = projector.zoom();
-    // As walkers chooses them: a 512 px tile stands for the zoom one closer.
     let tile_zoom = (zoom.round() - 1.0).clamp(0.0, f64::from(DATA_ZOOM)) as u8;
     let (min_x, min_y) = tile_at(projector.unproject(area.left_top().to_vec2()), tile_zoom);
     let (max_x, max_y) = tile_at(
@@ -448,7 +374,6 @@ fn draw_base(ui: &egui::Ui, projector: &Projector, tiles: &mut dyn Tiles) {
                 continue;
             };
             let rect = Rect::from_min_max(corner(x, y), corner(x + 1, y + 1));
-            // A tile still loading is shown as its part (`uv`) of a farther one.
             let size = rect.size() / piece.uv.size();
             let full = Rect::from_min_size(rect.min - size * piece.uv.min.to_vec2(), size);
             let scale = full.width() / TILE_SIZE as f32;
@@ -533,12 +458,11 @@ fn line_shape(line: &walkers::Line, scale: f32, place: impl Fn(Pos2) -> Pos2) ->
     }
 }
 
-/// The marker's heading in radians clockwise from north: a fresh ATTITUDE's yaw, else the GPS course.
 fn marker_heading(store: &MessageStore, now: Option<Duration>, course: Option<f64>) -> Option<f32> {
     let yaw = store
         .entry("ATTITUDE", 0)
         .filter(|e| now.is_some_and(|now| now.saturating_sub(e.last_seen) <= ATTITUDE_STALE))
-        .and_then(|e| e.number("yaw"))
+        .and_then(|e| e.number_meas("yaw"))
         .filter(|yaw| yaw.is_finite());
     yaw.or_else(|| course.map(f64::to_radians))
         .map(|a| a as f32)
@@ -560,7 +484,6 @@ impl View for MapView {
     }
 
     fn session_changed(&mut self) {
-        // The waypoints are not part of a session: they stay.
         self.tracker = Tracker::default();
         self.memory = world_view();
         self.zoomed = false;
@@ -574,10 +497,15 @@ impl View for MapView {
         self.tracker.update(&state.messages);
         for mark in self.marks.take(&state.texts) {
             let text = marks::notice(&mark);
-            if let marks::Mark::Pin { lat, lon, .. } = mark {
+            if let marks::Mark::Pin {
+                lat_deg: lat,
+                lon_deg: lon,
+                ..
+            } = mark
+            {
                 self.waypoints.add(Waypoint {
-                    lat,
-                    lon,
+                    lat_deg: lat,
+                    lon_deg: lon,
                     alt_m: self.waypoints.default_alt,
                 });
             }
@@ -675,7 +603,7 @@ impl View for MapView {
             cx.now,
             tracker.last.and_then(|fix| fix.course),
         );
-        let home = cx.state.flight.home.map(|h| (h.lat(), h.lon()));
+        let home = cx.state.flight.home.map(|h| (h.lat_deg(), h.lon_deg()));
         ui.scope_builder(UiBuilder::new().max_rect(map_area), |ui| {
             walkers::Map::new(
                 imagery.map(|tiles| tiles as &mut dyn Tiles),
@@ -710,24 +638,22 @@ impl View for MapView {
     }
 }
 
-/// The map-type, offline and download controls of the top row; absent when the map has no tiles.
 struct TileControls<'a> {
     layer: &'a mut Layer,
     offline: &'a AtomicBool,
     download: &'a mut bool,
 }
 
-/// The part of the map on screen.
 fn visible_area(projector: &Projector) -> offline::Area {
     let rect = projector.clip_rect();
     let north_west = projector.unproject(rect.left_top().to_vec2());
     let south_east = projector.unproject(rect.right_bottom().to_vec2());
     offline::Area {
-        north: north_west.y(),
-        south: south_east.y(),
-        west: north_west.x(),
-        east: south_east.x(),
-        zoom: projector.zoom(),
+        north_deg: north_west.y(),
+        south_deg: south_east.y(),
+        west_deg: north_west.x(),
+        east_deg: south_east.x(),
+        zoom_meas: projector.zoom(),
     }
 }
 
@@ -795,7 +721,6 @@ fn controls(
     });
 }
 
-/// The vehicle's home: a green disc with an "H", under the waypoints.
 fn draw_home(ui: &egui::Ui, at: Pos2) {
     let painter = ui.painter();
     painter.circle(
@@ -889,7 +814,6 @@ fn overlay_status(ui: &mut egui::Ui, area: Rect, status: Status) {
     .add(text_on_map(text, colour));
 }
 
-/// The notice of a mark from the vehicle, at the top centre of the map.
 fn overlay_notice(ui: &mut egui::Ui, area: Rect, text: &str) {
     ui.new_child(
         UiBuilder::new()
@@ -899,7 +823,6 @@ fn overlay_notice(ui: &mut egui::Ui, area: Rect, text: &str) {
     .add(text_on_map(text, theme::TEXT_STRONG));
 }
 
-/// Draws the attribution and returns the rectangle it took.
 fn overlay_attribution(ui: &mut egui::Ui, area: Rect, credit: &str) -> Rect {
     let area = area.shrink(4.0);
     ui.new_child(
@@ -911,14 +834,16 @@ fn overlay_attribution(ui: &mut egui::Ui, area: Rect, credit: &str) -> Rect {
     .rect
 }
 
-/// The longest the scale bar is drawn.
 const SCALE_MAX_PX: f32 = 140.0;
 
-/// The scale bar in the bottom-left corner: a round length in metres (centimetres below one) and its width.
 fn overlay_scale(ui: &egui::Ui, area: Rect, projector: &Projector) {
     let at = projector.unproject(area.center().to_vec2());
-    let per_pixel = scale::metres_per_pixel(at.y(), projector.zoom());
-    let Some((metres, width)) = scale::bar(per_pixel, SCALE_MAX_PX) else {
+    let per_pixel = scale::metres_per_pixel_meas(at.y(), projector.zoom());
+    let Some(scale::Bar {
+        length_m: metres,
+        width_meas: width,
+    }) = scale::bar(per_pixel, SCALE_MAX_PX)
+    else {
         return;
     };
     let painter = ui.painter_at(area);
@@ -943,10 +868,8 @@ fn overlay_scale(ui: &egui::Ui, area: Rect, projector: &Projector) {
     }
 }
 
-/// Half the side of the compass square.
 const COMPASS_RADIUS: f32 = 20.0;
 
-/// The compass square: in the bottom-right corner of the map, its bottom edge just above the attribution.
 fn compass_rect(area: Rect, attribution: Rect) -> Rect {
     let right = area.right() - 6.0;
     let bottom = attribution.top().min(area.bottom() - 4.0) - 4.0;
@@ -956,7 +879,6 @@ fn compass_rect(area: Rect, attribution: Rect) -> Rect {
     )
 }
 
-/// A small compass rose. The map is always north up (walkers cannot rotate it), so north is straight up.
 fn overlay_compass(ui: &egui::Ui, area: Rect, attribution: Rect) {
     let square = compass_rect(area, attribution);
     let painter = ui.painter_at(square.expand(1.0));
@@ -989,35 +911,28 @@ fn overlay_compass(ui: &egui::Ui, area: Rect, attribution: Rect) {
 }
 
 const PANEL_WIDTH: f32 = 280.0;
-/// Width of the latitude and longitude, and of the altitude, columns of the waypoint table.
 const COORD_WIDTH: f32 = 64.0;
 const ALT_WIDTH: f32 = 42.0;
-/// A right click this close (screen pixels) to a waypoint's centre takes that waypoint.
-pub const HIT_RADIUS: f32 = 10.0;
-/// Metres above home of a waypoint added by a click, until the user changes it.
+pub const HIT_RADIUS_MEAS: f32 = 10.0;
 const DEFAULT_ALT_M: f32 = 30.0;
 const ALT_RANGE: std::ops::RangeInclusive<f32> = -1_000.0..=100_000.0;
 const MARK_RADIUS: f32 = 9.0;
 const AMBER: Color32 = theme::WARN;
 const NEW_LIST_NAME: &str = "mission";
-/// The name of a copy of the vehicle's list.
 const VEHICLE_LIST_NAME: &str = "from vehicle";
 
-/// The index of the point nearest to `pointer` and within `radius` of it, if any (the last one on a tie:
-/// it is drawn on top).
-pub fn hit_test(points: &[Pos2], pointer: Pos2, radius: f32) -> Option<usize> {
+pub fn hit_test(points: &[Pos2], pointer: Pos2, radius_meas: f32) -> Option<usize> {
     points
         .iter()
         .enumerate()
         .rev()
         .map(|(i, p)| (i, p.distance(pointer)))
-        .filter(|(_, d)| *d <= radius)
+        .filter(|(_, d)| *d <= radius_meas)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
 }
 
-/// `lat, lon` (comma, semicolon or spaces between) as degrees on the globe.
-pub fn parse_pair(text: &str) -> Option<(f64, f64)> {
+fn parse_pair(text: &str) -> Option<(f64, f64)> {
     let mut parts = text
         .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
         .filter(|part| !part.is_empty());
@@ -1060,19 +975,14 @@ enum ListAction {
     Clear,
 }
 
-/// The waypoint list being edited, the lists on disk and the state of the side panel.
 struct WaypointEditor {
     store: Option<Store>,
     names: Vec<String>,
-    /// The list the points belong to; `None` until one exists (the first added point creates "mission").
     current: Option<String>,
     list: Vec<Waypoint>,
-    /// The line under the list buttons and whether it is an error.
     status: Option<(String, bool)>,
     add_on_click: bool,
     default_alt: f32,
-    /// The return height of the edited list, m above home: the vehicle's last mission item. Saved with the list; a
-    /// list saved without one takes the value of `default_alt` when it is loaded.
     return_height: f32,
     panel_open: bool,
     lat_text: String,
@@ -1080,9 +990,7 @@ struct WaypointEditor {
     entry_alt: f32,
     mode: Mode,
     selected: Option<usize>,
-    /// The row under the pointer in the panel, this frame.
     hovered: Option<usize>,
-    /// The Upload, Read and Clear buttons and what they wait for.
     controls: mission::Controls,
 }
 
@@ -1130,8 +1038,6 @@ impl WaypointEditor {
         }
     }
 
-    /// Make `name` the current list. A list that cannot be read is not made current (an autosave would
-    /// overwrite it).
     fn select(&mut self, name: &str) {
         let Some(store) = &self.store else {
             return;
@@ -1139,9 +1045,9 @@ impl WaypointEditor {
         self.selected = None;
         self.mode = Mode::Idle;
         match store.load(name) {
-            Ok((list, return_height)) => {
-                self.list = list;
-                self.return_height = return_height.unwrap_or(self.default_alt);
+            Ok(mission) => {
+                self.list = mission.waypoints;
+                self.return_height = mission.return_height_m.unwrap_or(self.default_alt);
                 self.current = Some(name.to_string());
                 self.status = None;
             }
@@ -1153,7 +1059,6 @@ impl WaypointEditor {
         }
     }
 
-    /// Save the current list after a change; creates "mission" when there is no list yet.
     fn commit(&mut self) {
         let Some(store) = self.store.clone() else {
             self.fail("not saved: no data folder");
@@ -1249,7 +1154,6 @@ impl WaypointEditor {
         }
     }
 
-    /// The side panel.
     fn panel(&mut self, ui: &mut egui::Ui, memory: &mut MapMemory, cx: &mut ViewCtx) {
         ui.add_space(4.0);
         theme::section_title(ui, "Waypoint list");
@@ -1320,15 +1224,13 @@ impl WaypointEditor {
         {
             self.copy_vehicle_list(
                 &mission::waypoints_of(&vehicle.items),
-                vehicle.return_height,
+                vehicle.return_height_m,
             );
         }
         ui.separator();
         self.table(ui);
     }
 
-    /// The vehicle's list as a new list of its own, which becomes the current one. The only way a list read
-    /// from the vehicle reaches a file, and only when asked for.
     fn copy_vehicle_list(&mut self, vehicle: &[Waypoint], return_height: Option<f32>) {
         let Some(store) = self.store.clone() else {
             self.fail("no data folder: lists cannot be kept");
@@ -1402,7 +1304,6 @@ impl WaypointEditor {
         });
     }
 
-    /// The name box or the confirmation that a list button opened.
     fn list_mode(&mut self, ui: &mut egui::Ui) {
         let mut mode = std::mem::take(&mut self.mode);
         let mut run = None;
@@ -1453,7 +1354,6 @@ impl WaypointEditor {
         if let Some(action) = run {
             close |= self.perform(action);
         }
-        // `perform` and `select` may have set a new mode; otherwise keep (or close) this one.
         if self.mode == Mode::Idle {
             self.mode = if close { Mode::Idle } else { mode };
         }
@@ -1499,8 +1399,8 @@ impl WaypointEditor {
                 && let (Some(lat), Some(lon)) = (lat, lon)
             {
                 self.add(Waypoint {
-                    lat,
-                    lon,
+                    lat_deg: lat,
+                    lon_deg: lon,
                     alt_m: self.entry_alt,
                 });
                 self.lat_text.clear();
@@ -1566,7 +1466,7 @@ impl WaypointEditor {
                             let lat = ui
                                 .add_sized(
                                     [COORD_WIDTH, height],
-                                    egui::DragValue::new(&mut w.lat)
+                                    egui::DragValue::new(&mut w.lat_deg)
                                         .range(-90.0..=90.0)
                                         .speed(0.00001)
                                         .fixed_decimals(5),
@@ -1575,7 +1475,7 @@ impl WaypointEditor {
                             let lon = ui
                                 .add_sized(
                                     [COORD_WIDTH, height],
-                                    egui::DragValue::new(&mut w.lon)
+                                    egui::DragValue::new(&mut w.lon_deg)
                                         .range(-180.0..=180.0)
                                         .speed(0.00001)
                                         .fixed_decimals(5),
@@ -1636,7 +1536,6 @@ impl WaypointEditor {
         }
     }
 
-    /// Take the clicks on the map, then draw the waypoints.
     fn interact_and_draw(
         &mut self,
         ui: &egui::Ui,
@@ -1646,14 +1545,14 @@ impl WaypointEditor {
     ) {
         let project = |list: &[Waypoint]| -> Vec<Pos2> {
             list.iter()
-                .map(|w| to_pos2(projector, lat_lon(w.lat, w.lon)))
+                .map(|w| to_pos2(projector, lat_lon(w.lat_deg, w.lon_deg)))
                 .collect()
         };
         let mut points = project(&self.list);
         if self.panel_open {
             let selected_before = self.selected;
             if let Some(pointer) = response.interact_pointer_pos() {
-                let hit = hit_test(&points, pointer, HIT_RADIUS);
+                let hit = hit_test(&points, pointer, HIT_RADIUS_MEAS);
                 if response.secondary_clicked() {
                     if let Some(i) = hit {
                         self.remove(i);
@@ -1664,8 +1563,8 @@ impl WaypointEditor {
                         None => {
                             let at = projector.unproject(pointer.to_vec2());
                             self.add(Waypoint {
-                                lat: at.y(),
-                                lon: wrap_longitude(at.x()),
+                                lat_deg: at.y(),
+                                lon_deg: wrap_longitude(at.x()),
                                 alt_m: self.default_alt,
                             });
                         }
@@ -1703,8 +1602,6 @@ impl WaypointEditor {
     }
 }
 
-/// The vehicle's list: a dashed blue line and hollow blue rings with the numbers outside, against the edited
-/// list's solid amber line and filled discs, so the two stay apart when they lie on each other.
 fn draw_on_vehicle(painter: &egui::Painter, points: &[Pos2]) {
     let stroke = Stroke::new(2.0, mission::ON_VEHICLE);
     if points.len() > 1 {
@@ -1722,15 +1619,14 @@ fn draw_on_vehicle(painter: &egui::Painter, points: &[Pos2]) {
     }
 }
 
-/// The middle of the box around the waypoints.
 fn centre_of(list: &[Waypoint]) -> Position {
     let (mut lat_min, mut lat_max) = (f64::MAX, f64::MIN);
     let (mut lon_min, mut lon_max) = (f64::MAX, f64::MIN);
     for w in list {
-        lat_min = lat_min.min(w.lat);
-        lat_max = lat_max.max(w.lat);
-        lon_min = lon_min.min(w.lon);
-        lon_max = lon_max.max(w.lon);
+        lat_min = lat_min.min(w.lat_deg);
+        lat_max = lat_max.max(w.lat_deg);
+        lon_min = lon_min.min(w.lon_deg);
+        lon_max = lon_max.max(w.lon_deg);
     }
     lat_lon((lat_min + lat_max) / 2.0, (lon_min + lon_max) / 2.0)
 }
@@ -1746,7 +1642,7 @@ mod tests {
     fn number(name: &str, v: f64) -> Field {
         Field {
             name: name.into(),
-            value: FieldValue::Number(v),
+            value: FieldValue::Number { value_meas: v },
         }
     }
 
@@ -1940,14 +1836,12 @@ mod tests {
         let mut state = VehicleState::default();
         put(&mut state.messages, fixed("3D_FIX"), LAT, LON, 0.0, 10.0);
 
-        // The position arrives (through `update`) before the tab is first drawn.
         let mut view = MapView::new(false);
         view.update(&state, secs(10.0));
         assert_eq!(view.memory.zoom(), WORLD_ZOOM);
         draw(&mut view, &state, 10.5);
         assert_eq!(view.memory.zoom(), VEHICLE_ZOOM);
 
-        // The tab is open and shows the world when the position arrives.
         let mut view = MapView::new(false);
         draw(&mut view, &VehicleState::default(), 9.0);
         assert_eq!(view.memory.zoom(), WORLD_ZOOM);
@@ -1955,13 +1849,11 @@ mod tests {
         draw(&mut view, &state, 10.5);
         assert_eq!(view.memory.zoom(), VEHICLE_ZOOM);
 
-        // Only the first position zooms: the user's zoom stays.
         view.memory.set_zoom(10.0).unwrap();
         put(&mut state.messages, fixed("3D_FIX"), LAT, LON, 0.0, 11.0);
         draw(&mut view, &state, 11.5);
         assert_eq!(view.memory.zoom(), 10.0);
 
-        // A new session starts over.
         view.session_changed();
         draw(&mut view, &state, 12.0);
         assert_eq!(view.memory.zoom(), VEHICLE_ZOOM);
@@ -2280,10 +2172,8 @@ mod tests {
 
     #[test]
     fn tiles_are_found_and_placed_on_the_standard_grid() {
-        // The simulator's position, at the zoom of the last tiles.
         assert_eq!(tile_at(lat_lon(47.3977, 8.5456), 14), (8580, 5736));
         assert_eq!(tile_at(lat_lon(0.0, 0.0), 0), (0, 0));
-        // Off the grid is its edge.
         assert_eq!(tile_at(lat_lon(89.0, 200.0), 3), (7, 0));
         let corner = tile_corner(8580, 5736, 14);
         assert_eq!(
@@ -2314,9 +2204,7 @@ mod tests {
         let Shape::Vec(dashes) = line_shape(&dashed, 2.0, |p| p) else {
             panic!("a dashed line is its dashes");
         };
-        // Dashes of 4 and gaps of 2 along 10 px.
         assert_eq!(dashes.len(), 2);
-        // An odd pattern is drawn solid rather than guessed at.
         let odd = walkers::Line {
             dasharray: vec![2.0],
             ..line
@@ -2327,15 +2215,24 @@ mod tests {
     #[test]
     fn a_right_click_takes_the_nearest_point_within_10_pixels() {
         let points = [pos2(100.0, 100.0), pos2(108.0, 100.0), pos2(300.0, 300.0)];
-        assert_eq!(hit_test(&points, pos2(107.0, 100.0), HIT_RADIUS), Some(1));
-        assert_eq!(hit_test(&points, pos2(101.0, 100.0), HIT_RADIUS), Some(0));
-        assert_eq!(hit_test(&points, pos2(300.0, 309.9), HIT_RADIUS), Some(2));
-        assert_eq!(hit_test(&points, pos2(300.0, 310.5), HIT_RADIUS), None);
-        assert_eq!(hit_test(&points, pos2(200.0, 200.0), HIT_RADIUS), None);
-        assert_eq!(hit_test(&[], pos2(0.0, 0.0), HIT_RADIUS), None);
+        assert_eq!(
+            hit_test(&points, pos2(107.0, 100.0), HIT_RADIUS_MEAS),
+            Some(1)
+        );
+        assert_eq!(
+            hit_test(&points, pos2(101.0, 100.0), HIT_RADIUS_MEAS),
+            Some(0)
+        );
+        assert_eq!(
+            hit_test(&points, pos2(300.0, 309.9), HIT_RADIUS_MEAS),
+            Some(2)
+        );
+        assert_eq!(hit_test(&points, pos2(300.0, 310.5), HIT_RADIUS_MEAS), None);
+        assert_eq!(hit_test(&points, pos2(200.0, 200.0), HIT_RADIUS_MEAS), None);
+        assert_eq!(hit_test(&[], pos2(0.0, 0.0), HIT_RADIUS_MEAS), None);
         let same = [pos2(5.0, 5.0), pos2(5.0, 5.0)];
         assert_eq!(
-            hit_test(&same, pos2(5.0, 5.0), HIT_RADIUS),
+            hit_test(&same, pos2(5.0, 5.0), HIT_RADIUS_MEAS),
             Some(1),
             "the one on top"
         );
@@ -2375,8 +2272,8 @@ mod tests {
         let store = temp_store("editor");
         let mut view = MapView::with_store(false, Some(store.clone()));
         let w = |lat| Waypoint {
-            lat,
-            lon: 2.0,
+            lat_deg: lat,
+            lon_deg: 2.0,
             alt_m: 10.0,
         };
         view.waypoints.add(w(1.0));
@@ -2384,7 +2281,10 @@ mod tests {
         assert_eq!(view.waypoints.current.as_deref(), Some("mission"));
         assert_eq!(
             store.load("mission").unwrap(),
-            (vec![w(1.0), w(2.0)], Some(DEFAULT_ALT_M))
+            crate::missions::Mission {
+                waypoints: vec![w(1.0), w(2.0)],
+                return_height_m: Some(DEFAULT_ALT_M)
+            }
         );
         assert_eq!(view.waypoints.status, Some(("saved".to_string(), false)));
         view.session_changed();
@@ -2396,7 +2296,10 @@ mod tests {
         view.waypoints.remove(0);
         assert_eq!(
             store.load("mission").unwrap(),
-            (vec![w(2.0)], Some(DEFAULT_ALT_M))
+            crate::missions::Mission {
+                waypoints: vec![w(2.0)],
+                return_height_m: Some(DEFAULT_ALT_M)
+            }
         );
 
         assert!(view.waypoints.perform(ListAction::New("second".into())));
@@ -2414,13 +2317,15 @@ mod tests {
         assert!(view.waypoints.perform(ListAction::Clear));
         assert_eq!(
             store.load("third copy").unwrap(),
-            (vec![], Some(DEFAULT_ALT_M))
+            crate::missions::Mission {
+                waypoints: vec![],
+                return_height_m: Some(DEFAULT_ALT_M)
+            }
         );
         assert!(view.waypoints.perform(ListAction::Delete));
         assert_eq!(store.names().unwrap(), ["mission", "third"]);
         assert_eq!(view.waypoints.current.as_deref(), Some("mission"));
 
-        // A fresh view finds the lists again.
         let again = MapView::with_store(false, Some(store.clone()));
         assert_eq!(again.waypoints.names, ["mission", "third"]);
         assert_eq!(again.waypoints.list, vec![w(2.0)]);
@@ -2436,8 +2341,8 @@ mod tests {
         let mut view = MapView::with_store(false, Some(store.clone()));
         assert!(view.waypoints.status.as_ref().unwrap().1);
         view.waypoints.add(Waypoint {
-            lat: 1.0,
-            lon: 2.0,
+            lat_deg: 1.0,
+            lon_deg: 2.0,
             alt_m: 0.0,
         });
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "garbage");
@@ -2449,8 +2354,8 @@ mod tests {
     fn without_a_data_folder_the_points_stay_in_memory_and_say_so() {
         let mut view = MapView::with_store(false, None);
         view.waypoints.add(Waypoint {
-            lat: 1.0,
-            lon: 2.0,
+            lat_deg: 1.0,
+            lon_deg: 2.0,
             alt_m: 0.0,
         });
         assert_eq!(view.waypoints.list.len(), 1);
@@ -2495,7 +2400,6 @@ mod tests {
         harness.get_by_label("1 points, 0 m");
         click(&mut harness, second, egui::PointerButton::Primary);
         harness.get_by_label_contains("2 points, ");
-        // A right click away from a point does nothing; on a point it removes that point.
         click(
             &mut harness,
             pos2(400.0, 450.0),
@@ -2505,7 +2409,7 @@ mod tests {
         click(&mut harness, first, egui::PointerButton::Secondary);
         harness.get_by_label("1 points, 0 m");
         drop(harness);
-        assert_eq!(store.load("mission").unwrap().0.len(), 1);
+        assert_eq!(store.load("mission").unwrap().waypoints.len(), 1);
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -2529,8 +2433,8 @@ mod tests {
         push(&mut state, "MARK 1 261886799 -981234567 120");
         view.update(&state, secs(5.0));
         assert_eq!(view.waypoints.list.len(), 1);
-        assert_eq!(view.waypoints.list[0].lat, 26.1886799);
-        assert_eq!(view.waypoints.list[0].lon, -98.1234567);
+        assert_eq!(view.waypoints.list[0].lat_deg, 26.1886799);
+        assert_eq!(view.waypoints.list[0].lon_deg, -98.1234567);
         assert_eq!(view.waypoints.list[0].alt_m, 33.0);
         assert_eq!(
             view.notice.as_ref().unwrap().0,
@@ -2544,7 +2448,7 @@ mod tests {
             view.notice.as_ref().unwrap().0,
             "Mark 2: no GPS fix, nothing dropped"
         );
-        assert_eq!(store.load("mission").unwrap().0.len(), 1);
+        assert_eq!(store.load("mission").unwrap().waypoints.len(), 1);
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -2552,11 +2456,10 @@ mod tests {
     fn the_return_height_is_saved_with_the_list_and_an_old_list_takes_the_default_altitude() {
         let store = temp_store("return-height");
         let w = Waypoint {
-            lat: 1.0,
-            lon: 2.0,
+            lat_deg: 1.0,
+            lon_deg: 2.0,
             alt_m: 10.0,
         };
-        // A list saved before there was a return height: no return row.
         store.save("old", &[w], None).unwrap();
         store.save("new", &[w], Some(41.5)).unwrap();
         let mut view = MapView::with_store(false, Some(store.clone()));
@@ -2565,12 +2468,22 @@ mod tests {
         assert_eq!(view.waypoints.return_height, 22.0, "the default altitude");
         view.waypoints.select("new");
         assert_eq!(view.waypoints.return_height, 41.5, "the saved one");
-        // Changing it saves it with the list; the old file only changes when the list is changed.
         view.waypoints.return_height = 35.0;
         view.waypoints.commit();
-        assert_eq!(store.load("new").unwrap(), (vec![w], Some(35.0)));
-        assert_eq!(store.load("old").unwrap(), (vec![w], None));
-        // A new session finds it.
+        assert_eq!(
+            store.load("new").unwrap(),
+            crate::missions::Mission {
+                waypoints: vec![w],
+                return_height_m: Some(35.0)
+            }
+        );
+        assert_eq!(
+            store.load("old").unwrap(),
+            crate::missions::Mission {
+                waypoints: vec![w],
+                return_height_m: None
+            }
+        );
         let again = MapView::with_store(false, Some(store.clone()));
         assert_eq!(again.waypoints.current.as_deref(), Some("new"));
         assert_eq!(again.waypoints.return_height, 35.0);

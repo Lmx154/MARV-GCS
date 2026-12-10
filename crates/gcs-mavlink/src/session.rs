@@ -1,5 +1,3 @@
-//! The session: owns the threads and the clock, runs the services on a byte link.
-
 use std::any::Any;
 use std::io::{ErrorKind, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,9 +13,7 @@ use crate::{
     Access, Command, Deframer, Encoder, Frame, LinkStatus, Refused, RxStats, VehicleState,
 };
 
-/// The services are ticked at least this often (the contract says every 50 ms).
 const TICK: Duration = Duration::from_millis(20);
-/// Minimum time between two `wake` calls (about 30 a second).
 const WAKE_INTERVAL: Duration = Duration::from_millis(34);
 const READ_BUFFER: usize = 4096;
 
@@ -26,7 +22,6 @@ pub struct SessionConfig {
     pub system_id: u8,
     pub component_id: u8,
     pub heartbeat_timeout: Duration,
-    /// What the session may do; `Session::send` refuses what needs more.
     pub access: Access,
 }
 
@@ -42,10 +37,7 @@ impl Default for SessionConfig {
 }
 
 enum Input {
-    /// What the reader thread got from one `read`: frames, the deframer statistics after it, and the bytes
-    /// as read while the lane is not `Lane::Mavlink`.
     Received(Vec<Frame>, RxStats, Option<Vec<u8>>),
-    /// The reader thread ended because the link is down.
     LinkDown(String),
     Command(Command),
 }
@@ -59,7 +51,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the threads. `wake` is called (at most about 30 times a second) when the state changed.
     pub fn start(
         reader: Box<dyn Read + Send>,
         writer: Box<dyn Write + Send>,
@@ -125,8 +116,6 @@ impl Session {
         lock(&self.state)
     }
 
-    /// The one choke point for what the application asks of the session. A command that needs more
-    /// access than the session has is refused: nothing is written and `link.refused` records it.
     pub fn send(&self, command: Command) {
         if !self.access.allows(command.access()) {
             let mut state = lock(&self.state);
@@ -141,11 +130,9 @@ impl Session {
     }
 
     fn send_unchecked(&self, command: Command) {
-        // The session thread is gone when the link is down: the command has nowhere to go.
         let _ = self.input.send(Input::Command(command));
     }
 
-    /// Test seam for the negative control: the same send with the gate removed.
     #[cfg(test)]
     pub(crate) fn send_ungated(&self, command: Command) {
         self.send_unchecked(command);
@@ -181,9 +168,6 @@ fn lane_of(code: u8) -> Lane {
     }
 }
 
-/// The reader thread. The lane says who gets the bytes; the worker sets it, except the switch from
-/// `Entering` to `Raw`, which is made here at the vehicle's ACCEPTED frame: the frames after it in the same
-/// read are raw bytes taken for MAVLink and are dropped.
 fn read_loop(
     mut reader: Box<dyn Read + Send>,
     input: &Sender<Input>,
@@ -243,18 +227,14 @@ struct Worker {
     encoder: Encoder,
     writer: Box<dyn Write + Send>,
     out: Vec<crate::Message>,
-    /// Something the window shows changed since the last wake check.
     changed: bool,
     started: Instant,
     wake: Box<dyn Fn() + Send + Sync>,
-    /// The lane the services asked for last; `Raw` writes no MAVLink.
     lane: Lane,
-    /// The lane the reader thread reads with.
     shared_lane: Arc<AtomicU8>,
 }
 
 impl Worker {
-    /// Runs the session; a panic in a service closes the link visibly instead of dying silently.
     fn run_guarded(mut self, inbox: &Receiver<Input>) {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.run(inbox))) {
             self.close(format!("internal error: {}", panic_text(payload.as_ref())));
@@ -297,7 +277,6 @@ impl Worker {
         }
     }
 
-    /// Runs `f` on all services with a context.
     fn with_ctx(&mut self, f: impl FnOnce(&mut [Box<dyn Service>], &mut Ctx)) {
         let mut state = lock(&self.state);
         let mut cx = Ctx {
@@ -319,7 +298,6 @@ impl Worker {
         });
     }
 
-    /// `Err` when the session has to end (link down or write failed); the state says why.
     fn handle(&mut self, input: Input) -> Result<(), ()> {
         match input {
             Input::Received(frames, rx, raw) => {
@@ -354,8 +332,6 @@ impl Worker {
         }
     }
 
-    /// Writes the raw bytes the lane's service queued and sets the lane it asks for: before the MAVLink of
-    /// the same call, so the reader is on `Entering` before the enter command goes out.
     fn flush_raw(&mut self) -> Result<(), ()> {
         let mut raw = Vec::new();
         let mut wanted = None;
@@ -382,9 +358,6 @@ impl Worker {
         Ok(())
     }
 
-    /// Encodes and writes what the services queued, then tells them what went out. While the lane is raw
-    /// the MAVLink is dropped unsent: the vehicle reads raw requests only. The reader thread makes the
-    /// switch to raw at the ACCEPTED frame, before the worker has handled it, so the shared lane counts too.
     fn flush(&mut self) -> Result<(), ()> {
         self.flush_raw()?;
         if self.lane == Lane::Raw || lane_of(self.shared_lane.load(Ordering::Acquire)) == Lane::Raw

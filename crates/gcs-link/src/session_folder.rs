@@ -1,33 +1,21 @@
-//! Session folders: one `.tlog` becomes a folder that can be read with `csv`, `json`, `awk` and `grep`
-//! (no MAVLink library): `session.tlog`, `session.json` and one `<MESSAGE>.csv` per message type.
-//! The layout and the schema of `session.json` are in the README ("Sessions").
-//!
-//! This is file handling on top of the MAVLink layer, so it lives here and not in `gcs-mavlink`
-//! (which only ever sees a `Read` / `Write` pair) and not in an application (both the window and
-//! `marv-cli` call it). Privacy: no latitude or longitude leaves this module except inside the
-//! copied `session.tlog` (see [`is_position_field`] and [`POSITION_ONLY`]).
-
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use gcs_mavlink::dialect::{MavAutopilot, MavCmd, MavProtocolCapability};
+use gcs_mavlink::param_file::ParamEntry;
 use gcs_mavlink::services::messages::INSTANCE_FIELDS;
 use gcs_mavlink::services::params::{ParamEncoding, ParamType, ParamValue, decode};
 use gcs_mavlink::tlog::TlogReader;
 use gcs_mavlink::{Body, Deframer, Frame, Message, SessionConfig};
 use serde_json::{Map, Number, Value, json};
 
-/// The version of the `session.json` layout.
 pub const SCHEMA_VERSION: u64 = 1;
-/// A silence longer than this between two frames from the vehicle is a link loss.
 pub const LINK_GAP_S: f64 = 3.0;
 const TLOG_NAME: &str = "session.tlog";
 const JSON_NAME: &str = "session.json";
 
-/// Messages that are only positions; they are not written (and are listed as skipped).
-/// `MISSION_ITEM*` and `COMMAND_INT` carry coordinates in `x` and `y`.
 pub const POSITION_ONLY: &[&str] = &[
     "GPS_GLOBAL_ORIGIN",
     "SET_GPS_GLOBAL_ORIGIN",
@@ -38,9 +26,6 @@ pub const POSITION_ONLY: &[&str] = &[
     "COMMAND_INT",
 ];
 
-/// Units of the fields of the messages the station uses, from the MAVLink and marv-dialect
-/// definitions (the `mavlink` crate does not expose them at run time). A field that is not listed
-/// has no unit in the definitions; `RC_CHANNELS.chanN_raw` is handled in [`unit_of`].
 const UNITS: &[(&str, &[(&str, &str)])] = &[
     (
         "HIGHRES_IMU",
@@ -128,7 +113,6 @@ const UNITS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// The unit of a CSV column (an array element `name_3` has the unit of `name`), if the definitions give one.
 pub fn unit_of(message: &str, column: &str) -> Option<&'static str> {
     if message == "RC_CHANNELS" && column.starts_with("chan") && column.ends_with("_raw") {
         return Some("us");
@@ -145,7 +129,6 @@ pub fn unit_of(message: &str, column: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether a field holds a latitude or a longitude (they never reach a CSV or the JSON).
 pub fn is_position_field(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     matches!(n.as_str(), "lat" | "lon" | "latitude" | "longitude")
@@ -156,8 +139,6 @@ pub fn is_position_field(name: &str) -> bool {
         || n.starts_with("lon_")
 }
 
-/// The integer value of the bit-flag fields of a message, which `serde` shows as `A | B` text. The
-/// list is every field of the dialect whose type is a `bitflags` type (they are CSV cells as numbers).
 macro_rules! flag_fields {
     ($($message:ident { $($field:ident),+ }),+ $(,)?) => {
         #[allow(deprecated, reason = "the dialect still has a few superseded messages")]
@@ -222,7 +203,6 @@ flag_fields! {
     WINCH_STATUS { status },
 }
 
-/// A mark the user made, at a Unix time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserMark {
     pub time_us: u64,
@@ -231,25 +211,19 @@ pub struct UserMark {
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionOptions {
-    /// The name; it ends up in the folder name (made file-safe) and in `session.json` as given.
     pub name: String,
-    /// The parameters at the start; without it the first `PARAM_VALUE` of each name stands for them.
-    pub parameters: Option<Vec<(String, f64)>>,
+    pub parameters: Option<Vec<ParamEntry>>,
     pub marks: Vec<UserMark>,
 }
 
-/// What was written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exported {
     pub folder: PathBuf,
-    /// Each CSV and its number of rows, in message order.
     pub files: Vec<(String, u64)>,
     pub marks: usize,
-    /// Messages not written: the message and why.
     pub skipped: Vec<(String, String)>,
 }
 
-/// One line of `session list`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionInfo {
     pub folder: String,
@@ -259,9 +233,6 @@ pub struct SessionInfo {
     pub marks: usize,
 }
 
-// ---- time ----
-
-/// Year, month and day of a day count since 1970-01-01 (proleptic Gregorian calendar).
 fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
@@ -279,7 +250,6 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (era * 400 + year_of_era + u64::from(month <= 2), month, day)
 }
 
-/// `2026-11-17T17:47:08.123Z`
 fn iso_utc(time_us: u64) -> String {
     let secs = time_us / 1_000_000;
     let (year, month, day) = civil_from_days(secs / 86_400);
@@ -293,7 +263,6 @@ fn iso_utc(time_us: u64) -> String {
     )
 }
 
-/// `2026-11-17_17-47-08Z`, the style of the recordings' names.
 fn folder_time(time_us: u64) -> String {
     let secs = time_us / 1_000_000;
     let (year, month, day) = civil_from_days(secs / 86_400);
@@ -325,15 +294,12 @@ fn file_safe(name: &str) -> String {
     }
 }
 
-/// Rounded to 6 significant digits, so the JSON shows no arithmetic noise.
 fn sig(value: f64) -> f64 {
     if !value.is_finite() {
         return value;
     }
     format!("{value:.5e}").parse().unwrap_or(value)
 }
-
-// ---- statistics ----
 
 #[derive(Debug, Clone, Copy)]
 struct Stat {
@@ -423,8 +389,6 @@ fn groups_json(groups: &BTreeMap<String, Group>) -> Value {
     Value::Object(groups.iter().map(|(k, g)| (k.clone(), g.json())).collect())
 }
 
-// ---- cells and CSV ----
-
 #[derive(Debug, Clone)]
 struct Cell {
     text: String,
@@ -457,7 +421,6 @@ fn number_cell(n: &Number) -> Cell {
     }
 }
 
-/// The columns a field gives: arrays become `name_0`, `name_1`, ...; the position fields give none.
 fn flatten(name: &str, value: &Value, out: &mut Vec<(String, Cell)>) {
     match value {
         Value::Array(items) => {
@@ -538,8 +501,6 @@ impl Table {
     }
 }
 
-// ---- the pass over the recording ----
-
 struct Mark {
     t_s: f64,
     kind: &'static str,
@@ -561,14 +522,12 @@ struct Pass<'a> {
     units: BTreeMap<String, BTreeMap<String, &'static str>>,
     skipped: BTreeMap<String, (u64, &'static str)>,
     overall: BTreeMap<String, Group>,
-    /// Boundaries between intervals: the user marks' times, ascending.
     bounds: Vec<f64>,
     intervals: Vec<BTreeMap<String, Group>>,
     marks: Vec<Mark>,
     params: Vec<ParamEvent>,
     deframer: Deframer,
     station_frames: u64,
-    /// The latest `COMMAND_LONG` the station sent, by command: the seven parameters.
     sent: BTreeMap<String, [f32; 7]>,
     vehicle_id: Option<u8>,
     first_sender: Option<u8>,
@@ -579,8 +538,6 @@ struct Pass<'a> {
     last_t_s: f64,
 }
 
-/// The motor test the station sent (link contract section 15): param1 the motor, param3 the throttle in
-/// percent (0 is a stop), param4 the duration in seconds.
 fn describe_motor_test(p: &[f32; 7]) -> String {
     if p[2] == 0.0 {
         format!("motor {}, stop", p[0])
@@ -631,8 +588,6 @@ fn result_by_number(result: u8) -> String {
     }
 }
 
-/// Command and result of a `COMMAND_ACK` whose command the dialect does not know (MAVLink 2
-/// payload, zero-extended: command u16, result u8, progress u8).
 fn raw_ack(frame: &Frame) -> Option<(String, String)> {
     if frame.message_id != 77 || frame.raw.len() < 12 || frame.raw[0] != 0xFD {
         return None;
@@ -828,7 +783,6 @@ impl<'a> Pass<'a> {
         self.skipped.entry(name).or_insert((0, why)).0 += 1;
     }
 
-    /// What the typed message gives besides its columns: marks, parameters, firmware, vehicle.
     fn on_message(&mut self, t_s: f64, sender: u8, message: &Message) {
         match message {
             Message::HEARTBEAT(h) if h.autopilot != MavAutopilot::MAV_AUTOPILOT_INVALID => {
@@ -926,23 +880,24 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// `(at_start, changes)` of the parameters.
-    fn parameters(&self, snapshot: Option<&[(String, f64)]>) -> (Map<String, Value>, Vec<Value>) {
+    fn parameters(&self, snapshot: Option<&[ParamEntry]>) -> (Map<String, Value>, Vec<Value>) {
         let encoding = self.encoding();
         let mut current: BTreeMap<String, f64> = BTreeMap::new();
         let mut at_start = Map::new();
         if let Some(snapshot) = snapshot {
-            for (name, value) in snapshot {
-                current.insert(name.clone(), *value);
-                at_start.insert(name.clone(), json!(value));
+            for ParamEntry { name, value_meas } in snapshot {
+                current.insert(name.clone(), *value_meas);
+                at_start.insert(name.clone(), json!(value_meas));
             }
         }
         let mut changes = Vec::new();
         for event in &self.params {
             let Some(kind) = event.kind else { continue };
             let value = match decode(kind, event.raw, encoding) {
-                ParamValue::F32(v) => v.to_string().parse().unwrap_or_else(|_| f64::from(v)),
-                other => other.as_f64(),
+                ParamValue::F32 { value_meas: v } => {
+                    v.to_string().parse().unwrap_or_else(|_| f64::from(v))
+                }
+                other => other.as_f64_meas(),
             };
             match current.insert(event.name.clone(), value) {
                 None if snapshot.is_none() => {
@@ -961,16 +916,10 @@ impl<'a> Pass<'a> {
     }
 }
 
-/// A time in seconds to the microsecond.
 fn sig6(t_s: f64) -> f64 {
     (t_s * 1e6).round() / 1e6
 }
 
-/// Convert the `.tlog` at `tlog` into a session folder under `out_dir`.
-///
-/// The folder is `<out_dir>/<UTC time of the first frame>_<name>` (just the time when the name is that time); it must not exist (an existing one
-/// is never touched). A truncated last record is reported in `warnings` of `session.json` and the
-/// frames before it are used. On any other failure the half-written folder is removed.
 pub fn export_session(
     tlog: &Path,
     out_dir: &Path,
@@ -1154,7 +1103,6 @@ fn write_session(
     })
 }
 
-/// The sessions under `dir` (every sub-folder with a readable `session.json`), by folder name.
 pub fn list_sessions(dir: &Path) -> io::Result<Vec<SessionInfo>> {
     let mut sessions = Vec::new();
     for entry in fs::read_dir(dir)? {

@@ -1,10 +1,7 @@
-//! Tests on synthetic bytes built here; no real log, no real position anywhere.
-
 use std::io::{self, Cursor, Read};
 
 use crate::{Control, Reader, Value, scan, summary, summary_of, summary_with};
 
-/// A value to encode into one field of a test record.
 #[derive(Clone, Debug)]
 pub(crate) enum V {
     Int(i64),
@@ -37,7 +34,6 @@ fn pad(text: &str, size: usize) -> Vec<u8> {
     v
 }
 
-/// The FMT record defining `type_id`.
 pub(crate) fn fmt_record(type_id: u8, name: &str, format: &str, columns: &str) -> Vec<u8> {
     let mut r = vec![0xA3, 0x95, 128, type_id, record_len(format)];
     r.extend(pad(name, 4));
@@ -47,7 +43,6 @@ pub(crate) fn fmt_record(type_id: u8, name: &str, format: &str, columns: &str) -
     r
 }
 
-/// A record of `type_id` whose fields are encoded by the characters of `format`.
 pub(crate) fn record(type_id: u8, format: &str, values: &[V]) -> Vec<u8> {
     assert_eq!(format.chars().count(), values.len());
     let mut r = vec![0xA3, 0x95, type_id];
@@ -78,7 +73,7 @@ pub(crate) fn int(i: i64) -> V {
 
 fn number(v: Option<Value<'_>>) -> f64 {
     match v {
-        Some(Value::Number(x)) => x,
+        Some(Value::Number { value_meas: x }) => x,
         other => panic!("not a number: {other:?}"),
     }
 }
@@ -89,10 +84,8 @@ fn near(a: f64, b: f64) {
 
 #[test]
 fn every_format_character() {
-    // the format string of a type is at most 16 characters: two types
     let format = "bBhHiIqQfdgcCeEL";
     let format2 = "MnNZa";
-    // g: f16 bits 0x4900 = 10.0 (exponent 18 - 15 = 3, mantissa 0.25: 1.25 * 8)
     let mut arr = [0i16; 32];
     arr[0] = -5;
     arr[1] = 7;
@@ -147,19 +140,18 @@ fn every_format_character() {
     near(n(8), 1.5);
     near(n(9), -2.25);
     near(n(10), 10.0);
-    // scaled: c, C x0.01; e, E x0.01; L x1e-7
     near(n(11), -12.34);
     near(n(12), 650.0);
     near(n(13), -1_234_567.89);
     near(n(14), 40_000_000.0);
     near(n(15), -35.1234567);
     near(number(r.get("Lat")), -35.1234567);
-    near(r.number_of("E1").unwrap(), -1_234_567.89);
+    near(r.number_of_meas("E1").unwrap(), -1_234_567.89);
     assert!(r.get("Nope").is_none());
     assert!(r.value(16).is_none());
     let r = reader.next_record().unwrap().unwrap();
     assert_eq!(r.type_name(), "TXT");
-    near(number(r.value(0)), -7.0); // M is signed, as pymavlink decodes it
+    near(number(r.value(0)), -7.0);
     assert_eq!(r.value(1), Some(Value::Text("AbCd".into())));
     assert_eq!(r.value(2), Some(Value::Text("sixteen chars ok".into())));
     assert_eq!(r.value(3), Some(Value::Text("a short text".into())));
@@ -172,9 +164,8 @@ fn every_format_character() {
         }
         other => panic!("{other:?}"),
     }
-    // strings and arrays are not numbers
-    assert_eq!(r.number_of("N4"), None);
-    assert_eq!(r.number_of("A"), None);
+    assert_eq!(r.number_of_meas("N4"), None);
+    assert_eq!(r.number_of_meas("A"), None);
     assert_eq!(r.get("N16"), Some(Value::Text("sixteen chars ok".into())));
     assert!(reader.next_record().unwrap().is_none());
     assert_eq!(reader.bad_bytes(), 0);
@@ -205,7 +196,6 @@ fn half_precision_values() {
     assert!(got[7].is_nan());
 }
 
-/// A small file: type 150 "TST" with TimeUS and a counter.
 fn small_file(n: u64) -> Vec<u8> {
     let mut f = fmt_record(150, "TST", "QI", "TimeUS,Cnt");
     for i in 0..n {
@@ -221,10 +211,8 @@ fn small_file(n: u64) -> Vec<u8> {
 #[test]
 fn resynchronises_over_garbage() {
     let mut file = small_file(2);
-    // planted garbage, with a false header (A3 95 then an unknown type) inside: 5 bytes
     file.extend([0x11, 0xA3, 0x95, 0x77, 0x22]);
     file.extend(record(150, "QI", &[int(3000), int(2)]));
-    // and a lone A3 then 3 more: 4 bytes
     file.extend([0xA3, 0x00, 0x00, 0x00]);
     file.extend(record(150, "QI", &[int(4000), int(3)]));
     let mut reader = Reader::new(Cursor::new(file), None);
@@ -251,12 +239,11 @@ fn truncated_last_record_is_tail_not_error() {
     while reader.next_record().unwrap().is_some() {
         n += 1;
     }
-    assert_eq!(n, 4); // FMT + 3
+    assert_eq!(n, 4);
     assert_eq!(reader.tail_bytes(), 7);
     assert_eq!(reader.bad_bytes(), 0);
     assert_eq!(reader.bytes_consumed(), whole as u64 + 7);
 
-    // one or two stray bytes at the very end are tail as well
     let mut file = small_file(1);
     file.extend([0xA3, 0x95]);
     let s = summary_of(Cursor::new(file), None).unwrap();
@@ -267,7 +254,6 @@ fn truncated_last_record_is_tail_not_error() {
 #[test]
 fn unknown_type_is_bad_bytes_until_the_next_good_header() {
     let mut file = small_file(1);
-    // type 151 has no FMT: its 3 + 12 bytes are bad
     let unknown = record(151, "QI", &[int(1), int(2)]);
     assert_eq!(unknown.len(), 15);
     file.extend(&unknown);
@@ -281,17 +267,15 @@ fn unknown_type_is_bad_bytes_until_the_next_good_header() {
 #[test]
 fn a_fmt_with_the_wrong_length_defines_nothing() {
     let mut bad = fmt_record(151, "BAD", "QI", "TimeUS,Cnt");
-    bad[4] = 20; // should be 15
+    bad[4] = 20;
     let mut file = bad;
     file.extend(record(151, "QI", &[int(1), int(2)]));
     let s = summary_of(Cursor::new(file), None).unwrap();
     assert_eq!(s.records, 1);
-    // 15 bytes of the undefined type: all but the last two are bad, those two are the tail
     assert_eq!((s.bad_bytes, s.tail_bytes), (13, 2));
     assert_eq!(s.formats.len(), 1);
 }
 
-/// A reader that gives one byte at a time, to meet every buffer boundary.
 struct Dribble(Cursor<Vec<u8>>);
 
 impl Read for Dribble {
@@ -321,7 +305,6 @@ fn same_result_whatever_the_read_sizes() {
 
 #[test]
 fn a_file_larger_than_the_buffer() {
-    // 20 000 records of 15 bytes = 300 kB > the 256 KiB buffer
     let file = small_file(20_000);
     let s = summary_of(Cursor::new(file.clone()), Some(file.len() as u64)).unwrap();
     assert_eq!(s.records, 20_001);
@@ -370,24 +353,16 @@ fn gps_wall_clock() {
     let mut file = fmt_record(160, "GPS", gps, "TimeUS,GMS,GWk,Lat");
     file.extend(fmt_record(150, "TST", "QI", "TimeUS,Cnt"));
     file.extend(record(150, "QI", &[int(1_000_000), int(0)]));
-    // no GPS time yet: GWk = 0 must be ignored
     file.extend(record(
         160,
         gps,
         &[int(2_000_000), int(111), int(0), int(0)],
     ));
-    // GWk 2400, GMS 345 600 000 (4 days into the week), at TimeUS 5 000 000.
-    // GPS epoch 1980-01-06 = Unix 315 964 800 s.
-    // 2400 weeks * 604 800 s = 1 451 520 000 s; 345 600 000 ms = 345 600 s; leap seconds 18 s.
-    // Unix s at that record = 315 964 800 + 1 451 520 000 + 345 600 - 18 = 1 767 830 382
-    // (2026-01-07 23:59:42 UTC). The first TimeUS of the log is 1 000 000, 4 s earlier:
-    // start = 1 767 830 378 s = 1 767 830 378 000 ms.
     file.extend(record(
         160,
         gps,
         &[int(5_000_000), int(345_600_000), int(2400), int(0)],
     ));
-    // a later GPS record does not change the base
     file.extend(record(
         160,
         gps,
@@ -415,7 +390,7 @@ fn no_gps_time_without_a_week() {
 
 #[test]
 fn progress_and_cancellation() {
-    let file = small_file(60_000); // 900 kB
+    let file = small_file(60_000);
     let total = file.len() as u64;
     let mut reader = Reader::new(Cursor::new(file.clone()), Some(total));
     let mut reports = Vec::new();
@@ -464,8 +439,6 @@ fn summary_of_a_file_path() {
     assert!(summary(dir.join("missing.BIN")).is_err());
 }
 
-/// The eleven definitions of the firmware's table (`fw-core/src/dflog.rs`: names, formats, columns, type
-/// numbers), read back from records encoded here by plain `to_le_bytes`, independent of the helper above.
 #[test]
 fn firmware_table_cross_check() {
     let table: [(u8, &str, &str, &str); 11] = [
@@ -506,19 +479,16 @@ fn firmware_table_cross_check() {
         file.extend(fmt_record(id, name, format, columns));
     }
     let head = |t: u8| vec![0xA3u8, 0x95, t];
-    // PARM
     let mut r = head(129);
     r.extend(1_000_000u64.to_le_bytes());
     r.extend(pad("SYSID_THISMAV", 16));
     r.extend(1.0f32.to_le_bytes());
     r.extend(0.5f32.to_le_bytes());
     file.extend(r);
-    // MSG
     let mut r = head(130);
     r.extend(2_000_000u64.to_le_bytes());
     r.extend(pad("made-up text", 64));
     file.extend(r);
-    // IMU
     let mut r = head(131);
     r.extend(3_000_000u64.to_le_bytes());
     r.push(1);
@@ -526,14 +496,12 @@ fn firmware_table_cross_check() {
         r.extend(x.to_le_bytes());
     }
     file.extend(r);
-    // BARO: Temp is centi-degrees in an i16
     let mut r = head(132);
     r.extend(4_000_000u64.to_le_bytes());
     r.push(0);
     r.extend(101_325.0f32.to_le_bytes());
     r.extend(2150i16.to_le_bytes());
     file.extend(r);
-    // MAG
     let mut r = head(133);
     r.extend(5_000_000u64.to_le_bytes());
     r.push(0);
@@ -541,7 +509,6 @@ fn firmware_table_cross_check() {
         r.extend(x.to_le_bytes());
     }
     file.extend(r);
-    // GPS: made-up numbers only
     let mut r = head(134);
     r.extend(6_000_000u64.to_le_bytes());
     r.push(0);
@@ -556,21 +523,18 @@ fn firmware_table_cross_check() {
     r.extend(2.5f32.to_le_bytes());
     r.extend(90.0f32.to_le_bytes());
     file.extend(r);
-    // BAT
     let mut r = head(135);
     r.extend(7_000_000u64.to_le_bytes());
     r.push(0);
     r.extend(11.5f32.to_le_bytes());
     r.extend(0.75f32.to_le_bytes());
     file.extend(r);
-    // RCIN
     let mut r = head(136);
     r.extend(8_000_000u64.to_le_bytes());
     for c in 0..14u16 {
         r.extend((1000 + c * 10).to_le_bytes());
     }
     file.extend(r);
-    // DEV
     let mut r = head(137);
     r.extend(9_000_000u64.to_le_bytes());
     r.extend([5u8, 3, 2]);
@@ -581,7 +545,6 @@ fn firmware_table_cross_check() {
         r.extend(x.to_le_bytes());
     }
     file.extend(r);
-    // DSF
     let mut r = head(138);
     r.extend(10_000_000u64.to_le_bytes());
     r.extend(4u32.to_le_bytes());
@@ -595,7 +558,12 @@ fn firmware_table_cross_check() {
     for (id, name, format, columns) in table {
         let r = reader.next_record().unwrap().unwrap();
         assert_eq!(r.type_name(), "FMT");
-        assert_eq!(r.get("Type"), Some(Value::Number(f64::from(id))));
+        assert_eq!(
+            r.get("Type"),
+            Some(Value::Number {
+                value_meas: f64::from(id)
+            })
+        );
         assert_eq!(r.get("Name"), Some(Value::Text(name.into())));
         assert_eq!(r.get("Format"), Some(Value::Text(format.into())));
         assert_eq!(r.get("Columns"), Some(Value::Text(columns.into())));
@@ -608,49 +576,49 @@ fn firmware_table_cross_check() {
     let r = next(&mut reader, "PARM");
     assert_eq!(r.time_us(), Some(1_000_000));
     assert_eq!(r.get("Name"), Some(Value::Text("SYSID_THISMAV".into())));
-    assert_eq!(r.number_of("Value"), Some(1.0));
-    assert_eq!(r.number_of("Default"), Some(0.5));
+    assert_eq!(r.number_of_meas("Value"), Some(1.0));
+    assert_eq!(r.number_of_meas("Default"), Some(0.5));
     let r = next(&mut reader, "MSG");
     assert_eq!(r.time_us(), Some(2_000_000));
     assert_eq!(r.get("Message"), Some(Value::Text("made-up text".into())));
     let r = next(&mut reader, "IMU");
-    assert_eq!(r.number_of("I"), Some(1.0));
+    assert_eq!(r.number_of_meas("I"), Some(1.0));
     let vals: Vec<_> = ["GyrX", "GyrY", "GyrZ", "AccX", "AccY", "AccZ", "T"]
         .iter()
-        .map(|c| r.number_of(c).unwrap())
+        .map(|c| r.number_of_meas(c).unwrap())
         .collect();
     assert_eq!(vals, [0.25, -0.5, 1.0, 0.0, 0.0, 9.5, 21.5]);
     let r = next(&mut reader, "BARO");
-    assert_eq!(r.number_of("Press"), Some(101_325.0));
-    near(r.number_of("Temp").unwrap(), 21.5);
+    assert_eq!(r.number_of_meas("Press"), Some(101_325.0));
+    near(r.number_of_meas("Temp").unwrap(), 21.5);
     let r = next(&mut reader, "MAG");
     assert_eq!(
         [
-            r.number_of("MagX"),
-            r.number_of("MagY"),
-            r.number_of("MagZ")
+            r.number_of_meas("MagX"),
+            r.number_of_meas("MagY"),
+            r.number_of_meas("MagZ")
         ],
         [Some(100.0), Some(-200.0), Some(300.0)]
     );
     let r = next(&mut reader, "GPS");
     assert_eq!(r.time_us(), Some(6_000_000));
-    assert_eq!(r.number_of("Status"), Some(3.0));
-    assert_eq!(r.number_of("GMS"), Some(12_345.0));
-    assert_eq!(r.number_of("GWk"), Some(2400.0));
-    assert_eq!(r.number_of("NSats"), Some(9.0));
-    near(r.number_of("HDop").unwrap(), 1.2);
-    near(r.number_of("Lat").unwrap(), 10.0);
-    near(r.number_of("Lng").unwrap(), -20.0);
-    near(r.number_of("Alt").unwrap(), 123.45);
-    assert_eq!(r.number_of("Spd"), Some(2.5));
-    assert_eq!(r.number_of("GCrs"), Some(90.0));
+    assert_eq!(r.number_of_meas("Status"), Some(3.0));
+    assert_eq!(r.number_of_meas("GMS"), Some(12_345.0));
+    assert_eq!(r.number_of_meas("GWk"), Some(2400.0));
+    assert_eq!(r.number_of_meas("NSats"), Some(9.0));
+    near(r.number_of_meas("HDop").unwrap(), 1.2);
+    near(r.number_of_meas("Lat").unwrap(), 10.0);
+    near(r.number_of_meas("Lng").unwrap(), -20.0);
+    near(r.number_of_meas("Alt").unwrap(), 123.45);
+    assert_eq!(r.number_of_meas("Spd"), Some(2.5));
+    assert_eq!(r.number_of_meas("GCrs"), Some(90.0));
     let r = next(&mut reader, "BAT");
-    assert_eq!(r.number_of("Volt"), Some(11.5));
-    assert_eq!(r.number_of("Curr"), Some(0.75));
+    assert_eq!(r.number_of_meas("Volt"), Some(11.5));
+    assert_eq!(r.number_of_meas("Curr"), Some(0.75));
     let r = next(&mut reader, "RCIN");
     for c in 0..14 {
         assert_eq!(
-            r.number_of(&format!("C{}", c + 1)),
+            r.number_of_meas(&format!("C{}", c + 1)),
             Some(f64::from(1000 + c * 10))
         );
     }
@@ -659,21 +627,18 @@ fn firmware_table_cross_check() {
         [
             "Id", "State", "Err", "Smp", "Errs", "TOs", "Rec", "Att", "Ovf"
         ]
-        .map(|c| r.number_of(c).unwrap()),
+        .map(|c| r.number_of_meas(c).unwrap()),
         [5.0, 3.0, 2.0, 1000.0, 7.0, 8.0, 1.0, 2.0, 3.0]
     );
     let r = next(&mut reader, "DSF");
     assert_eq!(
-        ["Dp", "Blk", "Bytes", "FMn", "FMx", "FAv"].map(|c| r.number_of(c).unwrap()),
+        ["Dp", "Blk", "Bytes", "FMn", "FMx", "FAv"].map(|c| r.number_of_meas(c).unwrap()),
         [4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
     );
     assert!(reader.next_record().unwrap().is_none());
     assert_eq!((reader.bad_bytes(), reader.tail_bytes()), (0, 0));
 }
 
-/// Real log from the path in `MARV_BIN`; prints counts only (records, events per source, intervals of
-/// `BAT.Volt < 1`, rows of an export of `IMU,BARO` at 5 Hz), never a field value or a text.
-/// `MARV_BIN=/path/file.BIN cargo test -p gcs-dflog --release -- --ignored --nocapture`
 #[test]
 #[ignore = "needs a real log: set MARV_BIN"]
 fn real_log_counts() {
@@ -688,7 +653,6 @@ fn real_log_counts() {
     println!("bad_bytes {}", s.bad_bytes);
     println!("tail_bytes {}", s.tail_bytes);
     println!("has_wall_clock {}", s.time_base_unix_us.is_some());
-    // counts only: never an event text, never a field value
     let events = crate::events(&path).unwrap();
     for source in crate::EventSource::ALL {
         let n = events.iter().filter(|e| e.source == source).count();
@@ -713,7 +677,6 @@ fn real_log_counts() {
         }
         Err(e) => println!("BAT.Volt < 1 does not bind: {e}"),
     }
-    // counts only: IMU and BARO at 5 Hz into a folder that is deleted again
     let folder = std::env::temp_dir().join(format!("gcs-dflog-real-export-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let types = vec!["IMU".to_owned(), "BARO".to_owned()];
@@ -736,8 +699,6 @@ fn real_log_counts() {
     }
 }
 
-/// Time one summary pass over a synthetic file of about 100 MB. Reported, not asserted.
-/// `MARV_PERF=dir cargo test -p gcs-dflog --release -- --ignored --nocapture synthetic_100mb`
 #[test]
 #[ignore = "timing only: set MARV_PERF to a directory"]
 fn synthetic_100mb() {

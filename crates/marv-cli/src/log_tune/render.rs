@@ -1,17 +1,14 @@
-//! The text and the JSON document of a tuning analysis. Both are written from the same `TuneReport`.
-
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
 use super::analysis::{
-    AXES, AxisReport, F3, Frf, FrfResult, HfStats, Noise, SAT_BITS, SpanReport, TermStats, Terms,
-    TuneReport,
+    AXES, AxisReport, EventSize, F3, Frf, FrfResult, GainChange, HfStats, ImpliedKp, Noise,
+    SAT_BITS, SpanReport, SumCheck, TermStats, Terms, TuneReport,
 };
 use super::events::Stat;
 use super::settings::{Id, Settings};
 
-/// Bump when a key of the JSON document is removed or changes meaning.
 pub const SCHEMA: u32 = 1;
 
 pub const NEEDS_FIRMWARE: &str = "needs the PIDT and NTCH records, written by the firmware that carries the tuning log records \
@@ -49,9 +46,9 @@ fn stat(st: &Option<Stat>, scale: f64, dec: usize, unit: &str) -> String {
         None => "not available".to_string(),
         Some(s) => format!(
             "median {:.dec$}{unit} (range {:.dec$} to {:.dec$}{unit}, n = {})",
-            s.median * scale,
-            s.min * scale,
-            s.max * scale,
+            s.median_meas * scale,
+            s.min_meas * scale,
+            s.max_meas * scale,
             s.n
         ),
     }
@@ -139,11 +136,11 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
         }
     );
     let _ = writeln!(s, "1. Context");
-    if sp.window_s.0 != sp.start_s || sp.window_s.1 != sp.end_s {
+    if sp.window_start_s != sp.start_s || sp.window_end_s != sp.end_s {
         let _ = writeln!(
             s,
             "  inside the window: {:.3} s to {:.3} s",
-            sp.window_s.0, sp.window_s.1
+            sp.window_start_s, sp.window_end_s
         );
     }
     let _ = writeln!(
@@ -153,7 +150,7 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
         match (sp.airborne_known, sp.thrust_ref_n) {
             (true, Some(t)) => format!(
                 " (DMD.Thr at or above {} of the span's 90th percentile, {t:.2} N; the log holds no mass, so a ground-only span cannot be told apart: check this thrust)",
-                st.get(Id::AirborneFrac)
+                st.get_meas(Id::AirborneFrac)
             ),
             _ =>
                 " (no DMD records: the armed span is used whole, airborne not decided)".to_string(),
@@ -205,7 +202,11 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
                 names
                     .iter()
                     .map(|n| {
-                        let v = g.values.iter().find(|(k, _)| k == n).and_then(|x| x.1);
+                        let v = g
+                            .values
+                            .iter()
+                            .find(|x| x.name == *n)
+                            .and_then(|x| x.value_meas);
                         format!(
                             "{n} = {}",
                             v.map_or("not logged".to_string(), |v| format!("{v}"))
@@ -245,7 +246,12 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
                 line(&["ATC_RAT_YAW_P", "ATC_RAT_YAW_I", "ATC_RAT_YAW_IMAX"])
             );
             let _ = writeln!(s, "    D filter: {}", line(&["ATC_RAT_FLTD"]));
-            for (n, t, v) in &g.changed_during {
+            for GainChange {
+                name: n,
+                at_s: t,
+                value_meas: v,
+            } in &g.changed_during
+            {
                 let _ = writeln!(
                     s,
                     "    note: {n} was written as {v} at {t:.3} s, inside the span (it takes effect at the next arming)"
@@ -261,7 +267,7 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
                 "NTCH.On set in {:.1} % of the airborne steps",
                 100.0 * f
             )),
-        sp.notch_param.map_or(
+        sp.notch_param_meas.map_or(
             "notch always on (no RPM_NOTCH_EN in this log)".to_string(),
             |v| format!("RPM_NOTCH_EN = {v} (PARM at or before the arming step)")
         )
@@ -284,7 +290,7 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             let _ = writeln!(
                 s,
                 "    step spacing: median {:.0} us, largest {} us over {} steps; {} spacings above GAP_FACTOR x median",
-                g.median_us, g.max_us, g.steps, g.gaps
+                g.median_meas, g.max_us, g.steps, g.gaps
             );
         }
         None => {
@@ -304,10 +310,10 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
                 s,
                 "  demand saturation (DMD.Sat over {} airborne records): any bit {:.2} %; {}",
                 sat.records,
-                100.0 * sat.any,
+                100.0 * sat.any_frac,
                 SAT_BITS
                     .iter()
-                    .zip(sat.bits)
+                    .zip(sat.bits_frac)
                     .map(|(n, f)| format!("{n} {:.2} %", 100.0 * f))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -320,7 +326,6 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             );
         }
     }
-    // 2 and 3
     let _ = writeln!(
         s,
         "\n2. Excitation found (events: |target| leaves the quiet band and returns)"
@@ -341,7 +346,13 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
                 ex.short_tail,
                 ex.saturated
             );
-            for (t, peak, dur, lobes) in &ax.sizes {
+            for EventSize {
+                start_s: t,
+                peak_rads: peak,
+                excursion_s: dur,
+                lobes,
+            } in &ax.sizes
+            {
                 let _ = writeln!(
                     s,
                     "      at {t:.2} s: peak {peak:+.3} rad/s ({:+.1} deg/s), excursion {dur:.2} s, {lobes} lobe(s)",
@@ -378,8 +389,8 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             let _ = writeln!(
                 s,
                 "    rise time ({}-{} % of the achieved peak, first lobe): {}",
-                100.0 * st.get(Id::RiseLo),
-                100.0 * st.get(Id::RiseHi),
+                100.0 * st.get_meas(Id::RiseLo),
+                100.0 * st.get_meas(Id::RiseHi),
                 stat(&rs.rise_s, 1e3, 1, " ms")
             );
             let _ = writeln!(
@@ -413,12 +424,11 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             let _ = writeln!(s, "  {name}: not made: {why}");
         }
     }
-    // 4
     let _ = writeln!(
         s,
         "\n4. Frequency response of the achieved rate over the rate target (H1 = Sxy / Sxx, Welch {} samples, Hann, 50 % overlap, linear detrend; shown only where coherence >= {})",
         st.count(Id::FrfSeg),
-        st.get(Id::Coherence)
+        st.get_meas(Id::Coherence)
     );
     if !(r.has_pidt && r.has_ntch) {
         let _ = writeln!(s, "  not made: {NEEDS_FIRMWARE}; {}.", which_missing(r));
@@ -432,7 +442,6 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             None => {}
         }
     }
-    // 5
     let _ = writeln!(s, "\n5. Controller terms (torques, N.m)");
     if !r.has_pidt {
         let _ = writeln!(
@@ -451,10 +460,10 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             let _ = writeln!(
                 s,
                 "  fraction of airborne time with the demand saturated (DMD.Sat, from the DMD records): any bit {:.2} %; per bit {}",
-                100.0 * sat.any,
+                100.0 * sat.any_frac,
                 SAT_BITS
                     .iter()
-                    .zip(sat.bits)
+                    .zip(sat.bits_frac)
                     .map(|(n, f)| format!("{n} {:.2} %", 100.0 * f))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -464,7 +473,6 @@ fn span_text(s: &mut String, sp: &SpanReport, r: &TuneReport, st: &Settings) {
             let _ = writeln!(s, "  saturation fraction: no DMD records");
         }
     }
-    // 6
     let _ = writeln!(
         s,
         "\n6. Gyro noise (NTCH G over the whole airborne time; the hover-like runs too when long enough) against the rotor fundamentals (NTCH F0..F3)"
@@ -509,10 +517,10 @@ fn frf_text(s: &mut String, name: &str, f: &FrfResult) {
         s,
         "  {name}: {} segments (about {:.0} s), bin {:.3} Hz, {} coherent bins; reference gain {}",
         f.segments,
-        f.seconds,
-        f.df,
+        f.duration_s,
+        f.df_hz,
         f.coherent_bins,
-        f.ref_gain_db
+        f.ref_gain_db_meas
             .map_or("not found".to_string(), |g| format!("{g:.1} dB"))
     );
     for row in &f.rows {
@@ -520,21 +528,21 @@ fn frf_text(s: &mut String, name: &str, f: &FrfResult) {
             let _ = writeln!(
                 s,
                 "      {:6.2} Hz: gain {:+6.1} dB, phase {:+7.1} deg, coherence {:.2}",
-                row.f_hz, row.gain_db, row.phase_deg, row.coherence
+                row.f_hz, row.gain_db_meas, row.phase_deg, row.coherence_ratio
             );
         } else {
             let _ = writeln!(
                 s,
                 "      {:6.2} Hz: insufficient excitation (coherence {:.2})",
-                row.f_hz, row.coherence
+                row.f_hz, row.coherence_ratio
             );
         }
     }
     match &f.f3 {
         Ok(F3 {
-            hz,
+            freq_hz: hz,
             phase_lag_deg,
-            gain_err,
+            gain_err_ratio: gain_err,
         }) => {
             let _ = writeln!(
                 s,
@@ -549,7 +557,6 @@ fn frf_text(s: &mut String, name: &str, f: &FrfResult) {
     }
 }
 
-/// A mean that rounds to zero prints as 0, not -0.
 fn z(v: f64) -> f64 {
     if v.abs() < 5e-5 { 0.0 } else { v }
 }
@@ -560,11 +567,11 @@ fn term_line(label: &str, t: &Option<TermStats>) -> String {
         Some(t) => format!(
             "{label} ({} steps, {:.1} s): rms P {:.4}, I {:.4}, D {:.4}; mean I (trim) {:.4}",
             t.steps,
-            t.seconds,
-            t.rms_p,
-            t.rms_i,
-            t.rms_d,
-            z(t.mean_i)
+            t.duration_s,
+            t.rms_p_nm,
+            t.rms_i_nm,
+            t.rms_d_nm,
+            z(t.mean_i_nm)
         ),
     }
 }
@@ -580,18 +587,18 @@ fn terms_text(s: &mut String, name: &str, t: &Terms, ax: &AxisReport, st: &Setti
     let hf_line = |h: &HfStats, what: &str| {
         format!(
             "D torque above {} Hz: {:.4} N.m rms; P term above {} Hz: {:.4} N.m rms; D over P {} ({what}, {} segments of {} samples, about {:.0} s)",
-            st.get(Id::HfSplit),
-            h.rms_d,
-            st.get(Id::HfSplit),
-            h.rms_p,
-            if h.rms_p > 0.0 {
-                format!("{:.1}", h.rms_d / h.rms_p)
+            st.get_meas(Id::HfSplit),
+            h.rms_d_nm,
+            st.get_meas(Id::HfSplit),
+            h.rms_p_nm,
+            if h.rms_p_nm > 0.0 {
+                format!("{:.1}", h.rms_d_nm / h.rms_p_nm)
             } else {
                 "undefined (P is 0)".to_string()
             },
             h.segments,
             st.count(Id::NoiseSeg),
-            h.seconds
+            h.duration_s
         )
     };
     match &t.hf {
@@ -602,7 +609,7 @@ fn terms_text(s: &mut String, name: &str, t: &Terms, ax: &AxisReport, st: &Setti
             let _ = writeln!(
                 s,
                 "    D torque above {} Hz: not made: {why}",
-                st.get(Id::HfSplit)
+                st.get_meas(Id::HfSplit)
             );
         }
     }
@@ -616,13 +623,21 @@ fn terms_text(s: &mut String, name: &str, t: &Terms, ax: &AxisReport, st: &Setti
             100.0 * f
         );
     }
-    if let Some((n, max)) = t.sum_check {
+    if let Some(SumCheck {
+        steps: n,
+        max_err_nm: max,
+    }) = t.sum_check
+    {
         let _ = writeln!(
             s,
             "    check: |P + I + D - DMD torque| is at most {max:.2e} N.m over {n} accepted, unsaturated steps"
         );
     }
-    if let Some((kp, n)) = t.implied_kp {
+    if let Some(ImpliedKp {
+        kp_nm_per_rads: kp,
+        steps: n,
+    }) = t.implied_kp
+    {
         let _ = writeln!(
             s,
             "    check: least-squares P over (target - achieved) = {kp:.4} N.m/(rad/s) over {n} airborne steps"
@@ -636,19 +651,19 @@ fn noise_text(s: &mut String, n: &Noise, st: &Settings, what: &str) {
         "  {what} data used: {} segments of {} samples (about {:.0} s), bin {:.3} Hz; peaks: the {} highest local maxima from {} Hz, at least {} Hz apart; rms = the band of +-{} bins",
         n.segments,
         st.count(Id::NoiseSeg),
-        n.seconds,
-        n.df,
+        n.duration_s,
+        n.df_hz,
         st.count(Id::Peaks),
-        st.get(Id::PeakMinHz),
-        st.get(Id::PeakSepHz),
+        st.get_meas(Id::PeakMinHz),
+        st.get_meas(Id::PeakSepHz),
         st.count(Id::PeakHalfBins)
     );
     for r in &n.rotors {
         let range = match (r.lo_hz, r.hi_hz) {
             (Some(lo), Some(hi)) => format!(
                 "f1 {lo:.1} to {hi:.1} Hz (percentiles {} and {}), 2nd {:.0}-{:.0}, 3rd {:.0}-{:.0} Hz",
-                st.get(Id::RotorPct),
-                100.0 - st.get(Id::RotorPct),
+                st.get_meas(Id::RotorPct),
+                100.0 - st.get_meas(Id::RotorPct),
                 2.0 * lo,
                 2.0 * hi,
                 3.0 * lo,
@@ -668,8 +683,8 @@ fn noise_text(s: &mut String, n: &Noise, st: &Settings, what: &str) {
         let _ = writeln!(
             s,
             "  gyro {name}: rms above {} Hz {:.4} rad/s; peaks:",
-            st.get(Id::HfSplit),
-            ax.rms_above
+            st.get_meas(Id::HfSplit),
+            ax.rms_above_meas
         );
         for p in &ax.peaks {
             let m: Vec<String> = p
@@ -689,8 +704,8 @@ fn noise_text(s: &mut String, n: &Noise, st: &Settings, what: &str) {
             let _ = writeln!(
                 s,
                 "      {:7.2} Hz  {:.4} rad/s rms  {}",
-                p.hz,
-                p.rms,
+                p.freq_hz,
+                p.rms_meas,
                 if m.is_empty() {
                     "inside no rotor harmonic range".to_string()
                 } else {
@@ -701,8 +716,6 @@ fn noise_text(s: &mut String, n: &Noise, st: &Settings, what: &str) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-
 fn jn(v: Option<f64>) -> Value {
     v.filter(|x| x.is_finite())
         .map_or(Value::Null, |x| json!(x))
@@ -711,7 +724,7 @@ fn jn(v: Option<f64>) -> Value {
 fn jstat(s: &Option<Stat>) -> Value {
     match s {
         None => Value::Null,
-        Some(s) => json!({"n": s.n, "median": s.median, "min": s.min, "max": s.max}),
+        Some(s) => json!({"n": s.n, "median": s.median_meas, "min": s.min_meas, "max": s.max_meas}),
     }
 }
 
@@ -758,7 +771,7 @@ fn span_json(sp: &SpanReport, r: &TuneReport) -> Value {
             "end_s": sp.end_s,
             "duration_s": sp.end_s - sp.start_s,
             "open_at_end": sp.open_at_end,
-            "window_s": [sp.window_s.0, sp.window_s.1],
+            "window_s": [sp.window_start_s, sp.window_end_s],
             "airborne_s": sp.airborne_s,
             "airborne_decided": sp.airborne_known,
             "airborne_reference_thrust_n": sp.thrust_ref_n,
@@ -770,22 +783,22 @@ fn span_json(sp: &SpanReport, r: &TuneReport) -> Value {
                 Some(g) => json!({
                     "logged": true,
                     "at_s": g.at_s,
-                    "values": g.values.iter().map(|(k, v)| json!({"name": k, "value": jn(*v)})).collect::<Vec<_>>(),
-                    "changed_during_span": g.changed_during.iter().map(|(n, t, v)| json!({"name": n, "at_s": t, "value": v})).collect::<Vec<_>>(),
+                    "values": g.values.iter().map(|g| json!({"name": g.name, "value": jn(g.value_meas)})).collect::<Vec<_>>(),
+                    "changed_during_span": g.changed_during.iter().map(|c| json!({"name": c.name, "at_s": c.at_s, "value": c.value_meas})).collect::<Vec<_>>(),
                 }),
             },
-            "notch": {"ntch_on_fraction": jn(sp.notch_on_frac), "rpm_notch_en": jn(Some(sp.notch_param.unwrap_or(1.0)))},
+            "notch": {"ntch_on_fraction": jn(sp.notch_on_frac), "rpm_notch_en": jn(Some(sp.notch_param_meas.unwrap_or(1.0)))},
             "health": {
                 "fds_dropped": sp.fds.as_ref().map(|d| json!({"total": d.total, "within_span": d.within})),
                 "dsf_dropped": sp.dsf.as_ref().map(|d| json!({"total": d.total, "within_span": d.within})),
-                "steps": sp.gaps.as_ref().map(|g| json!({"count": g.steps, "median_spacing_us": g.median_us, "max_spacing_us": g.max_us, "gaps": g.gaps})),
+                "steps": sp.gaps.as_ref().map(|g| json!({"count": g.steps, "median_spacing_us": g.median_meas, "max_spacing_us": g.max_us, "gaps": g.gaps})),
                 "step_rate_hz": jn(sp.fs_hz),
                 "airborne_runs": sp.chunks,
             },
             "saturation": sp.saturation.as_ref().map(|s| json!({
                 "records": s.records,
-                "any": s.any,
-                "bits": SAT_BITS.iter().zip(s.bits).map(|(n, f)| json!({"bit": n, "fraction": f})).collect::<Vec<_>>(),
+                "any": s.any_frac,
+                "bits": SAT_BITS.iter().zip(s.bits_frac).map(|(n, f)| json!({"bit": n, "fraction": f})).collect::<Vec<_>>(),
             })),
         },
         "needs_newer_firmware": needs,
@@ -810,7 +823,7 @@ fn axis_json(name: &str, ax: &AxisReport) -> Value {
             "excursions": e.excursions,
             "usable": e.usable,
             "rejected": {"too_small": e.too_small, "no_pre_quiet": e.no_pre_quiet, "short_tail": e.short_tail, "saturated": e.saturated},
-            "events": ax.sizes.iter().map(|(t, p, d, l)| json!({"start_s": t, "peak_rads": p, "excursion_s": d, "lobes": l})).collect::<Vec<_>>(),
+            "events": ax.sizes.iter().map(|e| json!({"start_s": e.start_s, "peak_rads": e.peak_rads, "excursion_s": e.excursion_s, "lobes": e.lobes})).collect::<Vec<_>>(),
         })),
         "response": match (&ax.response, &ax.response_skipped) {
             (Some(r), _) => json!({
@@ -843,16 +856,16 @@ fn axis_json(name: &str, ax: &AxisReport) -> Value {
             Some(Frf::Done(f)) => json!({
                 "made": true,
                 "segments": f.segments,
-                "bin_hz": f.df,
+                "bin_hz": f.df_hz,
                 "coherent_bins": f.coherent_bins,
-                "reference_gain_db": jn(f.ref_gain_db),
+                "reference_gain_db": jn(f.ref_gain_db_meas),
                 "rows": f.rows.iter().map(|w| if w.coherent {
-                    json!({"hz": w.f_hz, "coherence": w.coherence, "gain_db": w.gain_db, "phase_deg": w.phase_deg})
+                    json!({"hz": w.f_hz, "coherence": w.coherence_ratio, "gain_db": w.gain_db_meas, "phase_deg": w.phase_deg})
                 } else {
-                    json!({"hz": w.f_hz, "coherence": w.coherence, "insufficient_excitation": true})
+                    json!({"hz": w.f_hz, "coherence": w.coherence_ratio, "insufficient_excitation": true})
                 }).collect::<Vec<_>>(),
                 "bandwidth_3db": match &f.f3 {
-                    Ok(b) => json!({"found": true, "hz": b.hz, "phase_lag_deg": b.phase_lag_deg, "gain_error_1sigma": b.gain_err}),
+                    Ok(b) => json!({"found": true, "hz": b.freq_hz, "phase_lag_deg": b.phase_lag_deg, "gain_error_1sigma": b.gain_err_ratio}),
                     Err(why) => json!({"found": false, "reason": why}),
                 },
             }),
@@ -861,35 +874,35 @@ fn axis_json(name: &str, ax: &AxisReport) -> Value {
             "hover_like": t.hover.as_ref().map(terms_json),
             "events": t.events.as_ref().map(terms_json),
             "above_split": match &t.hf {
-                Ok(h) => json!({"made": true, "rms_d_nm": h.rms_d, "rms_p_nm": h.rms_p, "segments": h.segments}),
+                Ok(h) => json!({"made": true, "rms_d_nm": h.rms_d_nm, "rms_p_nm": h.rms_p_nm, "segments": h.segments}),
                 Err(why) => json!({"made": false, "reason": why}),
             },
-            "above_split_hover_like": t.hf_hover.as_ref().map(|h| json!({"rms_d_nm": h.rms_d, "rms_p_nm": h.rms_p, "segments": h.segments})),
-            "sum_check": t.sum_check.map(|(n, m)| json!({"steps": n, "max_abs_nm": m})),
-            "implied_kp": t.implied_kp.map(|(k, n)| json!({"value": k, "steps": n})),
+            "above_split_hover_like": t.hf_hover.as_ref().map(|h| json!({"rms_d_nm": h.rms_d_nm, "rms_p_nm": h.rms_p_nm, "segments": h.segments})),
+            "sum_check": t.sum_check.map(|c| json!({"steps": c.steps, "max_abs_nm": c.max_err_nm})),
+            "implied_kp": t.implied_kp.map(|k| json!({"value": k.kp_nm_per_rads, "steps": k.steps})),
             "demand_saturated_fraction": jn(ax.sat_axis_frac),
         })),
     })
 }
 
 fn terms_json(t: &TermStats) -> Value {
-    json!({"steps": t.steps, "seconds": t.seconds, "rms_p_nm": t.rms_p, "rms_i_nm": t.rms_i, "rms_d_nm": t.rms_d, "mean_i_nm": t.mean_i})
+    json!({"steps": t.steps, "seconds": t.duration_s, "rms_p_nm": t.rms_p_nm, "rms_i_nm": t.rms_i_nm, "rms_d_nm": t.rms_d_nm, "mean_i_nm": t.mean_i_nm})
 }
 
 fn noise_json(n: &Noise) -> Value {
     json!({
         "made": true,
-        "seconds": n.seconds,
+        "seconds": n.duration_s,
         "segments": n.segments,
-        "bin_hz": n.df,
+        "bin_hz": n.df_hz,
         "rotors": n.rotors.iter().map(|r| json!({
             "line": r.line, "name": line_name(r.line), "valid_fraction": r.valid_frac, "f1_lo_hz": jn(r.lo_hz), "f1_hi_hz": jn(r.hi_hz),
         })).collect::<Vec<_>>(),
         "axes": AXES.iter().enumerate().map(|(a, name)| json!({
             "axis": name,
-            "rms_above_split": n.axes[a].rms_above,
+            "rms_above_split": n.axes[a].rms_above_meas,
             "peaks": n.axes[a].peaks.iter().map(|p| json!({
-                "hz": p.hz, "rms": p.rms,
+                "hz": p.freq_hz, "rms": p.rms_meas,
                 "rotor_matches": p.matches.iter().map(|m| json!({"line": m.line, "harmonic": m.harmonic, "lo_hz": m.lo_hz, "hi_hz": m.hi_hz, "folded": m.folded})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),

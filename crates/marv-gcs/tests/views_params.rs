@@ -1,5 +1,3 @@
-//! The Parameters view drawn by egui_kittest, no window, over a table built by hand.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,7 +22,6 @@ fn param(name: &str, index: u16, kind: ParamType, raw: [u8; 4]) -> Param {
     }
 }
 
-/// Five parameters in two groups, with one more without an underscore.
 fn complete_table() -> ParamTable {
     let list = [
         param("AAA_ONE", 0, ParamType::U8, [5, 0, 0, 0]),
@@ -64,7 +61,6 @@ fn harness(table: ParamTable, now: Option<Duration>) -> (Harness<'static>, Comma
     harness_access(table, now, Access::Configure)
 }
 
-/// Open the groups of `complete_table` that are shown (they start closed).
 fn open_groups(harness: &mut Harness<'static>) {
     for title in ["AAA (3)", "BBB (2)", "(other) (1)"] {
         if let Some(header) = harness.query_by_label(title) {
@@ -173,8 +169,6 @@ fn names_are_visible_and_search_filters_them() {
     assert!(h.query_by_label("LONER").is_none());
 }
 
-/// Names of three scopes: two groups of the flight controller (with `LOG_BACKEND_TYPE` and one name
-/// without an underscore), the RC controller with `RC10` after `RC2`, and nothing for the ESC.
 fn scoped_table() -> ParamTable {
     let mut table = ParamTable {
         fetch: FetchStatus::Complete,
@@ -326,7 +320,6 @@ fn a_valid_edit_is_written_once_in_the_parameters_own_type() {
             other => panic!("unexpected command {other:?}"),
         }
     }
-    // The sent edit stays until the table shows the new value, but it is not sent twice.
     h.get_by_label("edited");
     h.get_by_label("Write changes (0)");
 }
@@ -434,7 +427,6 @@ fn a_sent_edit_clears_when_the_table_shows_the_value_and_stays_when_refused() {
 
 type SharedView = Rc<RefCell<Box<dyn View>>>;
 
-/// The Parameters view kept outside the harness, so the test can call `session_changed` on it.
 fn shared_harness(table: ParamTable) -> (Harness<'static>, Commands, SharedView) {
     let commands: Commands = Rc::default();
     let sink = commands.clone();

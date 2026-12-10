@@ -1,10 +1,3 @@
-//! The Log tab's section "Review a log file": a DataFlash `.BIN` log read with `gcs-dflog`.
-//!
-//! Opening a file runs two passes in sequence on one std thread (the summary, then the events); Find and
-//! Export are one pass each on a thread of their own. A pass reports its progress through atomics, stops when
-//! its cancel flag is set, and hands its result back through a channel the UI polls once per frame; the UI
-//! thread never reads the file. The section works on a local file only: it sends nothing to the vehicle.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,10 +19,8 @@ const MIB: f64 = 1_048_576.0;
 const TABLE_HEIGHT: f32 = 240.0;
 const ROW_HEIGHT: f32 = 20.0;
 const REPAINT_WHILE_RUNNING: Duration = Duration::from_millis(100);
-/// The listing of the log folder is read again when it is older than this and the drop-down is open.
 const LISTING_AGE: Duration = Duration::from_secs(1);
 
-/// What a worker reports: its result, `None` when it was cancelled, or why it failed.
 type Outcome<T> = Result<Option<T>, String>;
 
 #[derive(Default)]
@@ -40,7 +31,6 @@ struct Shared {
     cancel: AtomicBool,
 }
 
-/// What a worker sees of its job: where to report progress and whether to stop.
 struct Pass {
     shared: Arc<Shared>,
 }
@@ -64,7 +54,6 @@ impl Pass {
     }
 }
 
-/// A pass running on its own thread. Dropping the job cancels it and forgets its result.
 struct Job<T> {
     shared: Arc<Shared>,
     rx: Receiver<Outcome<T>>,
@@ -101,7 +90,6 @@ impl<T> Job<T> {
         self.shared.cancel.load(Ordering::Relaxed)
     }
 
-    /// The result once there is one.
     fn poll(&self) -> Option<Outcome<T>> {
         match self.rx.try_recv() {
             Ok(outcome) => Some(outcome),
@@ -146,7 +134,6 @@ impl<T> Drop for Job<T> {
     }
 }
 
-/// A progress bar and Cancel; true when Cancel was clicked.
 fn progress_row<T>(ui: &mut egui::Ui, job: &Job<T>, names: &[&str]) -> bool {
     ui.horizontal(|ui| {
         ui.add(
@@ -160,7 +147,6 @@ fn progress_row<T>(ui: &mut egui::Ui, job: &Job<T>, names: &[&str]) -> bool {
     .inner
 }
 
-/// What opening a file found.
 struct Opened {
     path: PathBuf,
     name: String,
@@ -174,7 +160,6 @@ fn read_error(path: &Path, e: &std::io::Error) -> String {
     format!("cannot read {}: {e}", path.display())
 }
 
-/// The two passes of opening: the summary, then the events.
 fn open_pass(path: &Path, pass: &Pass) -> Outcome<OpenResult> {
     pass.stage(0);
     let mut reader = Reader::open(path).map_err(|e| read_error(path, &e))?;
@@ -195,7 +180,6 @@ fn open_pass(path: &Path, pass: &Pass) -> Outcome<OpenResult> {
 
 const OPEN_STAGES: [&str; 2] = ["summary", "events"];
 
-/// The `.BIN` files of a folder, newest first.
 fn bin_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -234,7 +218,6 @@ impl Listing {
     }
 }
 
-/// Which sources of the events table are hidden, and the rows that remain.
 #[derive(Default)]
 struct EventsView {
     hidden: [bool; EventSource::ALL.len()],
@@ -244,7 +227,6 @@ struct EventsView {
 #[derive(Default)]
 struct FindPart {
     text: String,
-    /// Why the condition was not run: its position and reason.
     error: Option<String>,
     job: Option<Job<Found>>,
     fields: Vec<String>,
@@ -260,49 +242,38 @@ enum ExportResult {
 
 #[derive(Default)]
 struct ExportPart {
-    /// One flag per entry of the summary's `counts`.
     chosen: Vec<bool>,
     rate_text: String,
     cond_text: String,
-    /// Why the export was not started.
     error: Option<String>,
     folder: String,
     job: Option<Job<Result<Export, ExportError>>>,
     result: Option<ExportResult>,
 }
 
-/// The section's state: the opened file, the passes in flight and what the user typed.
 #[derive(Default)]
 pub struct Review {
     path_text: String,
     listing: Listing,
-    /// The file being opened and its passes.
     opening: Option<(PathBuf, Job<OpenResult>)>,
     open_error: Option<String>,
     opened: Option<Opened>,
     events: EventsView,
     find: FindPart,
     export: ExportPart,
-    /// The folder of the drop-down was listed once.
     started: bool,
-    /// The file picker's answer, while its dialog is open (it runs on a thread of its own).
     browsing: Option<Receiver<Option<PathBuf>>>,
-    /// Why the picker could not be used.
     browse_error: Option<String>,
 }
 
-/// The one-line reason shown when the desktop's file picker cannot be reached.
 const NO_PICKER: &str =
     "The desktop file picker is not available (no desktop portal): type the path instead";
 
-/// Whether a D-Bus session bus can be reached; the portal's file picker is a service on it.
 fn session_bus_present() -> bool {
     std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
         || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| Path::new(&d).join("bus").exists())
 }
 
-/// The file picker on its own thread: the desktop's dialog, in `dir`, showing `.BIN` files (any case) first
-/// and all files as the other choice. A thread that dies (no libdbus) closes the channel without an answer.
 fn browse_thread(ctx: &egui::Context, dir: PathBuf) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
@@ -320,8 +291,6 @@ fn browse_thread(ctx: &egui::Context, dir: PathBuf) -> Receiver<Option<PathBuf>>
 }
 
 impl Review {
-    /// Opens `path`: a pass reads it on a thread. What was shown of the previous file is dropped and its
-    /// passes are cancelled.
     pub fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.path_text = path.display().to_string();
         self.open_error = None;
@@ -341,7 +310,6 @@ impl Review {
         self.opening = Some((path, Job::spawn(ctx, 2, move |pass| open_pass(&file, pass))));
     }
 
-    /// What the file picker answered: a path opens like Open does; no path (Cancel) does nothing.
     fn picked(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
         if let Some(path) = path {
             self.open(ctx, path);
@@ -549,7 +517,6 @@ impl FindPart {
     }
 }
 
-/// The condition in `text` tied to the file's record types, or the error with its position and reason.
 fn bind(text: &str, summary: &Summary) -> Result<BoundCondition, String> {
     Condition::parse(text)
         .and_then(|c| c.bind(&summary.formats))
@@ -645,12 +612,10 @@ impl ExportPart {
     }
 }
 
-/// Seconds since boot with three decimals.
 fn seconds(time_us: u64) -> String {
     format!("{:.3}", time_us as f64 / 1e6)
 }
 
-/// A value of a field for the eye: whole numbers without decimals, others to four places.
 fn number(v: f64) -> String {
     if v.is_nan() {
         return "-".to_string();
@@ -665,7 +630,6 @@ fn number(v: f64) -> String {
     }
 }
 
-/// `2026-11-12 01:23:45.678 UTC` of a Unix time in milliseconds.
 fn wall_clock(unix_ms: i64) -> String {
     let ms = unix_ms.max(0) as u64;
     let secs = ms / 1000;
@@ -788,7 +752,6 @@ fn events_part(ui: &mut egui::Ui, o: &Opened, view: &mut EventsView) {
                         if wall {
                             row.col(|ui| {
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                // "UTC" is in the column title, so a cell fits on one line.
                                 let text = o
                                     .summary
                                     .unix_ms_at(event.time_us)
@@ -923,11 +886,11 @@ fn intervals(ui: &mut egui::Ui, fields: &[String], found: &Found) {
                     let range = interval.ranges.get(i);
                     row.col(|ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        ui.label(range.map_or_else(String::new, |r| number(r.min)));
+                        ui.label(range.map_or_else(String::new, |r| number(r.min_meas)));
                     });
                     row.col(|ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        ui.label(range.map_or_else(String::new, |r| number(r.max)));
+                        ui.label(range.map_or_else(String::new, |r| number(r.max_meas)));
                     });
                 }
             });
@@ -1045,7 +1008,6 @@ mod tests {
     #[test]
     fn a_unix_time_in_words() {
         assert_eq!(wall_clock(0), "1970-01-01 00:00:00.000 UTC");
-        // 2024-02-29 12:34:56.789 UTC
         assert_eq!(wall_clock(1_709_210_096_789), "2024-02-29 12:34:56.789 UTC");
     }
 

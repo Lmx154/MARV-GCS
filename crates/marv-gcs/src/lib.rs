@@ -1,8 +1,3 @@
-//! MARV ground control station: the desktop window.
-//!
-//! Layer rule: only `gcs-link` and the applications (this crate, `marv-cli`) depend on both
-//! `gcs-transport` and `gcs-mavlink`; only this crate depends on `eframe`, `walkers` and `rfd`.
-
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -20,8 +15,6 @@ pub mod status;
 pub mod theme;
 pub mod views;
 
-/// Open the window and run it until it closes. Returns the process exit status: 0, or 1 when the
-/// window cannot be created or the requested screenshot could not be taken or written.
 pub fn run(cli: cli::Cli) -> i32 {
     let outcome: screenshot::Outcome = Arc::new(Mutex::new(None));
     let wants_screenshot = cli.screenshot.is_some();

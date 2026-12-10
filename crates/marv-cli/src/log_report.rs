@@ -1,6 +1,3 @@
-//! `marv-cli log report`: the flight report of a DataFlash `.BIN` log, as text and optionally as JSON.
-//! The analysis is `gcs_dflog::flight_report`; this file only prints.
-
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -12,37 +9,35 @@ use gcs_dflog::{
     HOLD_TOL_DEG, Hold, TRACKING_AXES, TrackingState,
 };
 use gcs_dflog::{
-    FLIGHT_END_R, FLIGHT_START_RATIO, Flight, FlightReport, GROUND_RUN_MARGIN, IntervalKind,
-    IntervalVibration, MIN_FLIGHT_BINS, MIN_GROUND_RUN_BINS, MIN_SPECTRUM_RATE_HZ, MotorFit,
-    MotorFitResult, NARROW_LEVEL_RANGE, ONE_G_WINDOW, PolesSource, ReportInputs, SEGMENT,
-    VibrationState, flight_report,
+    FLIGHT_END_R_RATIO, FLIGHT_START_RATIO, FilteredShare, Flight, FlightReport,
+    GROUND_RUN_MARGIN_MEAS, IntervalKind, IntervalVibration, MIN_FLIGHT_BINS, MIN_GROUND_RUN_BINS,
+    MIN_SPECTRUM_RATE_HZ, MotorFit, MotorFitResult, NARROW_LEVEL_RANGE_RATIO, ONE_G_WINDOW_G,
+    PolesSource, ReportInputs, SEGMENT, VibrationState, flight_report,
 };
 use serde_json::{Value, json};
 
-use crate::args::LogCommand;
+use crate::args::{LevelRange, LogCommand};
 use crate::exit;
 
-/// Said next to the identification: the line and the constant hold only where they were measured.
 pub const VALIDITY: &str =
     "valid only for the level range and the battery voltage seen in these bins";
 
-/// Said wherever the rotor speed is needed and the pole count is not known.
 pub const NEEDS_POLES: &str = "give --poles: the motor's magnet count";
 
 pub fn run(command: &LogCommand, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let LogCommand::Report {
         file,
-        mass_kg,
-        kf,
-        poles,
+        mass_kg_meas,
+        kf_n_per_rads2,
+        poles_count,
         accel_lpf_hz,
         level_range,
         json,
     } = command;
     let inputs = ReportInputs {
-        mass_kg: *mass_kg,
-        kf: *kf,
-        poles: *poles,
+        mass_kg_meas: *mass_kg_meas,
+        kf_n_per_rads2: *kf_n_per_rads2,
+        poles_count: *poles_count,
         accel_lpf_hz: accel_lpf_hz.clone(),
     };
     let report = match flight_report(file, &inputs) {
@@ -97,7 +92,7 @@ fn gap(present: bool, name: &str) -> String {
     }
 }
 
-pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
+pub fn to_text(r: &FlightReport, level_range: Option<LevelRange>) -> String {
     let mut s = String::new();
     let p = &r.present;
     let _ = writeln!(
@@ -113,7 +108,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
         r.tail_bytes,
         r.duration_us().map_or("unknown".to_string(), secs)
     );
-    let poles = match (r.poles, r.poles_source) {
+    let poles = match (r.poles_count, r.poles_source) {
         (Some(p), PolesSource::Parameter) => format!("poles {p} (from the log's MOT_POLES)"),
         (Some(p), _) => format!("poles {p} (from --poles)"),
         (None, _) => format!("poles unknown ({NEEDS_POLES}; no MOT_POLES in the log)"),
@@ -121,7 +116,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
     let _ = writeln!(
         s,
         "  inputs: mass {} kg, kf {:e} N/(rad/s)^2, {poles}",
-        r.mass_kg, r.kf
+        r.mass_kg_meas, r.kf_n_per_rads2
     );
 
     let h = &r.health;
@@ -157,7 +152,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
     let _ = writeln!(
         s,
         "  DMD records with Sat != 0 inside the flights: {}",
-        if r.poles.is_none() {
+        if r.poles_count.is_none() {
             NEEDS_POLES.to_string()
         } else if p.dmd && p.esc {
             h.saturated_airborne.to_string()
@@ -166,7 +161,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
         }
     );
     let temps: Vec<String> = h
-        .esc_temp_max
+        .esc_temp_max_c
         .iter()
         .enumerate()
         .map(|(m, t)| format!("M{m} {}", opt(*t, 0, " degC", &gap(p.esc, "ESC"))))
@@ -203,10 +198,10 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
     let _ = writeln!(
         s,
         "\nFlights (bins of 0.5 s; r = kf x sum of speed^2 / (mass x g); a flight starts at the first bin with \
-         r >= {FLIGHT_START_RATIO} and ends before the first later bin with r < {FLIGHT_END_R} or at the end of the \
+         r >= {FLIGHT_START_RATIO} and ends before the first later bin with r < {FLIGHT_END_R_RATIO} or at the end of the \
          armed window; its last bin is dropped; at least {MIN_FLIGHT_BINS} bins)"
     );
-    if r.poles.is_none() {
+    if r.poles_count.is_none() {
         let _ = writeln!(s, "  {NEEDS_POLES}");
     } else if !(p.mot && p.esc) {
         let _ = writeln!(
@@ -216,7 +211,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
         );
     }
     for (i, w) in r.windows.iter().enumerate() {
-        if !p.esc || r.poles.is_none() {
+        if !p.esc || r.poles_count.is_none() {
             break;
         }
         if w.flights.is_empty() {
@@ -224,7 +219,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
         }
         if i == 0
             && r.identification.thrust.is_none()
-            && let Some(largest) = r.largest_r.filter(|x| *x >= FLIGHT_END_R)
+            && let Some(largest) = r.largest_r_ratio.filter(|x| *x >= FLIGHT_END_R_RATIO)
         {
             let _ = writeln!(
                 s,
@@ -238,7 +233,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
     }
 
     let _ = writeln!(s, "\nMotor identification (all armed time)");
-    match (&r.identification.motors, r.poles) {
+    match (&r.identification.motors, r.poles_count) {
         (_, None) => {
             let _ = writeln!(s, "  {NEEDS_POLES}");
         }
@@ -250,7 +245,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
             );
         }
         (Some(motors), _) => {
-            let volts = |f: &MotorFit| opt(f.mean_volts, 2, " V", &gap(p.bat, "BAT"));
+            let volts = |f: &MotorFit| opt(f.mean_volts_v, 2, " V", &gap(p.bat, "BAT"));
             for (m, fit) in motors.iter().enumerate() {
                 match fit {
                     MotorFitResult::Fit(f) => {
@@ -258,13 +253,13 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
                             s,
                             "  M{m}: speed = {:.3} + {:.5} x level rad/s; rms residual {:.3} rad/s; {} bins; \
                              level {:.0} to {:.0} (idle {:.0}); mean battery {}{}",
-                            f.a,
-                            f.b,
-                            f.rms_residual,
+                            f.a_rads,
+                            f.b_rads_per_meas,
+                            f.rms_residual_rads,
                             f.bins,
-                            f.level_min,
-                            f.level_max,
-                            f.idle_level,
+                            f.level_min_meas,
+                            f.level_max_meas,
+                            f.idle_level_meas,
                             volts(f),
                             ill(f)
                         );
@@ -283,12 +278,12 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
                         s,
                         "  all four motors pooled: speed = {:.3} + {:.5} x level rad/s; rms residual {:.3} rad/s; \
                          {} points; level {:.0} to {:.0}; mean battery {}{}",
-                        f.a,
-                        f.b,
-                        f.rms_residual,
+                        f.a_rads,
+                        f.b_rads_per_meas,
+                        f.rms_residual_rads,
                         f.bins,
-                        f.level_min,
-                        f.level_max,
+                        f.level_min_meas,
+                        f.level_max_meas,
                         volts(f),
                         ill(f)
                     );
@@ -300,7 +295,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
             }
         }
     }
-    match (&r.identification.thrust, r.poles) {
+    match (&r.identification.thrust, r.poles_count) {
         (_, None) => {
             let _ = writeln!(s, "  thrust constant k: {NEEDS_POLES}");
         }
@@ -313,22 +308,22 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
             let _ = writeln!(
                 s,
                 "    round 1, flights bounded with the given kf {:e}: flights {}, k1 = {:.4e} N/(rad/s)^2",
-                r.kf, k.flights_round1, k.k1
+                r.kf_n_per_rads2, k.flights_round1, k.k1_n_per_rads2
             );
-            match k.k2 {
+            match k.k2_n_per_rads2 {
                 Some(k2) => {
                     let _ = writeln!(
                         s,
                         "    round 2, flights bounded with k1 (the flights above): k2 = {k2:.4e} N/(rad/s)^2 \
                          (given kf {:e}, ratio {:.3}); per flight {}; spread {:.2} %",
-                        r.kf,
-                        k2 / r.kf,
-                        k.per_flight
+                        r.kf_n_per_rads2,
+                        k2 / r.kf_n_per_rads2,
+                        k.per_flight_n_per_rads2
                             .iter()
                             .map(|x| format!("{x:.4e}"))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        100.0 * (k.flights_max - k.flights_min) / k2
+                        100.0 * (k.flights_max_n_per_rads2 - k.flights_min_n_per_rads2) / k2
                     );
                 }
                 None => {
@@ -360,7 +355,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
     let _ = writeln!(
         s,
         "\nVibration (IMU instance 0; each flight, and each ground run: armed, not in a flight, the mean level \
-         of the motors at least {GROUND_RUN_MARGIN} levels above the idle plateau for at least {MIN_GROUND_RUN_BINS} bins)"
+         of the motors at least {GROUND_RUN_MARGIN_MEAS} levels above the idle plateau for at least {MIN_GROUND_RUN_BINS} bins)"
     );
     match r.vibration.state {
         VibrationState::NeedsPoles => {
@@ -437,7 +432,7 @@ pub fn to_text(r: &FlightReport, level_range: Option<(f64, f64)>) -> String {
 fn bin_text(b: &Option<BinFigure>) -> String {
     match b {
         None => "no bin".to_string(),
-        Some(b) => format!("{:.2} at {}", b.value, secs(b.at_us)),
+        Some(b) => format!("{:.2} at {}", b.value_deg, secs(b.at_us)),
     }
 }
 
@@ -465,12 +460,12 @@ fn ground_text(s: &mut String, r: &FlightReport) {
         let _ = writeln!(
             s,
             "    reference: roll {:.2}, pitch {:.2} ({} NAV, {} IMU records); gyro bias x {:.3}, y {:.3} deg/s",
-            f.reference[0],
-            f.reference[1],
+            f.reference_deg[0],
+            f.reference_deg[1],
             run.ref_nav_records,
             run.ref_imu_records,
-            f.gyro_bias_dps[0],
-            f.gyro_bias_dps[1]
+            f.gyro_bias_deg_per_s[0],
+            f.gyro_bias_deg_per_s[1]
         );
         let _ = writeln!(
             s,
@@ -481,7 +476,7 @@ fn ground_text(s: &mut String, r: &FlightReport) {
         let _ = writeln!(
             s,
             "    gyro-integrated rotation at the end of the run: about x {:.2}, about y {:.2}",
-            f.gyro_end[0], f.gyro_end[1]
+            f.gyro_end_deg[0], f.gyro_end_deg[1]
         );
         let _ = writeln!(
             s,
@@ -502,21 +497,21 @@ fn stat_text(st: &Option<WeightedStat>, missing: &str, decimals: usize) -> Strin
     match st {
         Some(w) => format!(
             "mean {:.decimals$} (per flight {:.decimals$} to {:.decimals$}, {} flights)",
-            w.mean, w.min, w.max, w.flights
+            w.mean_meas, w.min_meas, w.max_meas, w.flights
         ),
         None => missing.to_string(),
     }
 }
 
-fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>) {
+fn values_text(s: &mut String, r: &FlightReport, level_range: Option<LevelRange>) {
     let p = &r.present;
     let v = &r.supports;
-    let volts = |f: &MotorFit| opt(f.mean_volts, 2, " V", &gap(p.bat, "BAT"));
+    let volts = |f: &MotorFit| opt(f.mean_volts_v, 2, " V", &gap(p.bat, "BAT"));
     let _ = writeln!(
         s,
         "\nValues this log supports (valid only for the levels, speeds and battery voltage seen in this log)"
     );
-    match (&v.thrust, r.poles) {
+    match (&v.thrust, r.poles_count) {
         (_, None) => {
             let _ = writeln!(s, "  thrust constant k: {NEEDS_POLES}");
         }
@@ -524,7 +519,7 @@ fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>
             let _ = writeln!(
                 s,
                 "  thrust constant k (round 2): {:.4e} N/(rad/s)^2; per flight {:.4e} to {:.4e}; {} flights",
-                t.k2, t.flights_min, t.flights_max, t.flights
+                t.k2_n_per_rads2, t.flights_min_n_per_rads2, t.flights_max_n_per_rads2, t.flights
             );
         }
         (None, _) => {
@@ -539,7 +534,7 @@ fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>
             );
         }
     }
-    match (&v.line, r.poles) {
+    match (&v.line, r.poles_count) {
         (_, None) => {
             let _ = writeln!(s, "  motor line: {NEEDS_POLES}");
         }
@@ -547,17 +542,18 @@ fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>
             let _ = writeln!(
                 s,
                 "  motor line (all four motors pooled): speed = {:.3} + {:.5} x level rad/s; level {:.0} to {:.0}; rms residual {:.3} rad/s; mean battery {}{}",
-                f.a,
-                f.b,
-                f.level_min,
-                f.level_max,
-                f.rms_residual,
+                f.a_rads,
+                f.b_rads_per_meas,
+                f.level_min_meas,
+                f.level_max_meas,
+                f.rms_residual_rads,
                 volts(f),
                 ill(f)
             );
-            if let Some((lo, hi)) = level_range {
-                for level in [lo, hi] {
-                    let (speed, extra) = line_speed(f, level);
+            if let Some(range) = level_range {
+                for level in [range.min_meas, range.max_meas] {
+                    let line = line_speed(f, level);
+                    let (speed, extra) = (line.speed_rads, line.extrapolated);
                     let _ = writeln!(
                         s,
                         "    at level {level}: {speed:.2} rad/s{}",
@@ -573,7 +569,7 @@ fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>
             let _ = writeln!(s, "  motor line: {}", gap(p.mot && p.esc, "MOT, ESC"));
         }
     }
-    match r.poles {
+    match r.poles_count {
         None => {
             let _ = writeln!(s, "  hover: {NEEDS_POLES}");
         }
@@ -595,8 +591,8 @@ fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>
             let _ = writeln!(
                 s,
                 "  lowest battery voltage per flight: {} to {}",
-                opt(h.volts_min_lowest, 2, " V", &gap(p.bat, "BAT")),
-                opt(h.volts_min_highest, 2, " V", &gap(p.bat, "BAT"))
+                opt(h.volts_min_lowest_v, 2, " V", &gap(p.bat, "BAT")),
+                opt(h.volts_min_highest_v, 2, " V", &gap(p.bat, "BAT"))
             );
         }
     }
@@ -615,9 +611,13 @@ fn values_text(s: &mut String, r: &FlightReport, level_range: Option<(f64, f64)>
                 let _ = writeln!(
                     s,
                     "  share of accelerometer samples with {:.1} g <= |a| <= {:.1} g over all flights ({} samples, weighted by sample count): raw {:.3}",
-                    ONE_G_WINDOW.0, ONE_G_WINDOW.1, g.samples, g.raw
+                    ONE_G_WINDOW_G[0], ONE_G_WINDOW_G[1], g.samples, g.raw_frac
                 );
-                for (hz, share) in &g.filtered {
+                for FilteredShare {
+                    cutoff_hz: hz,
+                    share_frac: share,
+                } in &g.filtered
+                {
                     let _ = writeln!(s, "    low-passed at {hz} Hz: {share:.3}");
                 }
             }
@@ -630,11 +630,11 @@ fn exc_text(e: &Option<Excursion>) -> String {
         None => "none".to_string(),
         Some(e) => format!(
             "{:.2} deg at {} (estimate {:.2}, past the setpoint bound {:.2}; body rate {:.1} deg/s)",
-            e.value,
+            e.value_deg,
             secs(e.at_us),
-            e.estimate,
-            e.bound,
-            e.rate_dps
+            e.estimate_deg,
+            e.bound_deg,
+            e.rate_deg_per_s
         ),
     }
 }
@@ -667,11 +667,11 @@ fn tracking_text(s: &mut String, r: &FlightReport) {
             let _ = writeln!(
                 s,
                 "    {name}{wrap}: setpoint {:.2} to {:.2}, error mean {:.2}, rms {:.2}, largest {:.2} at {}",
-                a.setpoint_min,
-                a.setpoint_max,
-                a.mean_error,
-                a.rms_error,
-                a.max_abs_error,
+                a.setpoint_min_deg,
+                a.setpoint_max_deg,
+                a.mean_error_deg,
+                a.rms_error_deg,
+                a.max_abs_error_deg,
                 secs(a.max_abs_error_at_us)
             );
         }
@@ -715,14 +715,14 @@ fn tracking_text(s: &mut String, r: &FlightReport) {
             s,
             "    {name}: {} holds, settled error median {}, largest {} (magnitudes)",
             st.count,
-            opt(st.median_abs_error, 2, " deg", "-"),
-            opt(st.max_abs_error, 2, " deg", "-")
+            opt(st.median_abs_error_deg, 2, " deg", "-"),
+            opt(st.max_abs_error_deg, 2, " deg", "-")
         );
         let mut holds: Vec<&Hold> = t.holds[i].iter().collect();
         holds.sort_by(|a, b| {
-            b.settled_error
+            b.settled_error_deg
                 .abs()
-                .total_cmp(&a.settled_error.abs())
+                .total_cmp(&a.settled_error_deg.abs())
                 .then(a.start_us.cmp(&b.start_us))
         });
         for h in holds.iter().take(10) {
@@ -731,9 +731,9 @@ fn tracking_text(s: &mut String, r: &FlightReport) {
                 "      at {}, {} long: setpoint {:.2}, estimate {:.2}, settled error {:.2}",
                 secs(h.start_us),
                 secs(h.duration_us),
-                h.mean_setpoint,
-                h.mean_estimate,
-                h.settled_error
+                h.mean_setpoint_deg,
+                h.mean_estimate_deg,
+                h.settled_error_deg
             );
         }
     }
@@ -743,7 +743,7 @@ fn ill(f: &MotorFit) -> String {
     if f.ill_conditioned {
         format!(
             "; ill-conditioned: narrow level range (under {:.0} % of the mean level)",
-            100.0 * NARROW_LEVEL_RANGE
+            100.0 * NARROW_LEVEL_RANGE_RATIO
         )
     } else {
         String::new()
@@ -774,13 +774,13 @@ fn vibration_text(s: &mut String, v: &IntervalVibration) {
         s,
         "    std: gyro (rad/s) X {:.4} Y {:.4} Z {:.4}; accelerometer (m/s^2) X {:.4} Y {:.4} Z {:.4}; \
          accelerometer magnitude {:.4}",
-        v.gyro_std[0],
-        v.gyro_std[1],
-        v.gyro_std[2],
-        v.accel_std[0],
-        v.accel_std[1],
-        v.accel_std[2],
-        v.accel_mag_std
+        v.gyro_std_rads[0],
+        v.gyro_std_rads[1],
+        v.gyro_std_rads[2],
+        v.accel_std_mps2[0],
+        v.accel_std_mps2[1],
+        v.accel_std_mps2[2],
+        v.accel_mag_std_mps2
     );
     match (&v.spectra, v.too_slow) {
         (_, true) => {
@@ -803,7 +803,7 @@ fn vibration_text(s: &mut String, v: &IntervalVibration) {
                 sp.segments
             );
             match (v.rotor_hz, &sp.bands) {
-                (Some((lo, hi)), Some(b)) => {
+                (Some([lo, hi]), Some(b)) => {
                     let _ = writeln!(
                         s,
                         "    rotor frequency of the four motors (mean): {lo:.1} to {hi:.1} Hz; band (10 % either \
@@ -832,9 +832,9 @@ fn vibration_text(s: &mut String, v: &IntervalVibration) {
                 let peaks: Vec<String> = axis
                     .peaks
                     .iter()
-                    .map(|p| format!("{:.1} Hz (rms {:.4} {unit})", p.hz, p.rms))
+                    .map(|p| format!("{:.1} Hz (rms {:.4} {unit})", p.freq_hz, p.rms_meas))
                     .collect();
-                let share = axis.band_share.map_or(String::new(), |b| {
+                let share = axis.band_share_frac.map_or(String::new(), |b| {
                     format!(
                         "; variance in the band {:.3}, in twice the band {:.3}",
                         b[0], b[1]
@@ -847,9 +847,13 @@ fn vibration_text(s: &mut String, v: &IntervalVibration) {
     if let Some(g) = &v.one_g {
         let mut line = format!(
             "    accelerometer magnitude within {} g to {} g: raw {:.3}",
-            ONE_G_WINDOW.0, ONE_G_WINDOW.1, g.raw
+            ONE_G_WINDOW_G[0], ONE_G_WINDOW_G[1], g.raw_frac
         );
-        for (fc, share) in &g.filtered {
+        for FilteredShare {
+            cutoff_hz: fc,
+            share_frac: share,
+        } in &g.filtered
+        {
             let _ = write!(line, "; low-passed at {fc} Hz {share:.3}");
         }
         let _ = writeln!(s, "{line}");
@@ -879,9 +883,9 @@ fn flight_text(s: &mut String, window: usize, number: usize, seg: &Flight, r: &F
     let _ = writeln!(
         s,
         "    throttle stick (RCS.T) mean {}",
-        opt(seg.stick_mean, 3, "", &gap(p.rcs, "RCS"))
+        opt(seg.stick_mean_norm, 3, "", &gap(p.rcs, "RCS"))
     );
-    match (seg.collective_n, seg.collective_fraction) {
+    match (seg.collective_n, seg.collective_frac) {
         (Some(n), Some(f)) => {
             let _ = writeln!(
                 s,
@@ -899,7 +903,7 @@ fn flight_text(s: &mut String, window: usize, number: usize, seg: &Flight, r: &F
     let _ = writeln!(
         s,
         "    mean rpm per motor: {}",
-        seg.rpm
+        seg.rpm_meas
             .iter()
             .map(|x| format!("{x:.0}"))
             .collect::<Vec<_>>()
@@ -914,17 +918,17 @@ fn flight_text(s: &mut String, window: usize, number: usize, seg: &Flight, r: &F
     let _ = writeln!(
         s,
         "    battery: min {}, mean current {}, max current {}",
-        opt(seg.volts_min, 2, " V", &bat),
-        opt(seg.amps_mean, 2, " A", &bat),
-        opt(seg.amps_max, 2, " A", &bat)
+        opt(seg.volts_min_v, 2, " V", &bat),
+        opt(seg.amps_mean_a, 2, " A", &bat),
+        opt(seg.amps_max_a, 2, " A", &bat)
     );
     let dmd = gap(p.dmd, "DMD");
     let _ = writeln!(
         s,
         "    mean DMD torque: TX {}, TY {}, TZ {}",
-        opt(seg.torque[0], 4, "", &dmd),
-        opt(seg.torque[1], 4, "", &dmd),
-        opt(seg.torque[2], 4, "", &dmd)
+        opt(seg.torque_nm[0], 4, "", &dmd),
+        opt(seg.torque_nm[1], 4, "", &dmd),
+        opt(seg.torque_nm[2], 4, "", &dmd)
     );
 }
 
@@ -932,7 +936,7 @@ fn jn(v: Option<f64>) -> Value {
     v.map_or(Value::Null, |x| json!(x))
 }
 
-pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
+pub fn to_json(r: &FlightReport, level_range: Option<LevelRange>) -> Value {
     let p = &r.present;
     let h = &r.health;
     let missing: Vec<&str> = [
@@ -964,17 +968,17 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
                         "end_us": g.end_us,
                         "duration_s": (g.end_us - g.start_us) as f64 / 1e6,
                         "bins": g.bins,
-                        "stick_mean": jn(g.stick_mean),
+                        "stick_mean": jn(g.stick_mean_norm),
                         "collective_n": jn(g.collective_n),
-                        "collective_fraction_of_weight": jn(g.collective_fraction),
-                        "rpm": g.rpm,
+                        "collective_fraction_of_weight": jn(g.collective_frac),
+                        "rpm": g.rpm_meas,
                         "thrust_ratio": g.thrust_ratio,
-                        "speed_sq_sum": g.speed_sq_sum,
-                        "k": g.k,
-                        "volts_min": jn(g.volts_min),
-                        "amps_mean": jn(g.amps_mean),
-                        "amps_max": jn(g.amps_max),
-                        "torque_mean": {"tx": jn(g.torque[0]), "ty": jn(g.torque[1]), "tz": jn(g.torque[2])},
+                        "speed_sq_sum": g.speed_sq_sum_meas2,
+                        "k": g.k_n_per_rads2,
+                        "volts_min": jn(g.volts_min_v),
+                        "amps_mean": jn(g.amps_mean_a),
+                        "amps_max": jn(g.amps_max_a),
+                        "torque_mean": {"tx": jn(g.torque_nm[0]), "ty": jn(g.torque_nm[1]), "tz": jn(g.torque_nm[2])},
                     })
                 })
                 .collect();
@@ -991,19 +995,19 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
     let fit_json = |m: Option<usize>, f: &MotorFit| {
         json!({
             "motor": m,
-            "a_rad_s": f.a,
-            "b_rad_s_per_level": f.b,
-            "rms_residual_rad_s": f.rms_residual,
+            "a_rad_s": f.a_rads,
+            "b_rad_s_per_level": f.b_rads_per_meas,
+            "rms_residual_rad_s": f.rms_residual_rads,
             "bins": f.bins,
-            "level_min": f.level_min,
-            "level_max": f.level_max,
-            "idle_level": f.idle_level,
+            "level_min": f.level_min_meas,
+            "level_max": f.level_max_meas,
+            "idle_level": f.idle_level_meas,
             "ill_conditioned": f.ill_conditioned,
             "ill_conditioned_note": f.ill_conditioned.then_some("ill-conditioned: narrow level range"),
-            "mean_volts": jn(f.mean_volts),
+            "mean_volts": jn(f.mean_volts_v),
         })
     };
-    let needs_poles = r.poles.is_none().then_some(NEEDS_POLES);
+    let needs_poles = r.poles_count.is_none().then_some(NEEDS_POLES);
     let motors = r.identification.motors.as_ref().map(|motors| {
         motors
             .iter()
@@ -1020,13 +1024,13 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
     });
     let thrust = r.identification.thrust.as_ref().map(|k| {
         json!({
-            "k1": k.k1,
+            "k1": k.k1_n_per_rads2,
             "flights_round1": k.flights_round1,
-            "k2": k.k2,
-            "per_flight": k.per_flight,
-            "flights_min": k.flights_min,
-            "flights_max": k.flights_max,
-            "spread_fraction": k.k2.map(|k2| (k.flights_max - k.flights_min) / k2),
+            "k2": k.k2_n_per_rads2,
+            "per_flight": k.per_flight_n_per_rads2,
+            "flights_min": k.flights_min_n_per_rads2,
+            "flights_max": k.flights_max_n_per_rads2,
+            "spread_fraction": k.k2_n_per_rads2.map(|k2| (k.flights_max_n_per_rads2 - k.flights_min_n_per_rads2) / k2),
             "bounds_moved_more_than_one_bin": k.bounds_moved,
         })
     });
@@ -1051,9 +1055,9 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
                     .map(|(name, a)| {
                         json!({
                             "axis": name,
-                            "peaks": a.peaks.iter().map(|p| json!({"hz": p.hz, "rms": p.rms})).collect::<Vec<_>>(),
-                            "variance_share_in_band": a.band_share.map(|b| b[0]),
-                            "variance_share_in_twice_band": a.band_share.map(|b| b[1]),
+                            "peaks": a.peaks.iter().map(|p| json!({"hz": p.freq_hz, "rms": p.rms_meas})).collect::<Vec<_>>(),
+                            "variance_share_in_band": a.band_share_frac.map(|b| b[0]),
+                            "variance_share_in_twice_band": a.band_share_frac.map(|b| b[1]),
                         })
                     })
                     .collect();
@@ -1077,16 +1081,16 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
                 "samples": v.samples,
                 "rate_hz": v.rate_hz,
                 "too_slow_for_spectra": v.too_slow,
-                "gyro_std_rad_s": v.gyro_std,
-                "accel_std_m_s2": v.accel_std,
-                "accel_magnitude_std_m_s2": v.accel_mag_std,
-                "rotor_hz_min_max": v.rotor_hz.map(|(lo, hi)| [lo, hi]),
+                "gyro_std_rad_s": v.gyro_std_rads,
+                "accel_std_m_s2": v.accel_std_mps2,
+                "accel_magnitude_std_m_s2": v.accel_mag_std_mps2,
+                "rotor_hz_min_max": v.rotor_hz,
                 "spectra": spectra,
                 "one_g_window": v.one_g.as_ref().map(|g| json!({
-                    "low_g": ONE_G_WINDOW.0,
-                    "high_g": ONE_G_WINDOW.1,
-                    "raw_share": g.raw,
-                    "filtered": g.filtered.iter().map(|(fc, sh)| json!({"cutoff_hz": fc, "share": sh})).collect::<Vec<_>>(),
+                    "low_g": ONE_G_WINDOW_G[0],
+                    "high_g": ONE_G_WINDOW_G[1],
+                    "raw_share": g.raw_frac,
+                    "filtered": g.filtered.iter().map(|f| json!({"cutoff_hz": f.cutoff_hz, "share": f.share_frac})).collect::<Vec<_>>(),
                 })),
             })
         })
@@ -1100,9 +1104,9 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
         "last_time_us": r.last_time_us,
         "duration_s": r.duration_us().map(|d| d as f64 / 1e6),
         "inputs": {
-            "mass_kg": r.mass_kg,
-            "kf": r.kf,
-            "poles": r.poles,
+            "mass_kg": r.mass_kg_meas,
+            "kf": r.kf_n_per_rads2,
+            "poles": r.poles_count,
             "poles_source": match r.poles_source {
                 PolesSource::Argument => "argument",
                 PolesSource::Parameter => "parameter MOT_POLES",
@@ -1118,8 +1122,8 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
             "least_free_bytes_fds": h.least_free_fds,
             "least_free_bytes_dsf": h.least_free_dsf,
             "max_nav_gap_us_armed": h.max_nav_gap_us,
-            "dmd_saturated_in_flights": r.poles.map(|_| h.saturated_airborne),
-            "esc_temp_max_degc": h.esc_temp_max,
+            "dmd_saturated_in_flights": r.poles_count.map(|_| h.saturated_airborne),
+            "esc_temp_max_degc": h.esc_temp_max_c,
             "battery_min_v": jn(h.battery_min_v),
         },
         "armed_windows": windows,
@@ -1148,10 +1152,10 @@ pub fn to_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
 fn excursion_json(e: &Excursion) -> Value {
     json!({
         "at_us": e.at_us,
-        "excursion_deg": e.value,
-        "estimate_deg": e.estimate,
-        "bound_deg": e.bound,
-        "body_rate_deg_s": e.rate_dps,
+        "excursion_deg": e.value_deg,
+        "estimate_deg": e.estimate_deg,
+        "bound_deg": e.bound_deg,
+        "body_rate_deg_s": e.rate_deg_per_s,
     })
 }
 
@@ -1168,11 +1172,11 @@ fn tracking_json(r: &FlightReport) -> Value {
                     .map(|(name, a)| {
                         json!({
                             "axis": name,
-                            "setpoint_min_deg": a.setpoint_min,
-                            "setpoint_max_deg": a.setpoint_max,
-                            "mean_error_deg": a.mean_error,
-                            "rms_error_deg": a.rms_error,
-                            "largest_error_deg": a.max_abs_error,
+                            "setpoint_min_deg": a.setpoint_min_deg,
+                            "setpoint_max_deg": a.setpoint_max_deg,
+                            "mean_error_deg": a.mean_error_deg,
+                            "rms_error_deg": a.rms_error_deg,
+                            "largest_error_deg": a.max_abs_error_deg,
                             "largest_error_at_us": a.max_abs_error_at_us,
                         })
                     })
@@ -1205,16 +1209,16 @@ fn tracking_json(r: &FlightReport) -> Value {
         let st = &t.hold_stats[i];
         json!({
             "count": st.count,
-            "median_abs_settled_error_deg": jn(st.median_abs_error),
-            "largest_abs_settled_error_deg": jn(st.max_abs_error),
+            "median_abs_settled_error_deg": jn(st.median_abs_error_deg),
+            "largest_abs_settled_error_deg": jn(st.max_abs_error_deg),
             "holds": t.holds[i].iter().map(|h| json!({
                 "window": h.window + 1,
                 "flight": h.number,
                 "start_us": h.start_us,
                 "duration_us": h.duration_us,
-                "mean_setpoint_deg": h.mean_setpoint,
-                "mean_estimate_deg": h.mean_estimate,
-                "settled_error_deg": h.settled_error,
+                "mean_setpoint_deg": h.mean_setpoint_deg,
+                "mean_estimate_deg": h.mean_estimate_deg,
+                "settled_error_deg": h.settled_error_deg,
             })).collect::<Vec<_>>(),
         })
     };
@@ -1242,7 +1246,7 @@ fn tracking_json(r: &FlightReport) -> Value {
 fn bin_json(b: &Option<BinFigure>) -> Value {
     b.as_ref().map_or(
         Value::Null,
-        |b| json!({"deg": b.value, "bin_start_us": b.at_us}),
+        |b| json!({"deg": b.value_deg, "bin_start_us": b.at_us}),
     )
 }
 
@@ -1254,15 +1258,15 @@ fn ground_json(r: &FlightReport) -> Value {
         .map(|run| {
             let figures = run.figures.as_ref().map(|f| {
                 json!({
-                    "reference_roll_deg": f.reference[0],
-                    "reference_pitch_deg": f.reference[1],
-                    "gyro_bias_x_deg_s": f.gyro_bias_dps[0],
-                    "gyro_bias_y_deg_s": f.gyro_bias_dps[1],
+                    "reference_roll_deg": f.reference_deg[0],
+                    "reference_pitch_deg": f.reference_deg[1],
+                    "gyro_bias_x_deg_s": f.gyro_bias_deg_per_s[0],
+                    "gyro_bias_y_deg_s": f.gyro_bias_deg_per_s[1],
                     "bins": f.bins,
                     "largest_estimate_shift_roll": bin_json(&f.max_shift[0]),
                     "largest_estimate_shift_pitch": bin_json(&f.max_shift[1]),
-                    "gyro_integrated_end_x_deg": f.gyro_end[0],
-                    "gyro_integrated_end_y_deg": f.gyro_end[1],
+                    "gyro_integrated_end_x_deg": f.gyro_end_deg[0],
+                    "gyro_integrated_end_y_deg": f.gyro_end_deg[1],
                     "largest_unexplained_shift_roll": bin_json(&f.max_unexplained[0]),
                     "largest_unexplained_shift_pitch": bin_json(&f.max_unexplained[1]),
                     "largest_accel_tilt_shift_roll": bin_json(&f.max_accel_shift[0]),
@@ -1295,30 +1299,31 @@ fn ground_json(r: &FlightReport) -> Value {
 fn stat_json(st: &Option<WeightedStat>) -> Value {
     st.as_ref().map_or(
         Value::Null,
-        |w| json!({"mean": w.mean, "min": w.min, "max": w.max, "flights": w.flights}),
+        |w| json!({"mean": w.mean_meas, "min": w.min_meas, "max": w.max_meas, "flights": w.flights}),
     )
 }
 
-fn values_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
+fn values_json(r: &FlightReport, level_range: Option<LevelRange>) -> Value {
     let v = &r.supports;
     let line = match &v.line {
         Some(MotorFitResult::Fit(f)) => {
-            let speeds = level_range.map(|(lo, hi)| {
-                [lo, hi]
+            let speeds = level_range.map(|range| {
+                [range.min_meas, range.max_meas]
                     .map(|level| {
-                        let (speed, extra) = line_speed(f, level);
+                        let line = line_speed(f, level);
+                        let (speed, extra) = (line.speed_rads, line.extrapolated);
                         json!({"level": level, "speed_rad_s": speed, "extrapolated": extra})
                     })
                     .to_vec()
             });
             json!({
-                "a_rad_s": f.a,
-                "b_rad_s_per_level": f.b,
-                "level_min": f.level_min,
-                "level_max": f.level_max,
-                "rms_residual_rad_s": f.rms_residual,
+                "a_rad_s": f.a_rads,
+                "b_rad_s_per_level": f.b_rads_per_meas,
+                "level_min": f.level_min_meas,
+                "level_max": f.level_max_meas,
+                "rms_residual_rad_s": f.rms_residual_rads,
                 "points": f.bins,
-                "mean_battery_v": jn(f.mean_volts),
+                "mean_battery_v": jn(f.mean_volts_v),
                 "ill_conditioned": f.ill_conditioned,
                 "speed_at_level_range": speeds,
             })
@@ -1328,11 +1333,11 @@ fn values_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
     };
     json!({
         "validity": "valid only for the levels, speeds and battery voltage seen in this log",
-        "needs_poles": r.poles.is_none(),
+        "needs_poles": r.poles_count.is_none(),
         "thrust_constant": v.thrust.as_ref().map(|t| json!({
-            "k_round2": t.k2,
-            "per_flight_min": t.flights_min,
-            "per_flight_max": t.flights_max,
+            "k_round2": t.k2_n_per_rads2,
+            "per_flight_min": t.flights_min_n_per_rads2,
+            "per_flight_max": t.flights_max_n_per_rads2,
             "flights": t.flights,
         })),
         "motor_line_pooled": line,
@@ -1340,13 +1345,13 @@ fn values_json(r: &FlightReport, level_range: Option<(f64, f64)>) -> Value {
             "flights": v.hover.flights,
             "throttle_stick": stat_json(&v.hover.stick),
             "collective_fraction_of_mass_g": stat_json(&v.hover.collective_fraction),
-            "lowest_battery_v_per_flight_min": jn(v.hover.volts_min_lowest),
-            "lowest_battery_v_per_flight_max": jn(v.hover.volts_min_highest),
+            "lowest_battery_v_per_flight_min": jn(v.hover.volts_min_lowest_v),
+            "lowest_battery_v_per_flight_max": jn(v.hover.volts_min_highest_v),
         },
         "one_g_window": v.one_g.as_ref().map(|g| json!({
             "samples": g.samples,
-            "raw_share": g.raw,
-            "filtered": g.filtered.iter().map(|(hz, s)| json!({"cutoff_hz": hz, "share": s})).collect::<Vec<_>>(),
+            "raw_share": g.raw_frac,
+            "filtered": g.filtered.iter().map(|f| json!({"cutoff_hz": f.cutoff_hz, "share": f.share_frac})).collect::<Vec<_>>(),
         })),
     })
 }

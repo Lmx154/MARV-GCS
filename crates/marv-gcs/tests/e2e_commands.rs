@@ -1,6 +1,3 @@
-//! End-to-end tests of the commands (docs/link-contract.md, section 10): the station's session
-//! against the simulated vehicle over a real TCP socket, in real time. Nothing is mocked.
-
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -68,15 +65,16 @@ impl Rig {
         self.session
             .as_ref()
             .expect("session")
-            .send(Command::SendCommand { command, params });
+            .send(Command::SendCommand {
+                command,
+                params_meas: params,
+            });
     }
 
     fn record(&self) -> CommandRecord {
         self.state().command.clone().expect("a command record")
     }
 
-    /// Polls every 10 ms until `condition` holds, for at most `seconds`. Bounded: it returns
-    /// `None` at the deadline.
     fn wait(
         &self,
         seconds: f64,
@@ -93,7 +91,6 @@ impl Rig {
         None
     }
 
-    /// Waits until the command has ended and collects every percentage seen on the way.
     fn run_to_end(&self, seconds: f64) -> Vec<u8> {
         let mut seen = Vec::new();
         let ended = self.wait(seconds, |s| {
@@ -286,7 +283,6 @@ fn in_progress_then_no_final_ack_ends_as_no_result_after_20_s() {
     rig.run_to_end(30.0);
     let record = rig.record();
     assert_eq!(record.status, CommandStatus::NoResult);
-    // The last progress ACK is at 1.5 s; 20 s later the command is given up.
     let took = record.ended.expect("ended") - record.started;
     assert!(
         (Duration::from_millis(21_000)..Duration::from_millis(22_500)).contains(&took),

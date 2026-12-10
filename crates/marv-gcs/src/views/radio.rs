@@ -1,14 +1,3 @@
-//! Radio view: the sixteen channels of `RC_CHANNELS` as bars, the link quality, the age of the last stick
-//! report, the RC row of `MARV_DEVICE_STATUS` and `RADIO_STATUS` when it is present. The four function
-//! bars (roll, pitch, yaw, throttle) show what the vehicle's `MANUAL_CONTROL` carries, and on channels 1
-//! to 8 the markers `MIN`, `TRIM` and `MAX` and the function of the channel come from the vehicle's RC
-//! parameters (`docs/link-contract.md` section 12). The station computes no normalised value. The
-//! calibration (Configure sessions): capture the extremes of the raw channels, centre, review, then Apply
-//! writes the values that differ with `PARAM_SET` and Save to flash sends command 245; nothing is saved
-//! or sent before the user presses a button. The mapping editor (Configure sessions) stages the four
-//! `RCMAP_*` channels and, per function, `RCn_REVERSED` and `RCn_DZ` of the channel the function is
-//! mapped to in the staged map; Apply writes the staged values that differ, Revert drops them.
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -24,23 +13,15 @@ use super::{View, ViewCtx};
 use crate::status::{self, GREY, YELLOW};
 use crate::theme;
 
-/// The RC row's `device_id` in `MARV_DEVICE_STATUS`.
 const RC_DEVICE: u8 = 7;
-/// The bar's scale in microseconds, and the marks drawn on it.
-pub const SCALE_US: (f64, f64) = (800.0, 2200.0);
-pub const MARKS_US: [f64; 3] = [1000.0, 1500.0, 2000.0];
-/// RC_CHANNELS older than this (or never seen) is "no stick data".
+const SCALE_US: (f64, f64) = (800.0, 2200.0);
+pub const MARKS_US_MEAS: [f64; 3] = [1000.0, 1500.0, 2000.0];
 pub const STICK_STALE: Duration = Duration::from_secs(2);
-/// The channels the message carries.
 pub const CHANNELS: usize = 16;
-/// The channels that have `RCn_MIN`, `RCn_TRIM` and `RCn_MAX`.
 pub const MAPPED_CHANNELS: usize = 8;
-/// The mark of a channel's `MIN`, `TRIM` and `MAX` on its bar.
 const MARKER: Color32 = Color32::from_rgb(235, 160, 40);
-/// Shown in place of the markers and tags when the vehicle has no `RC1_MIN`.
 pub const NO_RC_PARAMS: &str = "this firmware has no RC mapping parameters";
 const BAR_HEIGHT: f32 = 16.0;
-/// What a bar leaves free on its line for the words after it; the bar takes the rest of the width.
 const AFTER_CHANNEL_BAR: f32 = 340.0;
 const AFTER_FUNCTION_BAR: f32 = 220.0;
 
@@ -50,42 +31,32 @@ fn bar_size(ui: &egui::Ui, after: f32) -> egui::Vec2 {
         BAR_HEIGHT,
     )
 }
-/// A channel counts as moved when its captured range reaches below the first and above the second.
 pub const MOVED_BELOW_US: u16 = 1300;
 pub const MOVED_ABOVE_US: u16 = 1700;
-/// Shown next to "Calibrate radio".
 pub const PREPARE_TEXT: &str =
     "Transmitter on in its CRSF model; battery unplugged, no propellers.";
 pub const CAPTURE_TEXT: &str =
     "Move every stick and switch slowly to both ends and hold each end briefly, then press Done.";
 pub const CENTRE_TEXT: &str = "Centre the sticks, throttle down, then OK";
 pub const NOT_SAVED_TEXT: &str = "Applied in RAM; not saved to flash";
-/// Why "Calibrate radio" is disabled while mapping edits are staged.
 pub const STAGED_TEXT: &str = "mapping edits are staged: Apply or Revert them first";
-/// Why the mapping section is disabled during a calibration.
 pub const CALIBRATING_TEXT: &str = "a calibration is in progress";
-/// The largest `RCn_DZ`, in microseconds.
 pub const DEAD_ZONE_MAX: i64 = 200;
-/// The order of the four drop-downs.
 const MAP_ORDER: [Function; 4] = [
     Function::Roll,
     Function::Pitch,
     Function::Throttle,
     Function::Yaw,
 ];
-/// The drawn range of a captured channel.
 const CAPTURED: Color32 = Color32::from_rgba_premultiplied(40, 110, 60, 140);
 
 #[derive(Default)]
 pub struct Radio {
     flow: Flow,
-    /// The last Apply, until a save is accepted.
     applied: Option<Applied>,
-    /// Mapping edits not yet written, by parameter name.
     staged: BTreeMap<String, i64>,
 }
 
-/// Where the calibration stands.
 #[derive(Default)]
 enum Flow {
     #[default]
@@ -95,7 +66,6 @@ enum Flow {
     Review(Capture),
 }
 
-/// What the user has moved so far, per channel 1 to 16.
 #[derive(Debug, Clone, Default)]
 pub struct Capture {
     pub ranges: [Option<(u16, u16)>; CHANNELS],
@@ -103,7 +73,6 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Widen every channel's range by the latest values.
     pub fn observe(&mut self, values: &[Option<u16>]) {
         for (range, value) in self.ranges.iter_mut().zip(values) {
             if let Some(v) = *value {
@@ -115,15 +84,12 @@ impl Capture {
         }
     }
 
-    /// Take the current value of each channel as its trim.
     pub fn centre(&mut self, values: &[Option<u16>]) {
         for (trim, value) in self.trims.iter_mut().zip(values) {
             *trim = *value;
         }
     }
 
-    /// The new (`MIN`, `TRIM`, `MAX`) of a channel (0 for channel 1) that was moved; `None` for "not moved".
-    /// `TRIM` is clamped into [`MIN`, `MAX`].
     pub fn moved(&self, channel: usize) -> Option<(i64, Option<i64>, i64)> {
         let (lo, hi) = self.ranges.get(channel).copied().flatten()?;
         if !(lo < MOVED_BELOW_US && hi > MOVED_ABOVE_US) {
@@ -134,8 +100,6 @@ impl Capture {
         Some((lo, trim, hi))
     }
 
-    /// The writes of Apply: for channels 1 to 8 that were moved, each of `RCn_MIN`, `RCn_TRIM` and
-    /// `RCn_MAX` whose value differs from the vehicle's current one. Channels 9 to 16 never.
     pub fn writes(&self, mapping: &Mapping) -> Vec<(String, i64)> {
         let mut out = Vec::new();
         for channel in 0..MAPPED_CHANNELS {
@@ -160,17 +124,13 @@ impl Capture {
     }
 }
 
-/// An Apply that was sent.
 struct Applied {
-    /// Session time of the press.
     at: Duration,
     sent: Vec<(String, i64)>,
-    /// A save of this session was accepted after `at`.
     saved: bool,
 }
 
 impl Applied {
-    /// An unsaved Apply takes the new writes into the same line; a saved or absent one is replaced.
     fn record(slot: &mut Option<Applied>, at: Duration, writes: Vec<(String, i64)>) {
         match slot {
             Some(applied) if !applied.saved => {
@@ -193,11 +153,10 @@ impl Applied {
     }
 }
 
-/// Whether the vehicle's last command is an accepted "Save to flash" started at or after `at`.
 pub(super) fn saved_since(state: &VehicleState, at: Duration) -> bool {
     state.command.as_ref().is_some_and(|r| {
         r.command == 245
-            && r.params[0] == 1.0
+            && r.params_meas[0] == 1.0
             && r.started >= at
             && matches!(r.status, CommandStatus::Finished { accepted: true, .. })
     })
@@ -227,11 +186,9 @@ impl View for Radio {
     }
 }
 
-/// From this width on the channels stand beside the other sections instead of under them.
 const WIDE: f32 = 1300.0;
 
 impl Radio {
-    /// The receiver's state, the function bars, the calibration and the mapping, each in a card.
     fn sections(
         &mut self,
         ui: &mut egui::Ui,
@@ -269,7 +226,7 @@ impl Radio {
             }
             ui.label(radio_status_text(store.entry("RADIO_STATUS", 0)));
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let control = ManualControl::of(store, cx.now);
@@ -282,7 +239,7 @@ impl Radio {
                 });
             }
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             if *mapping == Mapping::Missing {
@@ -296,10 +253,9 @@ impl Radio {
                 applied_section(ui, cx, applied);
             }
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
     }
 
-    /// The sixteen channel bars with their marks, in a card.
     fn channels(&self, ui: &mut egui::Ui, sticks: &Sticks, mapping: &Mapping) {
         let capture = match &self.flow {
             Flow::Capturing(c) | Flow::Centre(c) | Flow::Review(c) => Some(c),
@@ -331,7 +287,6 @@ impl Radio {
             }
         });
     }
-    /// The calibration: the button and its reason, the steps, and the "not saved" line.
     fn calibration(
         &mut self,
         ui: &mut egui::Ui,
@@ -443,7 +398,6 @@ impl Radio {
         };
     }
 
-    /// The staged values that differ from the vehicle's current ones.
     fn staged_writes(&self, params: &ParamTable) -> Vec<(String, i64)> {
         self.staged
             .iter()
@@ -452,7 +406,6 @@ impl Radio {
             .collect()
     }
 
-    /// Stage `value` of `name`; a value equal to the vehicle's is no edit.
     fn stage(&mut self, params: &ParamTable, name: &str, value: i64) {
         if current_number(params, name) == Some(value) {
             self.staged.remove(name);
@@ -461,7 +414,6 @@ impl Radio {
         }
     }
 
-    /// The mapping: a channel for each function, and its reversal and dead zone, as staged edits.
     fn mapping_editor(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx, mapping: &Mapping) {
         ui.separator();
         theme::section_title(ui, "Mapping");
@@ -602,7 +554,6 @@ impl Radio {
         }
     }
 
-    /// Why the mapping section is disabled; `None` when it may be edited.
     fn mapping_gate(&self, cx: &ViewCtx, mapping: &Mapping) -> Option<&'static str> {
         if let Some(reason) = status::configure_blocked(cx.access) {
             return Some(reason);
@@ -619,12 +570,10 @@ impl Radio {
     }
 }
 
-/// The vehicle's current value of a parameter, as an integer.
 fn current_number(params: &ParamTable, name: &str) -> Option<i64> {
-    params.value(name).map(|v| v.as_f64() as i64)
+    params.value(name).map(|v| v.as_f64_meas() as i64)
 }
 
-/// Why "Apply mapping" is disabled; `None` when it may be pressed.
 fn mapping_apply_gate(cx: &ViewCtx, writes: usize) -> Option<&'static str> {
     if let Some(reason) = status::configure_blocked(cx.access) {
         return Some(reason);
@@ -635,7 +584,6 @@ fn mapping_apply_gate(cx: &ViewCtx, writes: usize) -> Option<&'static str> {
     (writes == 0).then_some("nothing staged: change a channel, Reversed or Dead zone")
 }
 
-/// Why "Calibrate radio" is disabled; `None` when it may be pressed.
 fn calibrate_gate(
     cx: &ViewCtx,
     sticks: &Sticks,
@@ -659,7 +607,6 @@ fn calibrate_gate(
     staged.then_some(STAGED_TEXT)
 }
 
-/// Why "Apply" is disabled; `None` when it may be pressed.
 fn apply_gate(cx: &ViewCtx, writes: usize) -> Option<&'static str> {
     if let Some(reason) = status::configure_blocked(cx.access) {
         return Some(reason);
@@ -671,7 +618,6 @@ fn apply_gate(cx: &ViewCtx, writes: usize) -> Option<&'static str> {
         .then_some("nothing to write: no channel was moved, or the vehicle already has the values")
 }
 
-/// The review: channels 1 to 8 as current -> captured, channels 9 to 16 as captured only.
 fn review_table(ui: &mut egui::Ui, capture: &Capture, mapping: &Mapping) {
     ui.label("Review (current -> captured)");
     let number = |v: Option<i64>| v.map_or_else(|| "—".to_string(), |v| v.to_string());
@@ -712,8 +658,6 @@ fn review_table(ui: &mut egui::Ui, capture: &Capture, mapping: &Mapping) {
     }
 }
 
-/// After Apply, until a save is accepted: the "not saved" line, what the vehicle did with the writes,
-/// and "Save to flash" (the Parameters tab's command and gate).
 fn applied_section(ui: &mut egui::Ui, cx: &mut ViewCtx, applied: &Applied) {
     ui.colored_label(YELLOW, NOT_SAVED_TEXT);
     let table = &cx.state.params;
@@ -739,7 +683,7 @@ fn applied_section(ui: &mut egui::Ui, cx: &mut ViewCtx, applied: &Applied) {
         if actions::button(ui, "Save to flash", gate) {
             cx.commands.push(Command::SendCommand {
                 command: MavCmd::MAV_CMD_PREFLIGHT_STORAGE,
-                params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             });
         }
         if let Some(reason) = gate
@@ -751,17 +695,11 @@ fn applied_section(ui: &mut egui::Ui, cx: &mut ViewCtx, applied: &Applied) {
     actions::status_line(ui, cx.state);
 }
 
-/// What the latest `RC_CHANNELS` says.
 pub struct Sticks {
-    /// Microseconds of channel 1 to 16 as received; `None` for a channel the message marks unused (65535) or
-    /// does not carry (beyond `chancount`).
     pub values: Vec<Option<u16>>,
-    /// `chancount`, at most 16; 16 when nothing was received.
     pub count: usize,
     pub rssi: Option<u8>,
-    /// How old the message is; `None` when never seen or no session.
     pub age: Option<Duration>,
-    /// Seen within [`STICK_STALE`].
     pub fresh: bool,
 }
 
@@ -772,21 +710,21 @@ impl Sticks {
         };
         let age = now.map(|now| now.saturating_sub(entry.last_seen));
         let count = entry
-            .number("chancount")
+            .number_meas("chancount")
             .map_or(CHANNELS, |n| (n as usize).min(CHANNELS));
         let values = (0..CHANNELS)
             .map(|i| {
                 if i >= count {
                     return None;
                 }
-                let raw = entry.number(&format!("chan{}_raw", i + 1))? as u16;
+                let raw = entry.number_meas(&format!("chan{}_raw", i + 1))? as u16;
                 (raw != u16::MAX).then_some(raw)
             })
             .collect();
         Sticks {
             values,
             count,
-            rssi: entry.number("rssi").map(|r| r as u8),
+            rssi: entry.number_meas("rssi").map(|r| r as u8),
             age,
             fresh: age.is_some_and(|a| a <= STICK_STALE),
         }
@@ -802,12 +740,10 @@ impl Sticks {
         }
     }
 
-    /// How many bars: `chancount` of the last message, 16 before any.
     pub fn shown(&self) -> usize {
         self.count
     }
 
-    /// The age of the last RC_CHANNELS in words; "no stick data" when it is old or was never seen.
     pub fn age_line(&self) -> (String, Color32) {
         match (self.fresh, self.age) {
             (true, Some(age)) => (
@@ -826,28 +762,22 @@ impl Sticks {
     }
 }
 
-/// What the latest `MANUAL_CONTROL` says, as the vehicle sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ManualControl {
-    /// `y`: -1000 to 1000, positive for stick right.
     pub roll: i32,
-    /// `x`: -1000 to 1000, positive for stick forward.
     pub pitch: i32,
-    /// `r`: -1000 to 1000, positive for yaw right.
     pub yaw: i32,
-    /// `z`: 0 to 1000, 1000 for throttle up.
     pub throttle: i32,
 }
 
 impl ManualControl {
-    /// `None` when none was received, when it is older than [`STICK_STALE`] or when there is no session.
     pub fn of(store: &MessageStore, now: Option<Duration>) -> Option<ManualControl> {
         let entry = store.entry("MANUAL_CONTROL", 0)?;
         let age = now?.saturating_sub(entry.last_seen);
         if age > STICK_STALE {
             return None;
         }
-        let field = |name: &str| entry.number(name).map(|n| n as i32);
+        let field = |name: &str| entry.number_meas(name).map(|n| n as i32);
         Some(ManualControl {
             roll: field("y")?,
             pitch: field("x")?,
@@ -857,7 +787,6 @@ impl ManualControl {
     }
 }
 
-/// The four functions of the function bars, in the order they are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Function {
     Roll,
@@ -874,7 +803,6 @@ impl Function {
         Function::Throttle,
     ];
 
-    /// The parameter that maps the function to a channel.
     fn map_param(self) -> &'static str {
         match self {
             Function::Roll => "RCMAP_ROLL",
@@ -893,7 +821,6 @@ impl Function {
         }
     }
 
-    /// The direction the user should see when they move the stick (the contract's sign convention).
     pub fn direction(self) -> &'static str {
         match self {
             Function::Roll => "stick right: +",
@@ -912,7 +839,6 @@ impl Function {
         }
     }
 
-    /// The scale of the bar.
     pub fn range(self) -> (i32, i32) {
         match self {
             Function::Throttle => (0, 1000),
@@ -920,7 +846,6 @@ impl Function {
         }
     }
 
-    /// The line next to the bar: the name, the value or "no data", and the expected direction.
     pub fn text(self, value: Option<i32>) -> String {
         match value {
             Some(v) => format!("{}: {v} ({})", self.name(), self.direction()),
@@ -929,7 +854,6 @@ impl Function {
     }
 }
 
-/// `MIN`, `TRIM` and `MAX` of one channel and the functions mapped to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelMarks {
     pub min: Option<i64>,
@@ -955,14 +879,10 @@ impl ChannelMarks {
     }
 }
 
-/// The vehicle's RC parameters as the markers and tags of channels 1 to 8 need them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mapping {
-    /// The parameter list is not complete: nothing is drawn.
     NotReady,
-    /// The list is complete and has no `RC1_MIN`.
     Missing,
-    /// One entry per channel 1 to 8.
     Marks(Vec<ChannelMarks>),
 }
 
@@ -974,7 +894,7 @@ impl Mapping {
         if params.value("RC1_MIN").is_none() {
             return Mapping::Missing;
         }
-        let number = |name: &str| params.value(name).map(|v| v.as_f64() as i64);
+        let number = |name: &str| params.value(name).map(|v| v.as_f64_meas() as i64);
         let mut marks: Vec<ChannelMarks> = (1..=MAPPED_CHANNELS)
             .map(|n| ChannelMarks {
                 min: number(&format!("RC{n}_MIN")),
@@ -1000,7 +920,6 @@ impl Mapping {
         Mapping::Marks(marks)
     }
 
-    /// The markers and tags of channel `index` (0 for channel 1), if there are any to draw.
     pub fn channel(&self, index: usize) -> Option<&ChannelMarks> {
         match self {
             Mapping::Marks(marks) => marks.get(index),
@@ -1009,7 +928,6 @@ impl Mapping {
     }
 }
 
-/// `rssi` of RC_CHANNELS: 0 to 254, 255 unknown.
 pub fn link_quality_text(rssi: Option<u8>) -> String {
     match rssi {
         None | Some(255) => "Link quality: unknown".to_string(),
@@ -1020,8 +938,7 @@ pub fn link_quality_text(rssi: Option<u8>) -> String {
     }
 }
 
-/// The share of the bar (0 to 1) a value in microseconds fills on the 800 to 2200 scale.
-pub fn fraction(us: u16) -> f32 {
+pub fn fraction_frac(us: u16) -> f32 {
     ((f64::from(us) - SCALE_US.0) / (SCALE_US.1 - SCALE_US.0)).clamp(0.0, 1.0) as f32
 }
 
@@ -1029,14 +946,13 @@ fn value_text(value: Option<u16>) -> String {
     value.map_or_else(|| "—".to_string(), |us| us.to_string())
 }
 
-/// `RADIO_STATUS` in one line, or that there is none.
 pub fn radio_status_text(entry: Option<&MessageEntry>) -> String {
     let Some(entry) = entry else {
         return "RADIO_STATUS: none received".to_string();
     };
     let field = |name: &str| {
         entry
-            .number(name)
+            .number_meas(name)
             .map_or_else(|| "—".to_string(), |n| format!("{n}"))
     };
     format!(
@@ -1059,8 +975,8 @@ fn marks_header(ui: &mut egui::Ui) {
             Sense::hover(),
         );
         let painter = ui.painter_at(rect);
-        for mark in MARKS_US {
-            let x = rect.left() + fraction(mark as u16) * rect.width();
+        for mark in MARKS_US_MEAS {
+            let x = rect.left() + fraction_frac(mark as u16) * rect.width();
             painter.text(
                 egui::pos2(x, rect.center().y),
                 egui::Align2::CENTER_CENTER,
@@ -1083,18 +999,23 @@ fn bar(
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
     if let Some((lo, hi)) = captured {
         let span = Rect::from_min_max(
-            egui::pos2(rect.left() + fraction(lo) * rect.width(), rect.top()),
-            egui::pos2(rect.left() + fraction(hi) * rect.width(), rect.bottom()),
+            egui::pos2(rect.left() + fraction_frac(lo) * rect.width(), rect.top()),
+            egui::pos2(
+                rect.left() + fraction_frac(hi) * rect.width(),
+                rect.bottom(),
+            ),
         );
         painter.rect_filled(span, 0.0, CAPTURED);
     }
     if let Some(us) = value {
-        let filled =
-            Rect::from_min_size(rect.min, vec2(rect.width() * fraction(us), rect.height()));
+        let filled = Rect::from_min_size(
+            rect.min,
+            vec2(rect.width() * fraction_frac(us), rect.height()),
+        );
         painter.rect_filled(filled, 3.0, theme::ACCENT.gamma_multiply(0.85));
     }
-    for mark in MARKS_US {
-        let x = rect.left() + fraction(mark as u16) * rect.width();
+    for mark in MARKS_US_MEAS {
+        let x = rect.left() + fraction_frac(mark as u16) * rect.width();
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             Stroke::new(1.0, ui.visuals().weak_text_color()),
@@ -1105,7 +1026,7 @@ fn bar(
         .flat_map(|m| [m.min, m.trim, m.max])
         .flatten()
     {
-        let x = rect.left() + fraction(us.clamp(0, i64::from(u16::MAX)) as u16) * rect.width();
+        let x = rect.left() + fraction_frac(us.clamp(0, i64::from(u16::MAX)) as u16) * rect.width();
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             Stroke::new(2.0, MARKER),
@@ -1119,8 +1040,6 @@ fn bar(
     );
 }
 
-/// A function bar: the value on `range`, drawn from the left edge for 0 at the bottom of the range and
-/// from the centre for a signed range. Empty for `None`.
 fn function_bar(ui: &mut egui::Ui, value: Option<i32>, range: (i32, i32)) {
     let (rect, _) = ui.allocate_exact_size(bar_size(ui, AFTER_FUNCTION_BAR), Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1176,7 +1095,7 @@ mod tests {
                     .iter()
                     .map(|(n, v)| Field {
                         name: (*n).into(),
-                        value: FieldValue::Number(*v),
+                        value: FieldValue::Number { value_meas: *v },
                     })
                     .collect(),
             },
@@ -1196,14 +1115,14 @@ mod tests {
 
     #[test]
     fn the_bar_scale_is_800_to_2200_with_marks_at_1000_1500_2000() {
-        assert_eq!(fraction(800), 0.0);
-        assert_eq!(fraction(2200), 1.0);
-        assert_eq!(fraction(1500), 0.5);
-        assert_eq!(fraction(700), 0.0);
-        assert_eq!(fraction(3000), 1.0);
-        assert!((fraction(1000) - 200.0 / 1400.0).abs() < 1e-6);
-        assert!((fraction(2000) - 1200.0 / 1400.0).abs() < 1e-6);
-        assert_eq!(MARKS_US, [1000.0, 1500.0, 2000.0]);
+        assert_eq!(fraction_frac(800), 0.0);
+        assert_eq!(fraction_frac(2200), 1.0);
+        assert_eq!(fraction_frac(1500), 0.5);
+        assert_eq!(fraction_frac(700), 0.0);
+        assert_eq!(fraction_frac(3000), 1.0);
+        assert!((fraction_frac(1000) - 200.0 / 1400.0).abs() < 1e-6);
+        assert!((fraction_frac(2000) - 1200.0 / 1400.0).abs() < 1e-6);
+        assert_eq!(MARKS_US_MEAS, [1000.0, 1500.0, 2000.0]);
     }
 
     #[test]

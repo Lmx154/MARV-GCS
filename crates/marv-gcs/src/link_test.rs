@@ -1,14 +1,3 @@
-//! The link test tool (`marv-link-test`): no window, a plain read and write loop over a transport.
-//!
-//! It sends the ground station's heartbeat and, after a quiet start, a counted series of `MARV_TEST`
-//! messages, and reports what comes back: frames per sender and message, the `MARV_TEST` sequence
-//! numbers of the flight controller, the header sequence gaps of every sender, bytes per second.
-//! It makes no judgement; a human reads the percentages.
-//!
-//! The station's MAVLink layer speaks the `marv` dialect, so the deframer knows `MARV_TEST`: it
-//! checks its checksum (a frame with a wrong one is counted in the deframer's `crc_errors` and never
-//! reaches this tool) and delivers it decoded.
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
@@ -43,14 +32,12 @@ pub const DEFAULT_RATE_HZ: f64 = 10.0;
 pub const DEFAULT_DURATION_S: f64 = 30.0;
 pub const DEFAULT_QUIET_START_S: f64 = 2.0;
 
-/// `MARV_TEST.tag` of the flight controller and of the ground station.
 pub const TAG_FLIGHT_CONTROLLER: u8 = 1;
 pub const TAG_GROUND_STATION: u8 = 2;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 const READ_BUFFER: usize = 4096;
-/// Messages printed in full as they arrive: the first `MARV_TEST` of the flight controller.
 const FULL_PRINTS: usize = 3;
 const HEADER_LEN: usize = 10;
 
@@ -69,7 +56,6 @@ pub enum Parsed {
     Help,
 }
 
-/// Parse the arguments after the program name. The error text is one line, without the usage.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut args = args.into_iter();
     let mut endpoint = None;
@@ -135,7 +121,6 @@ fn seconds(text: &str, option: &str) -> Result<f64, String> {
     }
 }
 
-/// Lost frames by the 8-bit header sequence of one sender.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SeqGaps {
     pub received: u64,
@@ -152,28 +137,20 @@ impl SeqGaps {
         self.received += 1;
     }
 
-    /// Lost frames as a percentage of the frames expected (received plus lost).
-    pub fn loss_percent(&self) -> f64 {
+    pub fn loss_pct(&self) -> f64 {
         percent(self.lost, self.received + self.lost)
     }
 }
 
-/// `MARV_TEST` messages with `tag` 1 (the flight controller), counted by their `seq`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MarvTestStats {
     pub received: u64,
     pub first_seq: Option<u32>,
     pub last_seq: Option<u32>,
-    /// Gaps in `seq`: numbers skipped between two messages that arrived in order.
     pub lost: u64,
-    /// The same `seq` as the message before it.
     pub duplicates: u64,
-    /// A `seq` below the one before it (not equal): the sender restarted, or messages are reordered.
     pub restarts: u64,
-    /// `MARV_TEST` with a tag other than 1.
     pub other_tag: u64,
-    /// `MARV_TEST` whose payload would not decode (a wrong checksum never gets this far: the deframer
-    /// counts it in `RxStats::crc_errors`).
     pub bad_frames: u64,
     next_expected: Option<u32>,
 }
@@ -198,8 +175,7 @@ impl MarvTestStats {
         self.next_expected = Some(seq.wrapping_add(1));
     }
 
-    /// Lost as a percentage of the messages expected (received plus lost).
-    pub fn loss_percent(&self) -> f64 {
+    pub fn loss_pct(&self) -> f64 {
         percent(self.lost, self.received + self.lost)
     }
 }
@@ -212,7 +188,6 @@ fn percent(part: u64, whole: u64) -> f64 {
     }
 }
 
-/// Everything counted from the frames that arrived.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub elapsed: Duration,
@@ -220,22 +195,16 @@ pub struct Report {
     pub sent_tests: u32,
     pub frames: u64,
     pub bytes: u64,
-    /// Frames per (system id, component id, message id).
     pub messages: BTreeMap<(u8, u8, u32), u64>,
-    /// Header sequence gaps per (system id, component id).
     pub senders: BTreeMap<(u8, u8), SeqGaps>,
     pub marv_test: MarvTestStats,
-    /// The first `MARV_TEST` of the flight controller, in full.
     pub first_tests: Vec<String>,
     pub radio_status: u64,
-    /// The deframer's own counters at the end.
     pub rx: RxStats,
-    /// Set when the link ended the run before its time.
     pub link_error: Option<String>,
 }
 
 impl Report {
-    /// Counts one frame; returns the text of a message that is to be printed in full right away.
     fn on_frame(&mut self, frame: &Frame) -> Option<String> {
         self.frames += 1;
         *self
@@ -288,13 +257,11 @@ fn payload(frame: &Frame) -> &[u8] {
     &frame.raw[HEADER_LEN..HEADER_LEN + usize::from(frame.raw[1])]
 }
 
-/// The name of a message id in the `marv` dialect.
 fn name_of(id: u32) -> String {
     MavMessage::default_message_from_id(id)
         .map_or_else(|| format!("UNKNOWN_{id}"), |m| m.message_name().to_string())
 }
 
-/// One MAVLink 2 frame from the ground station; the sequence number counts every frame sent.
 struct Sender {
     system_id: u8,
     component_id: u8,
@@ -326,13 +293,11 @@ fn ground_station_heartbeat() -> HEARTBEAT_DATA {
     }
 }
 
-/// What the reader thread passes on.
 enum Input {
     Received {
         bytes: usize,
         frames: Vec<Frame>,
     },
-    /// The reader ended: the link is down (or the run is over, with the last frames).
     Ended {
         frames: Vec<Frame>,
         stats: RxStats,
@@ -375,8 +340,6 @@ fn read_loop(
     });
 }
 
-/// Runs the test: opens the endpoint, sends and listens for `args.duration_s`, prints a line per
-/// second and the summary to `out`, and returns the counts.
 pub fn run(args: &Args, out: &mut dyn Write) -> Result<Report, String> {
     let link = open(&args.endpoint).map_err(|e| e.to_string())?;
     let mut writer = link.writer;
@@ -496,7 +459,6 @@ pub fn run(args: &Args, out: &mut dyn Write) -> Result<Report, String> {
     Ok(report)
 }
 
-/// Takes what the reader thread passed on; true when the reader has ended.
 fn absorb(input: Input, report: &mut Report, out: &mut dyn Write) -> bool {
     let (frames, ended) = match input {
         Input::Received { bytes, frames } => {
@@ -595,7 +557,7 @@ fn write_summary(out: &mut dyn Write, args: &Args, report: &Report) {
             gaps.received,
             gaps.lost,
             gaps.received + gaps.lost,
-            gaps.loss_percent()
+            gaps.loss_pct()
         );
     }
     let marv = &report.marv_test;
@@ -607,7 +569,7 @@ fn write_summary(out: &mut dyn Write, args: &Args, report: &Report) {
         seq(marv.first_seq),
         seq(marv.last_seq),
         marv.lost,
-        marv.loss_percent(),
+        marv.loss_pct(),
         marv.duplicates,
         marv.restarts
     );

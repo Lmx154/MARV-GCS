@@ -1,5 +1,3 @@
-//! The heading check (decision section 5): straight legs with a known compass error, and too few records.
-
 use gcs_magcal::heading::{
     self, GpsRecord, HeadingCheck, ImuSample, MIN_RECORDS, MIN_SPEED_MPS, TOLERANCE_DEG,
 };
@@ -11,9 +9,6 @@ use common::*;
 
 const SITE: (f64, f64, f64, f64) = (33.0, -145.0, 12_000.0, 2026.5);
 
-/// A walk of `n_fast` GPS records at 1 Hz (course around the compass, speed 1.4 m/s) and `n_slow` records at 0.5 m/s
-/// with a nonsense course, and the IMU at 25 Hz. The compass reads `error_deg` more than the truth: the vehicle's
-/// attitude is generated with heading course + error. `course_noise_deg` is the GPS course noise.
 fn walk(
     error_deg: f64,
     n_fast: usize,
@@ -33,24 +28,22 @@ fn walk(
         };
         let heading = course + error_deg;
         for k in 0..25 {
-            // A little wobble in pitch and roll, as carried by hand.
-            let att = attitude(
+            let att = attitude_norm(
                 heading,
                 20.0 + 5.0 * (k as f64 / 4.0).sin(),
                 -15.0 + 4.0 * (k as f64 / 3.0).cos(),
             );
-            let b = mv(&att, f.ned_ut);
-            let a = mv(&att, [0.0, 0.0, 1.0]).map(|d| -ONE_G * d);
+            let b = mv_any(&att, f.ned_ut);
+            let a = mv_any(&att, [0.0, 0.0, 1.0]).map(|d| -ONE_G * d);
             imu.push(ImuSample {
                 time_usec: sec as u64 * 1_000_000 + k as u64 * 40_000,
-                accel: to_f32(a),
-                mag: to_f32(b.map(|v| v / 100.0)),
+                accel_mps2: to_f32_any(a),
+                mag_meas: to_f32_any(b.map(|v| v / 100.0)),
             });
         }
         gps.push(GpsRecord {
-            // GPS records come a few tens of ms away from an IMU sample.
             time_usec: sec as u64 * 1_000_000 + 13_000,
-            course_deg: (course + course_noise_deg * rng.gauss()).rem_euclid(360.0),
+            course_deg: (course + course_noise_deg * rng.gauss_norm()).rem_euclid(360.0),
             speed_mps: if slow { 0.5 } else { 1.4 },
         });
     }
@@ -114,7 +107,6 @@ fn with_gps_noise_the_median_is_close_and_the_spread_is_the_mad() {
     };
     assert_eq!(records, 60);
     assert!((median_deg - 25.0).abs() < 2.0, "{median_deg}");
-    // The MAD of a Gaussian is 0.6745 sigma.
     assert!((spread_deg - 0.6745 * sigma).abs() < 1.2, "{spread_deg}");
 }
 
@@ -140,7 +132,6 @@ fn nine_records_are_not_enough() {
 
 #[test]
 fn heading_of_a_tilted_compass_is_tilt_compensated() {
-    // Level, nose to the field's north: heading 0. Nose to the east: 90.
     let f = wmm::field(SITE.0, SITE.1, SITE.2, SITE.3).unwrap();
     for (yaw, pitch, roll) in [
         (0.0, 0.0, 0.0),
@@ -148,11 +139,10 @@ fn heading_of_a_tilted_compass_is_tilt_compensated() {
         (200.0, -30.0, 35.0),
         (-45.0, 0.0, 60.0),
     ] {
-        let att = attitude(yaw, pitch, roll);
-        let b = mv(&att, f.ned_ut);
-        let a = mv(&att, [0.0, 0.0, 1.0]).map(|d| -ONE_G * d);
-        let h = heading::compass_heading_deg(to_f32(a), to_f32(b)).unwrap();
-        // The horizontal field is `declination` east of true north, so the compass reads yaw - declination.
+        let att = attitude_norm(yaw, pitch, roll);
+        let b = mv_any(&att, f.ned_ut);
+        let a = mv_any(&att, [0.0, 0.0, 1.0]).map(|d| -ONE_G * d);
+        let h = heading::compass_heading_deg(to_f32_any(a), to_f32_any(b)).unwrap();
         let want = (yaw - f.declination_deg).rem_euclid(360.0);
         let d = (h - want + 180.0).rem_euclid(360.0) - 180.0;
         assert!(d.abs() < 0.01, "yaw {yaw}: {h} against {want}");

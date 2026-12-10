@@ -6,7 +6,6 @@ struct Rig {
     service: Messages,
     state: VehicleState,
     out: Vec<Message>,
-    /// `Ctx::changed` after the last call.
     changed: bool,
 }
 
@@ -93,7 +92,7 @@ fn imu(id: u8, xacc: f32) -> Message {
 fn num(name: &str, value: f64) -> Field {
     Field {
         name: name.to_owned(),
-        value: FieldValue::Number(value),
+        value: FieldValue::Number { value_meas: value },
     }
 }
 
@@ -104,13 +103,13 @@ fn text(name: &str, value: &str) -> Field {
     }
 }
 
-/// Compare with NaN equal to NaN.
 fn assert_fields(actual: &[Field], expected: &[Field]) {
     assert_eq!(actual.len(), expected.len(), "{actual:?}");
     for (a, e) in actual.iter().zip(expected) {
         assert_eq!(a.name, e.name);
         match (&a.value, &e.value) {
-            (FieldValue::Number(x), FieldValue::Number(y)) if x.is_nan() && y.is_nan() => {}
+            (FieldValue::Number { value_meas: x }, FieldValue::Number { value_meas: y })
+                if x.is_nan() && y.is_nan() => {}
             (x, y) => assert_eq!(x, y, "{}", a.name),
         }
     }
@@ -308,8 +307,8 @@ fn highres_imu_instances_get_separate_labelled_entries() {
     assert_eq!(zero.name, "HIGHRES_IMU");
     assert_eq!((zero.count, two.count), (1, 2));
     assert_eq!(two.last_seen, Duration::from_micros(3_000));
-    assert_eq!(two.number("xacc"), Some(3.0));
-    assert_eq!(zero.number("xacc"), Some(1.0));
+    assert_eq!(two.number_meas("xacc"), Some(3.0));
+    assert_eq!(zero.number_meas("xacc"), Some(1.0));
     assert!(store.entries.keys().all(|k| k.message_id == 105));
 }
 
@@ -332,7 +331,7 @@ fn message_without_instance_field_has_instance_zero_and_plain_label() {
         ("HEARTBEAT", "HEARTBEAT")
     );
     assert_eq!(entry.text("mavtype"), Some("MAV_TYPE_QUADROTOR"));
-    assert_eq!(entry.number("custom_mode"), Some(3.0));
+    assert_eq!(entry.number_meas("custom_mode"), Some(3.0));
 }
 
 #[test]
@@ -385,7 +384,6 @@ fn undecodable_message_with_id_outside_the_dialect_is_still_named() {
     assert!(rig.store().entry("UNKNOWN_9999999", 0).is_some());
 }
 
-/// Feed `message` at `hz` from `from_us` for `seconds`; returns the time after the last one.
 fn stream(rig: &mut Rig, message: &Message, hz: u64, from_us: u64, seconds: u64) -> u64 {
     let mut last = from_us;
     for i in 0..=hz * seconds {
@@ -480,9 +478,9 @@ fn every_number_field_gets_a_point_and_nan_gets_none() {
     rig.frame(&known(1, 1, 1, imu(2, 4.0)), 2_500_000);
     let store = rig.store();
     let xacc = store.series("HIGHRES_IMU", 2, "xacc").unwrap();
-    assert_eq!(xacc.points, VecDeque::from([[2.5, 4.0]]));
+    assert_eq!(xacc.points_meas, VecDeque::from([[2.5, 4.0]]));
     let yacc = store.series("HIGHRES_IMU", 2, "yacc").unwrap();
-    assert_eq!(yacc.points, VecDeque::from([[1.5, -2.5], [2.5, -2.5]]));
+    assert_eq!(yacc.points_meas, VecDeque::from([[1.5, -2.5], [2.5, -2.5]]));
     assert!(store.series("HIGHRES_IMU", 2, "fields_updated").is_none());
     let count = store
         .series
@@ -519,11 +517,11 @@ fn instances_have_separate_series() {
     rig.frame(&known(1, 1, 2, imu(2, 3.0)), 3_000_000);
     let store = rig.store();
     assert_eq!(
-        store.series("HIGHRES_IMU", 0, "xacc").unwrap().points,
+        store.series("HIGHRES_IMU", 0, "xacc").unwrap().points_meas,
         VecDeque::from([[1.0, 1.0]])
     );
     assert_eq!(
-        store.series("HIGHRES_IMU", 2, "xacc").unwrap().points,
+        store.series("HIGHRES_IMU", 2, "xacc").unwrap().points_meas,
         VecDeque::from([[2.0, 2.0], [3.0, 3.0]])
     );
     assert!(store.series("HIGHRES_IMU", 1, "xacc").is_none());
@@ -535,10 +533,18 @@ fn series_drop_points_older_than_history() {
     for second in [0u64, 10, 59, 61, 120] {
         rig.frame(&known(1, 1, 0, imu(0, second as f32)), second * 1_000_000);
     }
-    let points = &rig.store().series("HIGHRES_IMU", 0, "xacc").unwrap().points;
+    let points = &rig
+        .store()
+        .series("HIGHRES_IMU", 0, "xacc")
+        .unwrap()
+        .points_meas;
     assert_eq!(points, &VecDeque::from([[61.0, 61.0], [120.0, 120.0]]));
     rig.frame(&known(1, 1, 0, imu(0, 1.0)), 180_000_000);
-    let points = &rig.store().series("HIGHRES_IMU", 0, "xacc").unwrap().points;
+    let points = &rig
+        .store()
+        .series("HIGHRES_IMU", 0, "xacc")
+        .unwrap()
+        .points_meas;
     assert_eq!(
         points.len(),
         2,
@@ -556,13 +562,13 @@ fn ten_minutes_at_500_hz_stay_within_both_limits() {
     let store = rig.store();
     assert!(!store.series.is_empty());
     for (key, series) in &store.series {
-        assert!(series.points.len() <= MAX_POINTS, "{key:?}");
-        let newest = series.points.back().unwrap()[0];
-        let oldest = series.points.front().unwrap()[0];
+        assert!(series.points_meas.len() <= MAX_POINTS, "{key:?}");
+        let newest = series.points_meas.back().unwrap()[0];
+        let oldest = series.points_meas.front().unwrap()[0];
         assert!(newest - oldest <= HISTORY.as_secs_f64(), "{key:?}");
     }
     let xacc = store.series("HIGHRES_IMU", 0, "xacc").unwrap();
-    assert_eq!(xacc.points.len(), MAX_POINTS);
+    assert_eq!(xacc.points_meas.len(), MAX_POINTS);
     assert_eq!(store.entry("HIGHRES_IMU", 0).unwrap().count, 300_000);
 }
 
@@ -572,7 +578,11 @@ fn points_beyond_max_points_drop_the_oldest_first() {
     for i in 0..(MAX_POINTS as u64 + 10) {
         rig.frame(&known(1, 1, i as u8, imu(0, i as f32)), i * 100);
     }
-    let points = &rig.store().series("HIGHRES_IMU", 0, "xacc").unwrap().points;
+    let points = &rig
+        .store()
+        .series("HIGHRES_IMU", 0, "xacc")
+        .unwrap()
+        .points_meas;
     assert_eq!(points.len(), MAX_POINTS);
     assert_eq!(points.front().unwrap()[1], 10.0);
     assert_eq!(points.back().unwrap()[1], (MAX_POINTS + 9) as f64);
@@ -715,10 +725,10 @@ fn marv_test_is_listed_by_name_with_its_fields_and_series() {
             num("tag", 1.0),
         ],
     );
-    assert_eq!(entry.number("seq"), Some(1.0));
+    assert_eq!(entry.number_meas("seq"), Some(1.0));
     let seq = store.series("MARV_TEST", 0, "seq").unwrap();
     assert_eq!(
-        seq.points.iter().map(|p| p[1]).collect::<Vec<_>>(),
+        seq.points_meas.iter().map(|p| p[1]).collect::<Vec<_>>(),
         [0.0, 1.0]
     );
     assert!(store.entry("UNKNOWN_42420", 0).is_none());
@@ -753,7 +763,7 @@ fn marv_device_status_keeps_one_row_per_device() {
         .entries
         .iter()
         .filter(|(_, e)| e.name == "MARV_DEVICE_STATUS")
-        .map(|(k, e)| (k.instance, e.number("samples"), e.count, e.last_seen))
+        .map(|(k, e)| (k.instance, e.number_meas("samples"), e.count, e.last_seen))
         .collect();
     assert_eq!(
         rows,
@@ -791,21 +801,20 @@ fn a_second_marv_device_status_of_one_device_replaces_its_row() {
     assert_eq!(rows, 2);
     let baro = rig.store().entry("MARV_DEVICE_STATUS", 3).unwrap();
     assert_eq!(baro.count, 2);
-    assert_eq!(baro.number("samples"), Some(740.0));
+    assert_eq!(baro.number_meas("samples"), Some(740.0));
     assert_eq!(baro.last_seen, Duration::from_secs(2));
     assert_eq!(
         rig.store()
             .entry("MARV_DEVICE_STATUS", 4)
             .unwrap()
-            .number("samples"),
+            .number_meas("samples"),
         Some(5.0)
     );
-    // The history of the samples counter is kept per device.
     let series = rig
         .store()
         .series("MARV_DEVICE_STATUS", 3, "samples")
         .unwrap();
-    assert_eq!(series.points, [[1.0, 100.0], [2.0, 740.0]]);
+    assert_eq!(series.points_meas, [[1.0, 100.0], [2.0, 740.0]]);
 }
 
 #[test]

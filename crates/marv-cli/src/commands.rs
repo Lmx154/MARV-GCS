@@ -1,5 +1,3 @@
-//! The commands, run on a started session. Every wait is bounded by a deadline.
-
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -26,35 +24,20 @@ use crate::exit;
 use crate::waypoints;
 
 const POLL: Duration = Duration::from_millis(10);
-/// How long `param set` waits for the vehicle's reason after it saw the refusal.
 const REASON_GRACE: Duration = Duration::from_millis(300);
-/// How long the parameter list may take.
 const LIST_DEADLINE: Duration = Duration::from_secs(30);
-/// How long a parameter write waits for the vehicle's echo (the session retries three times).
 const WRITE_DEADLINE: Duration = Duration::from_secs(8);
-/// The longest a command is followed (the compass calibration takes up to 40 s on the vehicle); the
-/// session itself ends one by 20 s of silence.
 const COMMAND_DEADLINE: Duration = Duration::from_secs(90);
-/// How long a listing of the logs may take (the service gives up by itself after about 4 s).
 const LOGS_LIST_DEADLINE: Duration = Duration::from_secs(15);
-/// A download is followed for this long plus 1 s for every 5 000 bytes, a pace the link beats by far.
 const LOGS_GET_BASE: Duration = Duration::from_secs(30);
 const LOGS_GET_BYTES_PER_S: u64 = 5_000;
-/// The progress lines of `logs get` are at least this far apart.
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
-/// The buffer between the log's frames and the file.
 const FILE_BUFFER: usize = 256 * 1024;
-/// A backstop for a mission operation. The service ends it by itself (6 sends of 1.5 s, an item wait of 9 s, then
-/// the same for the read-back), but a link that loses many frames makes every item cost several retries (16
-/// waypoints with every other frame lost both ways take over 200 s), so this is never the usual end.
 const MISSION_DEADLINE: Duration = Duration::from_secs(900);
-/// A flight command ends by itself within 4.5 s; this is the backstop.
 const FLIGHT_DEADLINE: Duration = Duration::from_secs(15);
 const DEVICE_MESSAGE: &str = "MARV_DEVICE_STATUS";
-/// The last texts `status` shows.
 const STATUS_TEXTS: usize = 3;
 
-/// Why a command ended without success: the exit status and what to say on stderr.
 #[derive(Debug)]
 pub struct Fail {
     pub code: i32,
@@ -71,7 +54,6 @@ impl Fail {
 }
 
 impl From<io::Error> for Fail {
-    /// A closed pipe (`| head`) ends the command quietly; any other write error is a failure.
     fn from(error: io::Error) -> Self {
         if error.kind() == io::ErrorKind::BrokenPipe {
             Fail::new(exit::OK, "")
@@ -83,7 +65,6 @@ impl From<io::Error> for Fail {
 
 type Outcome = Result<(), Fail>;
 
-/// Runs the invocation's command on `session`, whose role is `access`; returns the exit status.
 pub fn execute(
     invocation: &Invocation,
     session: &Session,
@@ -122,8 +103,8 @@ fn run_command(
     let upload = match &invocation.command {
         Command::MissionUpload {
             file,
-            return_height,
-        } => Some(upload_list(file, *return_height)?),
+            return_height_m,
+        } => Some(upload_list(file, *return_height_m)?),
         _ => None,
     };
     if let Command::MissionDownload {
@@ -173,9 +154,9 @@ fn run_command(
             )?;
             Ok(())
         }
-        Command::ParamSet(name, number) => {
+        Command::ParamSet { name, value_meas } => {
             wait_for_params(session, access, echo)?;
-            param_set(session, name, *number, out, echo)
+            param_set(session, name, *value_meas, out, echo)
         }
         Command::Record(path) => record(session, path, duration(DEFAULT_RECORD), out, echo),
         Command::LogsList => logs_list(session, out, echo),
@@ -193,7 +174,7 @@ fn run_command(
                 session,
                 SessionCommand::UploadMission {
                     items: points.clone(),
-                    return_height,
+                    return_height_m: return_height,
                 },
                 echo,
             )?;
@@ -228,11 +209,11 @@ fn run_command(
                     "{seq}\t{}\t{}\t{}",
                     waypoints::degrees(point.lat_e7),
                     waypoints::degrees(point.lon_e7),
-                    point.z
+                    point.z_m
                 )?;
             }
             let height = list
-                .return_height
+                .return_height_m
                 .map_or("none".to_string(), |height| format!("{height} m"));
             writeln!(out, "return height\t{height}")?;
             writeln!(
@@ -242,36 +223,35 @@ fn run_command(
                 list.plan_id
             )?;
             if let Some(path) = file {
-                write_waypoints(path, &list.items, list.return_height, *force)?;
+                write_waypoints(path, &list.items, list.return_height_m, *force)?;
                 writeln!(out, "written\t{}", path.display())?;
             }
             Ok(())
         }
         Command::Flight(flight) => flight_run(session, *flight, out, echo),
         command => {
-            let Some((label, mav, params)) = mav_command(command) else {
+            let Some(call) = mav_command(command) else {
                 return Err(Fail::new(exit::FAILED, "internal error: no such command"));
             };
             send(
                 session,
                 SessionCommand::SendCommand {
-                    command: mav,
-                    params,
+                    command: call.command,
+                    params_meas: call.params_meas,
                 },
             )?;
             if matches!(command, Command::Calibrate(Calibration::Compass)) {
                 writeln!(
                     out,
-                    "{label}: rotate the vehicle through all orientations for 30 s"
+                    "{}: rotate the vehicle through all orientations for 30 s",
+                    call.label
                 )?;
             }
-            follow_command(session, &label, out, echo)
+            follow_command(session, &call.label, out, echo)
         }
     }
 }
 
-/// Sends one flight command and waits for its result: the service ends it by itself (three sends, 1.5 s apart).
-/// Accepted prints one line; a denial prints the reason's text; no answer is never reported as accepted.
 fn flight_run(
     session: &Session,
     flight: FlightCommand,
@@ -305,14 +285,14 @@ fn flight_run(
     }
 }
 
-/// The waypoints and the return height of a `.waypoints` file, ready to send: the height of its last row (command
-/// 20), else `supplied` (`--return-height`); a file with neither is refused.
 fn upload_list(path: &Path, supplied: Option<f32>) -> Result<(Vec<MissionPoint>, f32), Fail> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| Fail::new(exit::FAILED, format!("cannot read {}: {e}", path.display())))?;
-    let (points, in_file) = waypoints::parse(&text)
+    let waypoints::WaypointFile {
+        points,
+        return_height_m: in_file,
+    } = waypoints::parse(&text)
         .map_err(|why| Fail::new(exit::FAILED, format!("{}: {why}", path.display())))?;
-    // An explicit --return-height wins over the file's own row.
     match supplied.or(in_file) {
         Some(height) => Ok((points, height)),
         None => Err(Fail::new(
@@ -325,7 +305,6 @@ fn upload_list(path: &Path, supplied: Option<f32>) -> Result<(Vec<MissionPoint>,
     }
 }
 
-/// Writes the list as a `.waypoints` file the map tab opens; an existing file only with `force`.
 fn write_waypoints(
     path: &Path,
     points: &[MissionPoint],
@@ -354,8 +333,6 @@ fn write_waypoints(
         })
 }
 
-/// Sends a mission command and waits for the service to end it (for an upload or a clear: the read-back
-/// included). Returns the service's state at its end.
 fn mission_run(
     session: &Session,
     command: SessionCommand,
@@ -381,8 +358,6 @@ fn mission_run(
     ended.ok_or_else(|| Fail::new(exit::FAILED, "the mission operation did not end in time"))
 }
 
-/// `Ok` when the operation is verified (an upload or a clear) or complete (a download); else the failure with
-/// the vehicle's refusal, code and meaning, and what the vehicle holds when the read-back says.
 fn mission_verdict(what: &str, state: &MissionsState) -> Outcome {
     let MissionStatus::Failed { reason, phase } = &state.status else {
         return Ok(());
@@ -405,7 +380,7 @@ fn mission_verdict(what: &str, state: &MissionsState) -> Outcome {
         format!(
             "; the vehicle holds {} waypoints{}, plan id {:#010X}",
             v.items.len(),
-            v.return_height
+            v.return_height_m
                 .map_or(String::new(), |h| format!(", return height {h} m")),
             v.plan_id
         )
@@ -420,12 +395,10 @@ fn mission_verdict(what: &str, state: &MissionsState) -> Outcome {
     ))
 }
 
-/// Polls `check` every 10 ms until it returns `Some` or `deadline` has passed. Bounded.
 fn wait<T>(deadline: Duration, check: impl FnMut() -> Option<T>) -> Option<T> {
     wait_with(deadline, check, &mut || {})
 }
 
-/// Like [`wait`]; `between` runs after every `check`, also the one that finds the result.
 fn wait_with<T>(
     deadline: Duration,
     mut check: impl FnMut() -> Option<T>,
@@ -455,7 +428,6 @@ fn closed(state: &VehicleState) -> Option<Fail> {
     }
 }
 
-/// Waits for the vehicle's heartbeat.
 fn wait_for_vehicle(session: &Session, timeout: Duration, echo: &mut Echo) -> Outcome {
     let seen = wait_with(
         timeout,
@@ -480,7 +452,6 @@ fn wait_for_vehicle(session: &Session, timeout: Duration, echo: &mut Echo) -> Ou
     })
 }
 
-/// Sends through the session's gate; a refusal is the failure the gate recorded.
 fn send(session: &Session, command: SessionCommand) -> Outcome {
     let before = session.state().link.refused.as_ref().map_or(0, |r| r.count);
     let name = command.name();
@@ -494,10 +465,7 @@ fn send(session: &Session, command: SessionCommand) -> Outcome {
     }
 }
 
-/// Waits until the parameter list is complete; on an operate link it asks for it first (a read).
 fn wait_for_params(session: &Session, access: Access, echo: &mut Echo) -> Outcome {
-    // The session thread takes the request later: until it has begun the new list (the status is
-    // `Fetching`, or a PARAM_VALUE has arrived since) a `Complete` or `Failed` is the previous list's.
     let mut began = true;
     let echoes_before = echo_count(&session.state());
     if access == Access::Operate {
@@ -608,8 +576,6 @@ fn param_set(
         Some(WriteStatus::Refused { .. })
     );
     if refused {
-        // The vehicle's reason follows its echo by a frame; give it a moment. A stale copy of the
-        // old value can also have read as a refusal: the accepting echo that follows clears it.
         let printed = echo.printed;
         let end = Instant::now() + REASON_GRACE;
         while Instant::now() < end {
@@ -629,7 +595,6 @@ fn param_set(
             std::thread::sleep(POLL);
         }
     }
-    // What is in effect now, whatever the outcome (the table follows every PARAM_VALUE).
     let state = session.state();
     if let Some(param) = state.params.params.get(name) {
         writeln!(
@@ -643,7 +608,6 @@ fn param_set(
     result
 }
 
-/// How many PARAM_VALUE the session has received.
 fn echo_count(state: &VehicleState) -> u64 {
     state
         .messages
@@ -651,7 +615,6 @@ fn echo_count(state: &VehicleState) -> u64 {
         .map_or(0, |entry| entry.count)
 }
 
-/// Follows the commands service's record to its end, printing a line when it changes.
 fn follow_command(session: &Session, label: &str, out: &mut dyn Write, echo: &mut Echo) -> Outcome {
     let mut last = String::new();
     let end = wait_with(
@@ -702,7 +665,6 @@ fn describe(record: &CommandRecord) -> String {
     }
 }
 
-/// One row of the device table.
 struct DeviceRow {
     device: u8,
     sender: (u8, u8),
@@ -717,12 +679,10 @@ fn word(entry: &MessageEntry, field: &str, prefix: &str) -> String {
 
 fn count(entry: &MessageEntry, field: &str) -> String {
     entry
-        .number(field)
+        .number_meas(field)
         .map_or_else(String::new, |n| format!("{}", n as u64))
 }
 
-/// NAME, STATE, LAST_ERROR, SAMPLES, ERRORS, TIMEOUTS, RECOVERIES, LAST_SAMPLE_AGE_MS
-/// (`never` when the device has had no sample: 65535), FLAGS (`-`, `HIL`, `self-test`).
 fn device_rows(state: &VehicleState) -> Vec<DeviceRow> {
     let mut rows: Vec<DeviceRow> = state
         .messages
@@ -740,13 +700,13 @@ fn device_rows(state: &VehicleState) -> Vec<DeviceRow> {
                 count(entry, "errors"),
                 count(entry, "timeouts"),
                 count(entry, "recoveries"),
-                match entry.number("last_sample_age_ms") {
+                match entry.number_meas("last_sample_age_ms") {
                     Some(ms) if ms as u16 == u16::MAX => "never".to_string(),
                     Some(ms) => format!("{}", ms as u16),
                     None => String::new(),
                 },
                 entry
-                    .number("flags")
+                    .number_meas("flags")
                     .map_or_else(String::new, |flags| flags_text(flags as u8)),
             ],
         })
@@ -755,8 +715,6 @@ fn device_rows(state: &VehicleState) -> Vec<DeviceRow> {
     rows
 }
 
-/// The cells that change when something happens to a device; samples and the sample age change
-/// all the time and do not count for `watch`.
 fn events_of(row: &DeviceRow) -> Vec<String> {
     let c = &row.cells;
     [&c[0], &c[1], &c[2], &c[4], &c[5]]
@@ -803,12 +761,9 @@ fn text_line(entry: &TextEntry) -> String {
     )
 }
 
-/// Prints the vehicle's STATUSTEXTs on stderr as they arrive, whatever command runs: a text belongs
-/// to the session, not to the command, so those that came before the command are shown too.
 struct Echo<'a> {
     err: &'a mut dyn Write,
     cursor: TextCursor,
-    /// Off for `texts`, `watch` and `status`, which print texts on stdout.
     on: bool,
     printed: usize,
 }
@@ -841,7 +796,6 @@ impl<'a> Echo<'a> {
     }
 }
 
-/// Tracks which texts were printed: by arrival time, and how many of that time.
 #[derive(Default)]
 struct TextCursor {
     time: Duration,
@@ -921,7 +875,6 @@ fn watch(session: &Session, duration: Duration, out: &mut dyn Write) -> Outcome 
     result.unwrap_or(Ok(()))
 }
 
-/// The sensors SYS_STATUS reports healthy, in words; `None` before the first SYS_STATUS.
 fn health(state: &VehicleState) -> Option<String> {
     let entry = state.messages.entry("SYS_STATUS", 0)?;
     let field = entry
@@ -931,8 +884,8 @@ fn health(state: &VehicleState) -> Option<String> {
     Some(match &field.value {
         FieldValue::Text(text) if text.trim().is_empty() => "none".to_string(),
         FieldValue::Text(text) => text.clone(),
-        FieldValue::Number(n) if *n == 0.0 => "none".to_string(),
-        FieldValue::Number(n) => format!("0x{:x}", *n as u64),
+        FieldValue::Number { value_meas: n } if *n == 0.0 => "none".to_string(),
+        FieldValue::Number { value_meas: n } => format!("0x{:x}", *n as u64),
     })
 }
 
@@ -1050,7 +1003,6 @@ fn record(
     result
 }
 
-/// Lists the logs: sends the request through the gate and waits for the service's result.
 fn fetch_logs(session: &Session, echo: &mut Echo) -> Result<LogList, Fail> {
     let before = session.state().logs.lists;
     send(session, SessionCommand::ListLogs)?;
@@ -1095,13 +1047,10 @@ fn logs_list(session: &Session, out: &mut dyn Write, echo: &mut Echo) -> Outcome
     Ok(())
 }
 
-/// `NNNNNNNN.BIN`, the name of a log on the card.
 fn log_file_name(number: u16) -> PathBuf {
     PathBuf::from(format!("{number:08}.BIN"))
 }
 
-/// The last line of `logs get` on stderr: bytes, seconds, MB/s and the mode, and why the fast mode was not
-/// used when it was asked for.
 fn download_summary(number: u16, state: &VehicleState) -> String {
     let Some(download) = state.logs.download.as_ref() else {
         return String::new();
@@ -1234,7 +1183,6 @@ fn logs_get(
     );
     let result = result.unwrap_or_else(|| {
         session.send(SessionCommand::CancelLogDownload);
-        // The fast mode's EXIT is written when the download leaves it: wait for that before the link goes.
         let _ = wait_with(
             EXIT_WAIT + Duration::from_secs(1),
             || {

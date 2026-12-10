@@ -1,15 +1,3 @@
-//! The ground station against the real board over its USB port: the `mavlink_demo` program of the
-//! `mavlink-device` repo must be running (`tools/board_check.sh` starts it). Every test is ignored
-//! by default; run them one at a time:
-//! `cargo test -p marv-gcs --test board -- --ignored --test-threads 1 --nocapture`.
-//!
-//! The tests are named `t1_`, `t2_`, ... because libtest runs them in name order and the first one
-//! must be the first session after the board restarts: the boot text is sent once per power-up.
-//! `listen_only` and `no_dtr` each need a freshly restarted board too (`tools/board_check.sh` restarts
-//! the device program before each of the three phases and names the tests it runs in each).
-//!
-//! The numbers each test measured are printed as `BOARD key=value` lines.
-
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -31,28 +19,24 @@ const VID: u16 = 0xc0de;
 const PID: u16 = 0xcafe;
 const PRODUCT: &str = "MARV V2 link demo";
 
-/// The demonstration store of the board (`mavlink-device/hil/src/bin/mavlink_demo.rs`), in its
-/// order, which is also the order of the simulator's defaults.
 fn board_params() -> Vec<(&'static str, ParamValue)> {
     vec![
         ("IMU_RATE_HZ", ParamValue::I32(800)),
         ("IMU_ACC_RANGE", ParamValue::I32(16)),
-        ("IMU_GYR_LPF_HZ", ParamValue::F32(98.0)),
+        ("IMU_GYR_LPF_HZ", ParamValue::F32 { value_meas: 98.0 }),
         ("HIGHG_RANGE", ParamValue::I32(320)),
         ("BARO_RATE_HZ", ParamValue::I32(50)),
         ("GPS_RATE_HZ", ParamValue::I32(10)),
         ("LOG_ENABLE", ParamValue::I32(1)),
         ("LOG_RATE_HZ", ParamValue::I32(100)),
-        ("BAT_V_SCALE", ParamValue::F32(11.0)),
-        ("BAT_LOW_V", ParamValue::F32(14.0)),
+        ("BAT_V_SCALE", ParamValue::F32 { value_meas: 11.0 }),
+        ("BAT_LOW_V", ParamValue::F32 { value_meas: 14.0 }),
         ("SYS_TRIM", ParamValue::I32(-3)),
         ("SYS_UID", ParamValue::I32(1_592_460_852)),
-        ("NAV_TEST_16CHARS", ParamValue::F32(1.5)),
+        ("NAV_TEST_16CHARS", ParamValue::F32 { value_meas: 1.5 }),
     ]
 }
 
-/// The port of the board, waiting up to 10 s for it to appear. A port with the right VID / PID
-/// but another product string is another firmware: that is a failure, not a port to wait for.
 fn find_port() -> String {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
@@ -77,10 +61,8 @@ fn find_port() -> String {
     }
 }
 
-/// What a reader returned: the time since the port was opened and the bytes, one entry per read.
 type Reads = Arc<Mutex<Vec<(Duration, Vec<u8>)>>>;
 
-/// A thin reader in front of the real one: it records every byte and when it arrived.
 struct Recorder {
     inner: Box<dyn Read + Send>,
     opened: Instant,
@@ -98,7 +80,6 @@ impl Read for Recorder {
     }
 }
 
-/// Opens the port as the window does, with a recording reader; `opened` is taken when `open` returned.
 fn open_recorded(path: &str) -> (gcs_transport::Link, Reads, Instant) {
     let endpoint = Endpoint::Serial {
         path: path.to_owned(),
@@ -115,7 +96,6 @@ fn open_recorded(path: &str) -> (gcs_transport::Link, Reads, Instant) {
     (link, reads, opened)
 }
 
-/// Everything the recorder saw, through the ground station's deframer.
 fn deframe(reads: &Reads) -> (Vec<Frame>, gcs_mavlink::RxStats, Option<u8>) {
     let reads = reads.lock().expect("reads");
     let mut deframer = Deframer::new();
@@ -140,7 +120,6 @@ fn has_ready_text(frames: &[Frame]) -> bool {
     })
 }
 
-/// The sequence numbers of the frames are consecutive (mod 256), from the first.
 fn assert_consecutive(frames: &[Frame]) {
     for pair in frames.windows(2) {
         assert_eq!(
@@ -153,7 +132,6 @@ fn assert_consecutive(frames: &[Frame]) {
     }
 }
 
-/// An open session on the board's port, started as the window starts it.
 struct Board {
     session: Option<Session>,
     opened: Instant,
@@ -187,7 +165,6 @@ impl Board {
         self.session().state().clone()
     }
 
-    /// Polls every `poll` until `condition` holds; the time it took, or `None` at the deadline.
     fn wait_poll(
         &self,
         seconds: f64,
@@ -211,7 +188,6 @@ impl Board {
         self.wait_poll(seconds, Duration::from_millis(20), condition)
     }
 
-    /// Waits for `Connected` within 2 s of the port being opened; the time it took.
     fn connected(&self) -> Duration {
         self.wait(2.0, |s| s.link.status == LinkStatus::Connected);
         let status = self.state().link.status;
@@ -231,9 +207,6 @@ impl Board {
             })
     }
 
-    /// Asks for the whole list again and waits until it is `Complete` again. The status must be
-    /// seen to leave `Complete` (polled every 1 ms), so an old `Complete` is never mistaken for
-    /// the new one.
     fn refresh(&self, seconds: f64) -> Duration {
         self.session().send(Command::RefreshParams);
         let begun = Instant::now();
@@ -295,9 +268,6 @@ fn t1_connects_streams_at_the_contract_rates_and_says_ready() {
     );
     assert_eq!(vehicle.mav_type, "MAV_TYPE_GENERIC");
 
-    // The text is sent once per power-up, on the first link after the board starts, and this is
-    // the first session after it started (the start gate holds the board's first write until the
-    // port is open).
     let texts = board.wait(2.0, |s| {
         s.texts
             .entries
@@ -343,16 +313,16 @@ fn t1_connects_streams_at_the_contract_rates_and_says_ready() {
         .messages
         .series("HIGHRES_IMU", 0, "zacc")
         .expect("series HIGHRES_IMU[0].zacc");
-    assert!(!zacc.points.is_empty(), "no zacc points");
+    assert!(!zacc.points_meas.is_empty(), "no zacc points");
     let (lo, hi) = zacc
-        .points
+        .points_meas
         .iter()
         .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
             (lo.min(p[1]), hi.max(p[1]))
         });
     println!(
         "BOARD zacc_min={lo:.3} zacc_max={hi:.3} points={}",
-        zacc.points.len()
+        zacc.points_meas.len()
     );
     assert!(
         lo >= -10.5 && hi <= -9.0,
@@ -360,12 +330,12 @@ fn t1_connects_streams_at_the_contract_rates_and_says_ready() {
     );
     let xgyro2 = state.messages.series("HIGHRES_IMU", 2, "xgyro");
     assert!(
-        xgyro2.is_none_or(|s| s.points.is_empty()),
+        xgyro2.is_none_or(|s| s.points_meas.is_empty()),
         "HIGHRES_IMU[2].xgyro is NaN and must have no points"
     );
     let xmag3 = state.messages.series("HIGHRES_IMU", 3, "xmag");
     assert!(
-        xmag3.is_some_and(|s| !s.points.is_empty()),
+        xmag3.is_some_and(|s| !s.points_meas.is_empty()),
         "HIGHRES_IMU[3].xmag must have points"
     );
 
@@ -441,10 +411,13 @@ fn t3_writes_are_confirmed_refused_and_clamped() {
         });
     };
 
-    // Confirmed writes: an INT32 and a REAL32.
     for (name, old, new) in [
         ("IMU_RATE_HZ", ParamValue::I32(800), ParamValue::I32(400)),
-        ("BAT_LOW_V", ParamValue::F32(14.0), ParamValue::F32(13.5)),
+        (
+            "BAT_LOW_V",
+            ParamValue::F32 { value_meas: 14.0 },
+            ParamValue::F32 { value_meas: 13.5 },
+        ),
     ] {
         send(name, new);
         let done = board.wait(3.0, |s| {
@@ -473,7 +446,6 @@ fn t3_writes_are_confirmed_refused_and_clamped() {
         assert!(back.is_some(), "{name} not restored");
     }
 
-    // A read-only parameter: refused, the old value in effect.
     let uid = ParamValue::I32(1_592_460_852);
     send("SYS_UID", ParamValue::I32(5));
     let refused = board.wait(3.0, |s| {
@@ -502,7 +474,6 @@ fn t3_writes_are_confirmed_refused_and_clamped() {
     );
     assert_eq!(state.params.value("SYS_UID"), Some(uid));
 
-    // A value out of range: the store clamps it to 1000 and the echo says so.
     send("LOG_RATE_HZ", ParamValue::I32(5000));
     let clamped = board.wait(3.0, |s| {
         matches!(
@@ -533,7 +504,6 @@ fn t3_writes_are_confirmed_refused_and_clamped() {
         Some(ParamValue::I32(1000))
     );
 
-    // Restore it, and check that the board is back to its defaults on a fresh list.
     send("LOG_RATE_HZ", ParamValue::I32(100));
     let back = board.wait(3.0, |s| {
         s.params.value("LOG_RATE_HZ") == Some(ParamValue::I32(100))
@@ -569,7 +539,6 @@ fn t4_records_a_tlog_that_reads_back() {
         "recording did not start: {:?}",
         board.state().log
     );
-    // A fresh list inside the recording, so the file holds PARAM_VALUE frames too.
     board.session().send(Command::RefreshParams);
     thread::sleep(Duration::from_secs(5));
     board.session().send(Command::StopLog);
@@ -630,9 +599,6 @@ fn t5_reconnects_and_lists_again() {
     assert_table_is_the_store(&again.state());
 }
 
-/// The board with nobody speaking to it: after the open returned, 100 to 400 ms pass (DTR held for
-/// 100 ms is the gate's way out), then a clean stream that starts with a whole HEARTBEAT, sequence 0.
-/// Needs a freshly restarted board.
 #[test]
 #[ignore = "needs a freshly restarted board running mavlink_demo"]
 fn listen_only() {
@@ -682,10 +648,6 @@ fn listen_only() {
     );
 }
 
-/// A host that never raises DTR: the port is opened with DTR cleared (`dtr_on_open(false)`, and
-/// cleared again right after the open; the kernel itself raises DTR inside `open()` and the
-/// library drops it afterwards, so the line is high for a moment only). Nothing arrives until the
-/// ground station's HEARTBEAT is sent. Needs a freshly restarted board.
 #[test]
 #[ignore = "needs a freshly restarted board running mavlink_demo"]
 fn no_dtr() {
@@ -764,9 +726,6 @@ fn no_dtr() {
     assert_eq!(stats.discarded_bytes, 0, "{stats:?}");
 }
 
-/// The card's apply logic against the board running the firmware: `write_plan` of the preset, one
-/// `SetParam` each in that order, then every echo (the write leaves `params.writes` and the table holds
-/// the value) compared with the table. RAM only: no command 245 is ever sent.
 fn apply_preset(board: &Board, sensor: &presets::Sensor, id: i32) {
     use marv_gcs::views::presets::{fields_differ, write_plan};
     let chosen = presets::preset(sensor, id).expect("preset");
@@ -778,8 +737,6 @@ fn apply_preset(board: &Board, sensor: &presets::Sensor, id: i32) {
             value,
         });
     }
-    // Done when the table holds the preset's values, or a write ended refused or unanswered. A write the
-    // session has not registered yet has no status at all, so "nothing pending" alone is not an answer.
     board
         .wait(5.0, |s| {
             fields_differ(&s.params, sensor, id) == Some(false)

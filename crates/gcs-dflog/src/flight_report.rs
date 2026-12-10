@@ -1,5 +1,3 @@
-//! The flight-log report: see [`flight_report_with`].
-
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek};
 use std::path::Path;
@@ -10,65 +8,39 @@ use crate::reader::{Control, Progress, Reader, Record, scan};
 use crate::tracking::{TrackSpec, Tracker, TrackingReport, TrackingState};
 use crate::vibration::{IntervalKind, Runner, Spec, VibrationReport, VibrationState};
 
-/// Standard gravity, m/s^2.
-pub const GRAVITY: f64 = 9.80665;
-/// The length of one bin, microseconds (half a second).
+pub const GRAVITY_MPS2: f64 = 9.80665;
 pub const BIN_US: u64 = 500_000;
-/// A flight starts at the first bin whose r (`kf` x the sum of the squared rotor speeds over `mass` x
-/// [`GRAVITY`]) reaches this. On the ground a run-up below 85 % of the weight is not a flight; in the air the
-/// thrust stays near the weight, so a steady hover sits at r = 1 within a few per cent, and a threshold at 1.0
-/// would miss it whenever the given kf is a few per cent high; the few run-up bins between 0.85 and 1.0 that this
-/// includes are short against a flight. In round 2 r is computed with k1, so the threshold is 85 % of the mean
-/// flight thrust and nearly independent of the given kf.
 pub const FLIGHT_START_RATIO: f64 = 0.85;
-/// A flight ends before the first later bin whose r is below this.
-pub const FLIGHT_END_R: f64 = 0.5;
-/// A flight, without its dropped last bin, has at least this many bins.
+pub const FLIGHT_END_R_RATIO: f64 = 0.5;
 pub const MIN_FLIGHT_BINS: usize = 6;
-/// A motor fit whose level range is under this share of its mean level is ill-conditioned.
-pub const NARROW_LEVEL_RANGE: f64 = 0.25;
-/// A ground run: the mean level of the four motors is at least this many levels above the idle plateau.
-pub const GROUND_RUN_MARGIN: f64 = 20.0;
-/// A ground run has at least this many bins.
+pub const NARROW_LEVEL_RANGE_RATIO: f64 = 0.25;
+pub const GROUND_RUN_MARGIN_MEAS: f64 = 20.0;
 pub const MIN_GROUND_RUN_BINS: usize = 4;
-/// A motor bin is steady when the standard deviation of its level is below this (DShot levels).
-pub const STEADY_LEVEL_STD: f64 = 12.0;
-/// The idle plateau of a motor is its lowest level seen while armed, plus this margin (levels).
-pub const IDLE_MARGIN: f64 = 4.0;
-/// The parameter that gives the pole count.
+pub const STEADY_LEVEL_STD_MEAS: f64 = 12.0;
+pub const IDLE_MARGIN_MEAS: f64 = 4.0;
 pub const POLES_PARAMETER: &str = "MOT_POLES";
-/// The motors of the vehicle, in the order of `MOT.A0..A3` and `ESC.E0..E3`.
 pub const MOTORS: usize = 4;
 
 const MOT_LEVELS: [&str; MOTORS] = ["A0", "A1", "A2", "A3"];
 const ESC_ERPM: [&str; MOTORS] = ["E0", "E1", "E2", "E3"];
 const ESC_TEMP: [&str; MOTORS] = ["T0", "T1", "T2", "T3"];
-/// Record types that hold a position: never read, not even for their time.
 const POSITION_TYPES: [&str; 5] = ["GPS", "GPS2", "GPA", "POS", "ORGN"];
 
-/// What the report needs from the caller: the airframe's numbers are never assumed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportInputs {
-    /// Vehicle mass, kg (above 0).
-    pub mass_kg: f64,
-    /// Thrust constant, N/(rad/s)^2, per motor (above 0).
-    pub kf: f64,
-    /// Motor pole count; `None`: the log's `MOT_POLES`, else the sections that need rotor speed say so.
-    pub poles: Option<f64>,
-    /// Cut-offs (Hz, each above 0) of the first-order low-passes of the 1 g window of the vibration section.
+    pub mass_kg_meas: f64,
+    pub kf_n_per_rads2: f64,
+    pub poles_count: Option<f64>,
     pub accel_lpf_hz: Vec<f64>,
 }
 
-/// Where the pole count of the report came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolesSource {
     Argument,
     Parameter,
-    /// Neither: nothing that needs the rotor speed is computed.
     Missing,
 }
 
-/// Which of the record types the report reads the log defines (a `FMT` for it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TypesPresent {
     pub nav: bool,
@@ -83,139 +55,93 @@ pub struct TypesPresent {
     pub imu: bool,
 }
 
-/// Counters and extremes of the whole log.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Health {
-    /// Last `FDS.Dp`, dropped records (cumulative).
     pub dropped_fds: Option<u64>,
-    /// Last `DSF.Dp`.
     pub dropped_dsf: Option<u64>,
-    /// Least `FDS.FMn`, bytes.
     pub least_free_fds: Option<u64>,
-    /// Least `DSF.FMn`, bytes.
     pub least_free_dsf: Option<u64>,
-    /// Largest `TimeUS` spacing of consecutive `NAV` records inside one armed window (the armed state of a
-    /// `NAV` is that of the `MOT` record with the same `TimeUS`).
     pub max_nav_gap_us: Option<u64>,
-    /// `DMD` records with `Sat` != 0 inside the flights (0 without a pole count).
     pub saturated_airborne: u64,
-    /// Highest `ESC` temperature per motor, degC.
-    pub esc_temp_max: [Option<f64>; MOTORS],
-    /// Lowest `BAT.Volt` of the first battery instance seen.
+    pub esc_temp_max_c: [Option<f64>; MOTORS],
     pub battery_min_v: Option<f64>,
 }
 
-/// One flight: from the first bin with r >= [`FLIGHT_START_RATIO`] to before the first later bin with r <
-/// [`FLIGHT_END_R`] (or the end of the armed window), without its last bin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flight {
-    /// The armed window, from 0.
     pub window: usize,
     pub start_us: u64,
     pub end_us: u64,
     pub bins: u32,
-    /// Mean throttle stick `RCS.T`, 0..1.
-    pub stick_mean: Option<f64>,
-    /// Mean `SETP.Thr`, N.
+    pub stick_mean_norm: Option<f64>,
     pub collective_n: Option<f64>,
-    /// Mean `SETP.Thr` over mass x g.
-    pub collective_fraction: Option<f64>,
-    /// Mean mechanical rpm per motor.
-    pub rpm: [f64; MOTORS],
-    /// Mean of kf x sum of speed^2, over mass x g.
+    pub collective_frac: Option<f64>,
+    pub rpm_meas: [f64; MOTORS],
     pub thrust_ratio: f64,
-    /// Time-mean of the sum of speed^2 over the motors, (rad/s)^2.
-    pub speed_sq_sum: f64,
-    /// The thrust constant of this flight alone: mass x g / `speed_sq_sum`.
-    pub k: f64,
-    pub volts_min: Option<f64>,
-    pub amps_mean: Option<f64>,
-    pub amps_max: Option<f64>,
-    /// Mean `DMD.TX`, `TY`, `TZ`.
-    pub torque: [Option<f64>; 3],
+    pub speed_sq_sum_meas2: f64,
+    pub k_n_per_rads2: f64,
+    pub volts_min_v: Option<f64>,
+    pub amps_mean_a: Option<f64>,
+    pub amps_max_a: Option<f64>,
+    pub torque_nm: [Option<f64>; 3],
 }
 
-/// One stretch of `MOT.Arm` = 1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArmedWindow {
     pub start_us: u64,
-    /// The first `MOT` record with `Arm` = 0 after it, or the last `MOT` record when the log ends armed.
     pub end_us: u64,
     pub open_at_end: bool,
-    /// Empty: "armed, not airborne".
     pub flights: Vec<Flight>,
 }
 
-/// The line `speed = a + b x level` of one motor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotorFit {
-    pub idle_level: f64,
-    /// rad/s.
-    pub a: f64,
-    /// rad/s per level.
-    pub b: f64,
-    /// Root mean square residual, rad/s.
-    pub rms_residual: f64,
+    pub idle_level_meas: f64,
+    pub a_rads: f64,
+    pub b_rads_per_meas: f64,
+    pub rms_residual_rads: f64,
     pub bins: u32,
-    pub level_min: f64,
-    pub level_max: f64,
-    /// The level range (max - min of the bin means) is under [`NARROW_LEVEL_RANGE`] of the mean level.
+    pub level_min_meas: f64,
+    pub level_max_meas: f64,
     pub ill_conditioned: bool,
-    pub mean_volts: Option<f64>,
+    pub mean_volts_v: Option<f64>,
 }
 
-/// Why a motor has no fit, or its fit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MotorFitResult {
     Fit(MotorFit),
-    /// Fewer than three usable bins, or all at one level; the count of usable bins.
     NotEnough(u32),
 }
 
-/// The thrust constant from the flights, in two rounds: the flight bounds depend on the given kf.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThrustConstant {
-    /// Round 1: the bounds from the given kf, N/(rad/s)^2.
-    pub k1: f64,
-    /// The flights of round 1.
+    pub k1_n_per_rads2: f64,
     pub flights_round1: u32,
-    /// Round 2: the bounds from `k1` (the flights reported); mass x g over the time-mean of the sum of speed^2
-    /// over all their bins. `None` when round 2 finds no flight.
-    pub k2: Option<f64>,
-    /// k of each flight of round 2, in order.
-    pub per_flight: Vec<f64>,
-    pub flights_min: f64,
-    pub flights_max: f64,
-    /// The number of flights changed, or a bound moved by more than one bin, between the rounds.
+    pub k2_n_per_rads2: Option<f64>,
+    pub per_flight_n_per_rads2: Vec<f64>,
+    pub flights_min_n_per_rads2: f64,
+    pub flights_max_n_per_rads2: f64,
     pub bounds_moved: bool,
 }
 
-/// The motor identification over all armed time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Identification {
-    /// `None` when `MOT` or `ESC` is not in the log.
     pub motors: Option<[MotorFitResult; MOTORS]>,
-    /// The fit over the bins of all four motors; `None` when `motors` is.
     pub pooled: Option<MotorFitResult>,
-    /// `None` when there is no flight (or no `ESC`).
     pub thrust: Option<ThrustConstant>,
 }
 
-/// What one pass over a flight log found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlightReport {
-    /// The file's name when the report was made from a path.
     pub file_name: Option<String>,
     pub bytes: u64,
     pub bad_bytes: u64,
     pub tail_bytes: u64,
-    /// `TimeUS` of the first and last record that has one, position records excluded.
     pub first_time_us: Option<u64>,
     pub last_time_us: Option<u64>,
-    pub mass_kg: f64,
-    pub kf: f64,
-    /// `None`: no `--poles` and no `MOT_POLES`.
-    pub poles: Option<f64>,
+    pub mass_kg_meas: f64,
+    pub kf_n_per_rads2: f64,
+    pub poles_count: Option<f64>,
     pub poles_source: PolesSource,
     pub present: TypesPresent,
     pub health: Health,
@@ -225,8 +151,7 @@ pub struct FlightReport {
     pub tracking: TrackingReport,
     pub ground: GroundCheck,
     pub supports: crate::values::ValuesSupported,
-    /// The largest r of any armed bin with the given kf; `None` without a pole count or `ESC` bins.
-    pub largest_r: Option<f64>,
+    pub largest_r_ratio: Option<f64>,
 }
 
 impl FlightReport {
@@ -235,7 +160,6 @@ impl FlightReport {
     }
 }
 
-/// Everything of one half-second bin of an armed window.
 #[derive(Clone, Default)]
 struct Bin {
     mot_n: u32,
@@ -243,7 +167,6 @@ struct Bin {
     level_sq: [f64; MOTORS],
     esc_n: u32,
     erpm_sum: [f64; MOTORS],
-    /// Sum over the records of the sum over the motors of eRPM^2.
     erpm_sq: f64,
     rcs_n: u32,
     rcs_sum: f64,
@@ -275,11 +198,8 @@ struct Pass {
     idle: [f64; MOTORS],
     idle_seen: bool,
     poles_param: Option<f64>,
-    /// A `NAV` whose `MOT` has not come yet.
     nav_pending: Option<u64>,
-    /// The last `MOT`: its time, whether it is armed, and the armed window (counted from 1).
     mot_state: Option<(u64, bool, usize)>,
-    /// The previous `NAV` with a known armed window: its time and that window.
     nav_prev: Option<(u64, usize)>,
     nav_gap: Option<u64>,
     fds_dp: Option<u64>,
@@ -292,19 +212,18 @@ struct Pass {
 }
 
 fn num(r: &Record<'_>, name: &str) -> Option<f64> {
-    r.number_of(name)
+    r.number_of_meas(name)
 }
 
 fn nums<const N: usize>(r: &Record<'_>, names: &[&str; N]) -> Option<[f64; N]> {
     let mut out = [0.0; N];
     for (o, n) in out.iter_mut().zip(names) {
-        *o = r.number_of(n)?;
+        *o = r.number_of_meas(n)?;
     }
     Some(out)
 }
 
 impl Pass {
-    /// The bin of the open window that `t` falls in.
     fn bin(&mut self, t: u64) -> Option<&mut Bin> {
         let w = self.windows.last_mut().filter(|w| w.open)?;
         let idx = t.checked_sub(w.start)? / BIN_US;
@@ -317,7 +236,6 @@ impl Pass {
 
     fn feed(&mut self, r: &Record<'_>) {
         let name = r.type_name();
-        // A position record is never read.
         if POSITION_TYPES.contains(&name) {
             return;
         }
@@ -395,7 +313,6 @@ impl Pass {
             }
             "BAT" => self.bat(r, t),
             "NAV" => {
-                // The firmware writes the `MOT` of a step after its `NAV`, with the same `TimeUS`.
                 if let Some((_, armed, id)) = self.mot_state.filter(|m| m.0 == t) {
                     self.nav_resolved(t, armed.then_some(id));
                 } else {
@@ -409,7 +326,6 @@ impl Pass {
         }
     }
 
-    /// A `NAV` at `t` whose armed window (`None`: disarmed) is known.
     fn nav_resolved(&mut self, t: u64, window: Option<usize>) {
         match window {
             Some(id) => {
@@ -425,7 +341,6 @@ impl Pass {
         }
     }
 
-    /// The `MOT` at `t` says whether the `NAV` of the same step was armed.
     fn mot_for_nav(&mut self, t: u64, armed: bool) {
         let id = self.windows.len();
         self.mot_state = Some((t, armed, id));
@@ -447,7 +362,6 @@ impl Pass {
         else {
             return;
         };
-        // One instance: the first seen.
         if *self.bat_inst.get_or_insert(inst as u64) != inst as u64 {
             return;
         }
@@ -502,7 +416,6 @@ impl Pass {
     }
 }
 
-/// Mean of the per-bin means of `f` over the bins that have one.
 fn bin_mean(bins: &[&Bin], f: impl Fn(&Bin) -> Option<f64>) -> Option<f64> {
     let (mut sum, mut n) = (0.0, 0u32);
     for v in bins.iter().filter_map(|b| f(b)) {
@@ -546,21 +459,20 @@ impl Fitter {
             .map(|p| p.0)
             .fold(f64::NEG_INFINITY, f64::max);
         MotorFitResult::Fit(MotorFit {
-            idle_level,
-            a,
-            b,
-            rms_residual: (ss / nf).sqrt(),
+            idle_level_meas: idle_level,
+            a_rads: a,
+            b_rads_per_meas: b,
+            rms_residual_rads: (ss / nf).sqrt(),
             bins: n as u32,
-            level_min,
-            level_max,
-            ill_conditioned: level_max - level_min < NARROW_LEVEL_RANGE * mx,
-            mean_volts: (!self.volts.is_empty())
+            level_min_meas: level_min,
+            level_max_meas: level_max,
+            ill_conditioned: level_max - level_min < NARROW_LEVEL_RANGE_RATIO * mx,
+            mean_volts_v: (!self.volts.is_empty())
                 .then(|| self.volts.iter().sum::<f64>() / self.volts.len() as f64),
         })
     }
 }
 
-/// A flight: bins `start..end` of armed window `window` (the dropped last bin is not in it).
 #[derive(Clone, Copy, Debug)]
 struct Span {
     window: usize,
@@ -572,7 +484,6 @@ fn speed_sq(c: f64, b: &Bin) -> Option<f64> {
     (b.esc_n > 0).then(|| c * c * b.erpm_sq / f64::from(b.esc_n))
 }
 
-/// The flights of every window for the thrust constant `k`.
 fn flight_bounds(windows: &[Window], c: f64, k: f64, mg: f64) -> Vec<Span> {
     let mut spans = Vec::new();
     for (window, w) in windows.iter().enumerate() {
@@ -591,10 +502,9 @@ fn flight_bounds(windows: &[Window], c: f64, k: f64, mg: f64) -> Vec<Span> {
             }
             let start = idx;
             let mut end = idx + 1;
-            while end < nbins && r(end) >= FLIGHT_END_R {
+            while end < nbins && r(end) >= FLIGHT_END_R_RATIO {
                 end += 1;
             }
-            // The last bin of the run is dropped.
             if end - 1 - start >= MIN_FLIGHT_BINS as u64 {
                 spans.push(Span {
                     window,
@@ -614,13 +524,11 @@ fn span_bins<'a>(windows: &'a [Window], s: &Span) -> Vec<&'a Bin> {
         .collect()
 }
 
-/// The time-mean of the sum of speed^2 over all the bins of all the flights.
 fn pooled_speed_sq(windows: &[Window], c: f64, spans: &[Span]) -> Option<f64> {
     let bins: Vec<&Bin> = spans.iter().flat_map(|s| span_bins(windows, s)).collect();
     bin_mean(&bins, |b| speed_sq(c, b))
 }
 
-/// Whether a bound moved by more than one bin between the two rounds (or the flights are not the same).
 fn bounds_moved(a: &[Span], b: &[Span]) -> bool {
     a.len() != b.len()
         || a.iter().zip(b).any(|(x, y)| {
@@ -628,8 +536,7 @@ fn bounds_moved(a: &[Span], b: &[Span]) -> bool {
         })
 }
 
-/// The lowest and highest of the motors' mean rotor frequency (Hz) over bins `start..end` of a window.
-fn rotor_range(w: &Window, start: u64, end: u64, poles: f64) -> Option<(f64, f64)> {
+fn rotor_range(w: &Window, start: u64, end: u64, poles: f64) -> Option<[f64; 2]> {
     let mut per_motor = [(0.0, 0u32); MOTORS];
     for b in (start..end)
         .filter_map(|i| w.bins.get(&i))
@@ -646,56 +553,18 @@ fn rotor_range(w: &Window, start: u64, end: u64, poles: f64) -> Option<(f64, f64
         .map(|(s, n)| s / f64::from(*n) / (poles / 2.0) / 60.0);
     let lo = hz.clone().reduce(f64::min)?;
     let hi = hz.reduce(f64::max)?;
-    Some((lo, hi))
+    Some([lo, hi])
 }
 
-/// One pass over `reader` with progress and cancellation; `None` if `on_progress` answered `Stop`.
-///
-/// What it reads, by the log's own `FMT` columns: `MOT` (`Arm`, `A0..A3`), `ESC` (`E0..E3`, `T0..T3`), `NAV`,
-/// `SETP` (`Thr`, and `K`, `Q1..Q4` for the tracking section), `NAV` (`Q1..Q4`, `GX`, `GY` for tracking and the
-/// ground check), `DMD` (`TX`, `TY`, `TZ`, `Sat`), `RCS` (`T`), `BAT` (`Inst`, `Volt`, `Curr`; the first
-/// instance seen), `FDS` and `DSF` (`Dp`, `FMn`), `PARM` (`MOT_POLES`) and `IMU` (`I`, `GyrX..GyrZ`,
-/// `AccX..AccZ`). It never reads a position record (`GPS`, `GPS2`, `GPA`, `POS`, `ORGN`): the report holds
-/// no position.
-///
-/// - An armed window runs from the first `MOT` record with `Arm` = 1 to the first one with `Arm` != 1 after it
-///   (a log that ends armed ends the window at its last `MOT` record). Its time is cut in bins of
-///   [`BIN_US`] from its start; a partial last bin is left out. Each bin keeps sums only, so memory grows
-///   with the armed time in bins, not with the records.
-/// - The armed state of a `NAV` record is that of the `MOT` record with the same `TimeUS`; the largest `NAV`
-///   spacing counts only two `NAV` of the same armed window.
-/// - Rotor speed is `eRPM / (poles / 2) x 2 pi / 60` rad/s. Without a pole count (`--poles`, else the log's
-///   `MOT_POLES`) nothing that needs it is computed.
-/// - r of a bin is the mean over its `ESC` records of `kf x sum over the motors of speed^2`, over `mass` x
-///   [`GRAVITY`]. A flight starts at the first bin of an armed window with r >= [`FLIGHT_START_RATIO`] and ends
-///   before the first later bin with r < [`FLIGHT_END_R`] (a bin without `ESC` records has r = 0) or at the
-///   end of the window; its last bin is dropped; it needs at least [`MIN_FLIGHT_BINS`] bins. Values per
-///   flight are means of the per-bin means.
-/// - The thrust constant of a flight is `mass x g` over the time-mean of the sum of speed^2 over its bins
-///   (from lift-off to touchdown the mean thrust equals the weight); pooled, the time-mean is taken over all
-///   flights. The bounds depend on kf, so: bounds with the given kf, k1 from them; bounds with k1, k2 from
-///   them. The flights reported are those of the second round.
-/// - The motor identification takes, per motor, the bins with at least two `MOT` and one `ESC` record whose
-///   level standard deviation (population) is below [`STEADY_LEVEL_STD`] and whose mean level is above that
-///   motor's lowest level seen while armed plus [`IDLE_MARGIN`], and fits speed = a + b x level to the bin
-///   means by least squares; the pooled fit takes the points of the four motors.
-/// - The vibration section reads the `IMU` records with `I` = 0 inside each flight and each ground run, in a
-///   second pass over the stream (hence `Seek`): the intervals are only known once the first pass is done.
-///   See [`crate::IntervalVibration`].
-/// - The tracking section reads, in the same second pass, the `NAV` and `SETP` records inside each flight (the
-///   `SETP` with `K` = 1 paired with the `NAV` of the same `TimeUS`). See [`crate::TrackingReport`].
-/// - The ground check reads, in the same second pass, the `NAV` records and the `IMU` records with `I` = 0 in each
-///   ground run and in the [`crate::GROUND_REF_S`] before it. See [`crate::GroundCheck`].
-/// - The closing block ([`crate::ValuesSupported`]) reads no record: it gathers the results above.
 pub fn flight_report_with<R: Read + Seek>(
     reader: &mut Reader<R>,
     inputs: &ReportInputs,
     mut on_progress: impl FnMut(Progress) -> Control,
 ) -> io::Result<Option<FlightReport>> {
     let valid = |x: f64| x.is_finite() && x > 0.0;
-    if !valid(inputs.mass_kg)
-        || !valid(inputs.kf)
-        || !inputs.poles.is_none_or(valid)
+    if !valid(inputs.mass_kg_meas)
+        || !valid(inputs.kf_n_per_rads2)
+        || !inputs.poles_count.is_none_or(valid)
         || !inputs.accel_lpf_hz.iter().all(|f| valid(*f))
     {
         return Err(io::Error::new(
@@ -720,7 +589,7 @@ pub fn flight_report_with<R: Read + Seek>(
         dsf: has("DSF"),
         imu: has("IMU"),
     };
-    let (poles, poles_source) = match (inputs.poles, pass.poles_param.filter(|p| valid(*p))) {
+    let (poles, poles_source) = match (inputs.poles_count, pass.poles_param.filter(|p| valid(*p))) {
         (Some(p), _) => (Some(p), PolesSource::Argument),
         (None, Some(p)) => (Some(p), PolesSource::Parameter),
         (None, None) => (None, PolesSource::Missing),
@@ -738,7 +607,7 @@ pub fn flight_report_with<R: Read + Seek>(
         }
     }
 
-    let mg = inputs.mass_kg * GRAVITY;
+    let mg = inputs.mass_kg_meas * GRAVITY_MPS2;
     let mut windows: Vec<ArmedWindow> = pass
         .windows
         .iter()
@@ -764,27 +633,27 @@ pub fn flight_report_with<R: Read + Seek>(
     let mut ground_specs: Vec<TrackSpec> = Vec::new();
     let mut largest_r = None;
     if let Some(poles) = poles {
-        // rad/s per eRPM.
-        let c = 2.0 / poles * std::f64::consts::TAU / 60.0;
+        let rads_per_erpm = 2.0 / poles * std::f64::consts::TAU / 60.0;
 
         largest_r = pass
             .windows
             .iter()
             .flat_map(|w| w.bins.range(..(w.end - w.start) / BIN_US))
-            .filter_map(|(_, b)| speed_sq(c, b))
-            .map(|ssq| inputs.kf * ssq / mg)
+            .filter_map(|(_, b)| speed_sq(rads_per_erpm, b))
+            .map(|ssq| inputs.kf_n_per_rads2 * ssq / mg)
             .reduce(f64::max);
 
-        // Flights, in two rounds: the bounds depend on the constant.
-        let round1 = flight_bounds(&pass.windows, c, inputs.kf, mg);
-        let k1 = pooled_speed_sq(&pass.windows, c, &round1).map(|s| mg / s);
-        let round2 = k1.map_or_else(Vec::new, |k| flight_bounds(&pass.windows, c, k, mg));
-        let k2 = pooled_speed_sq(&pass.windows, c, &round2).map(|s| mg / s);
+        let round1 = flight_bounds(&pass.windows, rads_per_erpm, inputs.kf_n_per_rads2, mg);
+        let k1 = pooled_speed_sq(&pass.windows, rads_per_erpm, &round1).map(|s| mg / s);
+        let round2 = k1.map_or_else(Vec::new, |k| {
+            flight_bounds(&pass.windows, rads_per_erpm, k, mg)
+        });
+        let k2 = pooled_speed_sq(&pass.windows, rads_per_erpm, &round2).map(|s| mg / s);
         let mut per_flight = Vec::new();
         for span in &round2 {
             let w = &pass.windows[span.window];
             let bins = span_bins(&pass.windows, span);
-            let ssq = bin_mean(&bins, |b| speed_sq(c, b)).unwrap_or(f64::NAN);
+            let ssq = bin_mean(&bins, |b| speed_sq(rads_per_erpm, b)).unwrap_or(f64::NAN);
             let collective = bin_mean(&bins, |b| {
                 (b.setp_n > 0).then(|| b.setp_sum / f64::from(b.setp_n))
             });
@@ -806,29 +675,29 @@ pub fn flight_report_with<R: Read + Seek>(
                 start_us: w.start + span.start * BIN_US,
                 end_us: w.start + span.end * BIN_US,
                 bins: (span.end - span.start) as u32,
-                stick_mean: bin_mean(&bins, |b| {
+                stick_mean_norm: bin_mean(&bins, |b| {
                     (b.rcs_n > 0).then(|| b.rcs_sum / f64::from(b.rcs_n))
                 }),
                 collective_n: collective,
-                collective_fraction: collective.map(|x| x / mg),
-                rpm: [mean_motor(0), mean_motor(1), mean_motor(2), mean_motor(3)],
-                thrust_ratio: inputs.kf * ssq / mg,
-                speed_sq_sum: ssq,
-                k: mg / ssq,
-                volts_min: bins
+                collective_frac: collective.map(|x| x / mg),
+                rpm_meas: [mean_motor(0), mean_motor(1), mean_motor(2), mean_motor(3)],
+                thrust_ratio: inputs.kf_n_per_rads2 * ssq / mg,
+                speed_sq_sum_meas2: ssq,
+                k_n_per_rads2: mg / ssq,
+                volts_min_v: bins
                     .iter()
                     .filter(|b| b.bat_n > 0)
                     .map(|b| b.volt_min)
                     .reduce(f64::min),
-                amps_mean: bin_mean(&bins, |b| {
+                amps_mean_a: bin_mean(&bins, |b| {
                     (b.bat_n > 0).then(|| b.amp_sum / f64::from(b.bat_n))
                 }),
-                amps_max: bins
+                amps_max_a: bins
                     .iter()
                     .filter(|b| b.bat_n > 0)
                     .map(|b| b.amp_max)
                     .reduce(f64::max),
-                torque: [torque(0), torque(1), torque(2)],
+                torque_nm: [torque(0), torque(1), torque(2)],
             });
             specs.push(Spec {
                 kind: IntervalKind::Flight,
@@ -846,21 +715,19 @@ pub fn flight_report_with<R: Read + Seek>(
             });
         }
         thrust = k1.map(|k1| ThrustConstant {
-            k1,
+            k1_n_per_rads2: k1,
             flights_round1: round1.len() as u32,
-            k2,
-            flights_min: per_flight.iter().copied().fold(f64::INFINITY, f64::min),
-            flights_max: per_flight.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-            per_flight,
+            k2_n_per_rads2: k2,
+            flights_min_n_per_rads2: per_flight.iter().copied().fold(f64::INFINITY, f64::min),
+            flights_max_n_per_rads2: per_flight.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            per_flight_n_per_rads2: per_flight,
             bounds_moved: bounds_moved(&round1, &round2),
         });
 
-        // Ground runs: armed, not in a flight, the motors well above idle.
         if pass.idle_seen {
             let plateau = pass.idle.iter().sum::<f64>() / MOTORS as f64;
             for (wi, w) in pass.windows.iter().enumerate() {
                 let nbins = (w.end - w.start) / BIN_US;
-                // The dropped last bin of a flight is still in the flight.
                 let in_flight = |i: u64| {
                     round2
                         .iter()
@@ -872,7 +739,7 @@ pub fn flight_report_with<R: Read + Seek>(
                             b.mot_n > 0
                                 && b.level_sum.iter().sum::<f64>()
                                     / (MOTORS as f64 * f64::from(b.mot_n))
-                                    >= plateau + GROUND_RUN_MARGIN
+                                    >= plateau + GROUND_RUN_MARGIN_MEAS
                         })
                 };
                 let mut number = 0;
@@ -907,7 +774,6 @@ pub fn flight_report_with<R: Read + Seek>(
             }
         }
 
-        // Identification over all armed time.
         if present.mot && present.esc {
             let mut all = Fitter {
                 points: Vec::new(),
@@ -928,9 +794,9 @@ pub fn flight_report_with<R: Read + Seek>(
                         let n = f64::from(b.mot_n);
                         let mean = b.level_sum[m] / n;
                         let std = (b.level_sq[m] / n - mean * mean).max(0.0).sqrt();
-                        if std < STEADY_LEVEL_STD && mean > idle + IDLE_MARGIN {
+                        if std < STEADY_LEVEL_STD_MEAS && mean > idle + IDLE_MARGIN_MEAS {
                             fit.points
-                                .push((mean, c * b.erpm_sum[m] / f64::from(b.esc_n)));
+                                .push((mean, rads_per_erpm * b.erpm_sum[m] / f64::from(b.esc_n)));
                             if b.bat_n > 0 {
                                 fit.volts.push(b.volt_sum / f64::from(b.bat_n));
                             }
@@ -1034,9 +900,9 @@ pub fn flight_report_with<R: Read + Seek>(
         tail_bytes,
         first_time_us: pass.first,
         last_time_us: pass.last,
-        mass_kg: inputs.mass_kg,
-        kf: inputs.kf,
-        poles,
+        mass_kg_meas: inputs.mass_kg_meas,
+        kf_n_per_rads2: inputs.kf_n_per_rads2,
+        poles_count: poles,
         poles_source,
         present,
         health: Health {
@@ -1046,7 +912,7 @@ pub fn flight_report_with<R: Read + Seek>(
             least_free_dsf: pass.dsf_min,
             max_nav_gap_us: pass.nav_gap,
             saturated_airborne: saturated,
-            esc_temp_max: pass.esc_temp,
+            esc_temp_max_c: pass.esc_temp,
             battery_min_v: pass.bat_min,
         },
         windows,
@@ -1059,13 +925,12 @@ pub fn flight_report_with<R: Read + Seek>(
         tracking,
         ground,
         supports: crate::values::ValuesSupported::empty(),
-        largest_r,
+        largest_r_ratio: largest_r,
     };
     report.supports = crate::values::values_of(&report);
     Ok(Some(report))
 }
 
-/// The report of any stream; `total` is its size when known.
 pub fn flight_report_of<R: Read + Seek>(
     source: R,
     total: Option<u64>,
@@ -1078,7 +943,6 @@ pub fn flight_report_of<R: Read + Seek>(
     )
 }
 
-/// The report of a `.BIN` file, with its file name.
 pub fn flight_report(path: impl AsRef<Path>, inputs: &ReportInputs) -> io::Result<FlightReport> {
     let path = path.as_ref();
     let mut reader = Reader::open(path)?;

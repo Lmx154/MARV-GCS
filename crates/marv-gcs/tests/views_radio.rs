@@ -1,5 +1,3 @@
-//! Headless test of the Radio view with a hand-built message store.
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,7 +15,7 @@ use marv_gcs::views::{self, ViewCtx};
 fn number(name: &str, v: f64) -> Field {
     Field {
         name: name.into(),
-        value: FieldValue::Number(v),
+        value: FieldValue::Number { value_meas: v },
     }
 }
 
@@ -145,7 +143,6 @@ fn old_or_no_data_says_no_stick_data_and_blanks_the_numbers() {
     });
 }
 
-/// A state with one MANUAL_CONTROL (69) seen at `seen` s.
 fn state_with_manual_control(x: f64, y: f64, z: f64, r: f64, seen: u64) -> VehicleState {
     let mut state = state(16.0, seen);
     state.messages.entries.insert(
@@ -171,7 +168,6 @@ fn state_with_manual_control(x: f64, y: f64, z: f64, r: f64, seen: u64) -> Vehic
 
 #[test]
 fn each_function_bar_shows_its_own_field_of_manual_control() {
-    // x = pitch, y = roll, z = throttle, r = yaw: four different values, so a swap shows.
     let state = state_with_manual_control(-400.0, 250.0, 600.0, 700.0, 10);
     for access in [Access::Operate, Access::Configure] {
         draw_as(access, &state, Some(Duration::from_secs(11)), |h| {
@@ -193,19 +189,15 @@ fn an_old_or_missing_manual_control_says_no_data() {
         h.get_by_label("Throttle: no data (throttle up: 1000)");
         assert!(h.query_by_label_contains("250").is_none());
     });
-    // Fresh RC_CHANNELS but no MANUAL_CONTROL at all.
     draw(&state(16.0, 10), Some(Duration::from_secs(10)), |h| {
         h.get_by_label("Roll: no data (stick right: +)");
     });
-    // A fresh one with no session clock is not trusted either.
     let fresh = state_with_manual_control(1.0, 2.0, 3.0, 4.0, 10);
     draw(&fresh, None, |h| {
         h.get_by_label("Throttle: no data (throttle up: 1000)");
     });
 }
 
-/// A complete parameter list with the RC block: channel n has MIN 1000 + n, TRIM 1500 + n and
-/// MAX 2000 + n; `map` is (roll, pitch, throttle, yaw).
 fn rc_params(map: [i32; 4], fetch: FetchStatus) -> ParamTable {
     let mut table = ParamTable {
         fetch,
@@ -245,7 +237,6 @@ const NO_RC: &str = "this firmware has no RC mapping parameters";
 #[test]
 fn channels_1_to_8_show_min_trim_max_and_their_function_from_the_parameters() {
     let mut state = state(16.0, 10);
-    // Roll on channel 2, pitch on channel 1, throttle on 3, yaw on 3 as well (a duplicate is accepted).
     state.params = rc_params([2, 1, 3, 3], FetchStatus::Complete);
     for access in [Access::Operate, Access::Configure] {
         draw_as(access, &state, Some(Duration::from_secs(10)), |h| {
@@ -289,7 +280,6 @@ fn a_vehicle_without_rc1_min_says_it_has_no_rc_mapping_parameters() {
         h.get_by_label(NO_RC);
         assert!(h.query_by_label_contains("TRIM 1501").is_none());
     });
-    // A complete list with no RC block at all.
     state.params = ParamTable {
         fetch: FetchStatus::Complete,
         ..ParamTable::default()
@@ -299,9 +289,6 @@ fn a_vehicle_without_rc1_min_says_it_has_no_rc_mapping_parameters() {
     });
 }
 
-// The calibration (docs/link-contract.md section 12, "Calibration").
-
-/// A complete list with the contract's defaults: MIN 1100, TRIM 1500, MAX 1900 on channels 1 to 8.
 fn default_params() -> ParamTable {
     let mut table = rc_params([1, 2, 3, 4], FetchStatus::Complete);
     for n in 1..=8 {
@@ -315,7 +302,6 @@ fn default_params() -> ParamTable {
 
 type Shared<T> = Rc<RefCell<T>>;
 
-/// The Radio view in a window whose state and clock the test changes between frames.
 struct Rig {
     harness: Harness<'static>,
     state: Shared<VehicleState>,
@@ -357,7 +343,6 @@ impl Rig {
         }
     }
 
-    /// One RC_CHANNELS with these microseconds, received now; the clock moves 200 ms.
     fn feed(&mut self, values: [u16; 16]) {
         self.now.set(self.now.get() + Duration::from_millis(200));
         let mut state = self.state.borrow_mut();
@@ -370,7 +355,9 @@ impl Rig {
                 .iter_mut()
                 .find(|f| f.name == name)
                 .unwrap()
-                .value = FieldValue::Number(f64::from(*v));
+                .value = FieldValue::Number {
+                value_meas: f64::from(*v),
+            };
         }
         drop(state);
         self.harness.run();
@@ -396,7 +383,6 @@ impl Rig {
             .is_some()
     }
 
-    /// The `SetParam`s sent so far, sorted, and the other commands.
     fn sent(&self) -> (Vec<(String, i32)>, Vec<String>) {
         let mut writes = Vec::new();
         let mut others = Vec::new();
@@ -413,8 +399,6 @@ impl Rig {
         (writes, others)
     }
 
-    /// Calibrate, sweep channels 1 to 4 between 988 and 2012 (9 to 16 too), leave 5 to 8 still, press
-    /// Done, centre channels 1 to 4 at `centre` and press OK. Stops at the review.
     fn calibrate(&mut self, centre: u16) {
         let still = |a: u16| {
             let mut v = [1500; 16];
@@ -561,7 +545,7 @@ fn storage_record(started: Duration, status: CommandStatus) -> CommandRecord {
     CommandRecord {
         command: 245,
         name: None,
-        params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         status,
         sends: 1,
         started,
@@ -574,7 +558,6 @@ fn storage_record(started: Duration, status: CommandStatus) -> CommandRecord {
 #[test]
 fn save_to_flash_sends_one_command_and_the_line_stays_until_an_accepted_save() {
     let mut rig = Rig::new(Access::Configure);
-    // An accepted save from before the Apply does not count.
     rig.state.borrow_mut().command = Some(storage_record(
         Duration::from_secs(1),
         CommandStatus::Finished {
@@ -622,10 +605,7 @@ fn save_to_flash_sends_one_command_and_the_line_stays_until_an_accepted_save() {
     assert!(rig.harness.query_by_label("Save to flash").is_none());
 }
 
-// The mapping editor (docs/link-contract.md section 12, "Mapping").
-
 impl Rig {
-    /// Choose `channel` in the drop-down of the `function`th function (0 Roll, 1 Pitch, 2 Throttle, 3 Yaw).
     fn pick(&mut self, function: usize, channel: u8) {
         self.harness
             .get_all_by_role(Role::ComboBox)
@@ -660,7 +640,6 @@ impl Rig {
         self.harness.run();
     }
 
-    /// The channel each drop-down shows, and whether each Reversed box is ticked.
     fn shown(&self) -> (Vec<String>, Vec<bool>) {
         let channels = self
             .harness
@@ -692,7 +671,6 @@ fn staging_a_channel_sends_nothing_and_apply_writes_that_one_value() {
 #[test]
 fn reversed_and_dead_zone_go_to_the_channel_the_function_is_mapped_to() {
     let mut rig = Rig::new(Access::Configure);
-    // The default map is roll 1, pitch 2, throttle 3, yaw 4; the list order is roll, pitch, throttle, yaw.
     rig.tick_reversed(1);
     rig.set_dead_zone(3, 20.0);
     rig.click("Apply mapping");

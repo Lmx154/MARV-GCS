@@ -1,18 +1,13 @@
-//! Pins dropped from the vehicle: the INFO text `MARK <n> <lat_e7> <lon_e7> <hacc_cm>` (or
-//! `MARK <n> NOFIX`) the vehicle sends when its mark switch is toggled. `n` counts from 1 per vehicle boot.
-
 use std::collections::HashSet;
 
 use gcs_mavlink::services::texts::{Severity, TextLog};
 
-/// What a MARK text says.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
-    /// Where the vehicle was, in degrees, with its horizontal accuracy in metres.
     Pin {
         n: u32,
-        lat: f64,
-        lon: f64,
+        lat_deg: f64,
+        lon_deg: f64,
         accuracy_m: f64,
     },
     NoFix {
@@ -28,7 +23,6 @@ impl Mark {
     }
 }
 
-/// The mark in `text`, or `None` when it is not a well-formed MARK text (out of range coordinates included).
 pub fn parse_mark(text: &str) -> Option<Mark> {
     let mut words = text.split_whitespace();
     if words.next()? != "MARK" {
@@ -49,15 +43,14 @@ pub fn parse_mark(text: &str) -> Option<Mark> {
         }
         Mark::Pin {
             n,
-            lat: f64::from(lat_e7) / 1e7,
-            lon: f64::from(lon_e7) / 1e7,
+            lat_deg: f64::from(lat_e7) / 1e7,
+            lon_deg: f64::from(lon_e7) / 1e7,
             accuracy_m: f64::from(hacc_cm) / 100.0,
         }
     };
     words.next().is_none().then_some(mark)
 }
 
-/// The words of the visible notice for `mark`.
 pub fn notice(mark: &Mark) -> String {
     match *mark {
         Mark::Pin { n, accuracy_m, .. } => {
@@ -67,24 +60,18 @@ pub fn notice(mark: &Mark) -> String {
     }
 }
 
-/// Reads the vehicle's texts and hands out each mark once.
 #[derive(Debug, Default)]
 pub struct Marks {
-    /// How many texts of the log were looked at.
     cursor: u64,
-    /// The `n` taken since the vehicle's boot.
     seen: HashSet<u32>,
     highest: u32,
 }
 
 impl Marks {
-    /// A new session: nothing seen.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    /// The marks in texts that arrived since the last call, oldest first, each `n` once. An `n` of 1 after higher
-    /// ones is a vehicle that started again (it counts from 1 per boot): the count starts anew.
     pub fn take(&mut self, texts: &TextLog) -> Vec<Mark> {
         if texts.total < self.cursor {
             self.reset();
@@ -129,8 +116,8 @@ mod tests {
             parse_mark("MARK 3 261886799 -981234567 120"),
             Some(Mark::Pin {
                 n: 3,
-                lat: 26.1886799,
-                lon: -98.1234567,
+                lat_deg: 26.1886799,
+                lon_deg: -98.1234567,
                 accuracy_m: 1.2
             })
         );
@@ -138,10 +125,13 @@ mod tests {
 
     #[test]
     fn negative_latitudes_and_the_limits_are_read() {
-        let Some(Mark::Pin { lat, lon, .. }) = parse_mark("MARK 1 -900000000 1800000000 0") else {
+        let Some(Mark::Pin {
+            lat_deg, lon_deg, ..
+        }) = parse_mark("MARK 1 -900000000 1800000000 0")
+        else {
             panic!("not a pin");
         };
-        assert_eq!((lat, lon), (-90.0, 180.0));
+        assert_eq!((lat_deg, lon_deg), (-90.0, 180.0));
     }
 
     #[test]
@@ -159,8 +149,8 @@ mod tests {
             parse_mark("MARK  2   10000000  20000000   50 "),
             Some(Mark::Pin {
                 n: 2,
-                lat: 1.0,
-                lon: 2.0,
+                lat_deg: 1.0,
+                lon_deg: 2.0,
                 accuracy_m: 0.5
             })
         );

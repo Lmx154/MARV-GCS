@@ -1,6 +1,3 @@
-//! What the views with command buttons share: a button that is shown disabled with its reason, the
-//! confirmation step of the buttons that are hard to undo, and the status line of the last command.
-
 use std::time::Duration;
 
 use eframe::egui;
@@ -8,10 +5,8 @@ use gcs_mavlink::VehicleState;
 
 use crate::status;
 
-/// A confirmation that is not clicked within this long is forgotten.
 pub const CONFIRM_FOR: Duration = Duration::from_secs(5);
 
-/// A button disabled with `reason` as its hover text when there is one; true when it was clicked.
 pub fn button(ui: &mut egui::Ui, label: &str, reason: Option<&str>) -> bool {
     let response = ui.add_enabled(reason.is_none(), egui::Button::new(label));
     if let Some(reason) = reason {
@@ -20,15 +15,12 @@ pub fn button(ui: &mut egui::Ui, label: &str, reason: Option<&str>) -> bool {
     response.clicked()
 }
 
-/// Which button waits for its second click, and since when (session time).
 #[derive(Default)]
 pub struct Confirm {
     armed: Option<(String, Duration)>,
 }
 
 impl Confirm {
-    /// The first click arms the button, which is then replaced by "Confirm: ..." for
-    /// [`CONFIRM_FOR`]; true on the second click.
     pub fn button(
         &mut self,
         ui: &mut egui::Ui,
@@ -57,7 +49,6 @@ impl Confirm {
     }
 }
 
-/// The last command in words, when there was one.
 pub fn status_line(ui: &mut egui::Ui, state: &VehicleState) {
     if let Some(record) = &state.command {
         let (text, colour) = status::command_line(record);

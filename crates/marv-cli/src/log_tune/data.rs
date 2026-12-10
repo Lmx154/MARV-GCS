@@ -1,12 +1,8 @@
-//! The log as `log tune` uses it: one pass through `gcs_dflog::Reader`, keeping only the records the analysis needs.
-//! No position record (GPS, GPV, NKF1, ...) is read.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use gcs_dflog::{Reader, Value};
 
-/// The 14 gain parameters of decision-gain-params-20261123, in the order they are printed.
 pub const GAIN_NAMES: [&str; 14] = [
     "ATC_ANG_RP_P",
     "ATC_ANG_YAW_P",
@@ -23,47 +19,37 @@ pub const GAIN_NAMES: [&str; 14] = [
     "ATC_RAT_YAW_IMAX",
     "ATC_RAT_FLTD",
 ];
-/// The notch switch parameter.
 pub const NOTCH_PARAM: &str = "RPM_NOTCH_EN";
 
-/// One armed span: from the MOT record that first has Arm set to the first later record that has not.
 #[derive(Clone, Debug)]
 pub struct Armed {
     pub start_us: u64,
-    /// Exclusive end: the first disarmed MOT record, or one past the last MOT record when the log ends armed.
     pub end_us: u64,
     pub open_at_end: bool,
-    /// (time, mode code) at the start and at every change.
     pub modes: Vec<(u64, u8)>,
 }
 
-/// One DMD record.
 #[derive(Clone, Copy, Debug)]
 pub struct Dmd {
     pub t_us: u64,
     pub ok: bool,
     pub thrust_n: f32,
-    pub torque: [f32; 3],
+    pub torque_nm: [f32; 3],
     pub sat: u8,
 }
 
-/// The rate-loop steps of PIDT joined with NTCH (and DMD) by `TimeUS`; a channel a step lacks is NaN.
 #[derive(Default)]
 pub struct Steps {
     pub t_us: Vec<u64>,
-    pub tar: [Vec<f32>; 3],
-    pub p: [Vec<f32>; 3],
-    pub i: [Vec<f32>; 3],
-    pub d: [Vec<f32>; 3],
-    /// NTCH G: the rate the loop used.
-    pub g: [Vec<f32>; 3],
-    /// NTCH F0..F3: rotor fundamental by DShot line, Hz.
-    pub f: [Vec<f32>; 4],
+    pub tar_rads: [Vec<f32>; 3],
+    pub p_nm: [Vec<f32>; 3],
+    pub i_nm: [Vec<f32>; 3],
+    pub d_nm: [Vec<f32>; 3],
+    pub g_rads: [Vec<f32>; 3],
+    pub f_hz: [Vec<f32>; 4],
     pub notch_on: Vec<u8>,
-    /// DMD.Sat of the same step; 0xFF when there is no DMD record for it.
     pub sat: Vec<u8>,
-    /// DMD torque and accepted flag of the same step.
-    pub dmd_torque: [Vec<f32>; 3],
+    pub dmd_torque_nm: [Vec<f32>; 3],
     pub dmd_ok: Vec<u8>,
 }
 
@@ -73,12 +59,11 @@ impl Steps {
     }
 }
 
-/// A parameter value from a PARM record.
 #[derive(Clone, Debug)]
 pub struct Parm {
     pub t_us: u64,
     pub name: String,
-    pub value: f64,
+    pub value_meas: f64,
 }
 
 pub struct LogData {
@@ -86,7 +71,6 @@ pub struct LogData {
     pub bytes: u64,
     pub bad_bytes: u64,
     pub tail_bytes: u64,
-    /// Records read, by type name.
     pub counts: BTreeMap<String, u64>,
     pub armed: Vec<Armed>,
     pub dmd: Vec<Dmd>,
@@ -94,10 +78,8 @@ pub struct LogData {
     pub has_pidt: bool,
     pub has_ntch: bool,
     pub parms: Vec<Parm>,
-    /// (time, records dropped since the log opened) from FDS and DSF.
     pub fds_drops: Vec<(u64, u64)>,
     pub dsf_drops: Vec<(u64, u64)>,
-    /// Records of PIDT or NTCH whose time did not exceed the previous one (dropped from the series).
     pub time_reversals: u64,
 }
 
@@ -120,7 +102,7 @@ struct Ntch {
 }
 
 fn num(r: &gcs_dflog::Record<'_>, name: &str) -> f64 {
-    r.number_of(name).unwrap_or(f64::NAN)
+    r.number_of_meas(name).unwrap_or(f64::NAN)
 }
 
 pub fn read(path: &Path) -> Result<LogData, String> {
@@ -183,7 +165,7 @@ pub fn read(path: &Path) -> Result<LogData, String> {
                 t_us: t,
                 ok: num(&rec, "Ok") != 0.0,
                 thrust_n: num(&rec, "Thr") as f32,
-                torque: ["TX", "TY", "TZ"].map(|c| num(&rec, c) as f32),
+                torque_nm: ["TX", "TY", "TZ"].map(|c| num(&rec, c) as f32),
                 sat: num(&rec, "Sat") as u8,
             }),
             "MOT" => {
@@ -216,7 +198,7 @@ pub fn read(path: &Path) -> Result<LogData, String> {
                     data.parms.push(Parm {
                         t_us: t,
                         name: n.into_owned(),
-                        value: num(&rec, "Value"),
+                        value_meas: num(&rec, "Value"),
                     });
                 }
             }
@@ -234,7 +216,6 @@ pub fn read(path: &Path) -> Result<LogData, String> {
     Ok(data)
 }
 
-/// Keeps strictly increasing times only, counting the rest.
 fn increasing<T>(items: Vec<T>, time: impl Fn(&T) -> u64, reversals: &mut u64) -> Vec<T> {
     let mut last: Option<u64> = None;
     items
@@ -268,15 +249,15 @@ fn join(data: &mut LogData, pidt: Vec<Pidt>, ntch: Vec<Ntch>) {
         s.t_us.push(t);
         for a in 0..3 {
             let get = |k: usize| p.map_or(f32::NAN, |p| p.v[4 * a + k]);
-            s.tar[a].push(get(0));
-            s.p[a].push(get(1));
-            s.i[a].push(get(2));
-            s.d[a].push(get(3));
-            s.g[a].push(n.map_or(f32::NAN, |n| n.g[a]));
-            s.dmd_torque[a].push(dmd.map_or(f32::NAN, |d| d.torque[a]));
+            s.tar_rads[a].push(get(0));
+            s.p_nm[a].push(get(1));
+            s.i_nm[a].push(get(2));
+            s.d_nm[a].push(get(3));
+            s.g_rads[a].push(n.map_or(f32::NAN, |n| n.g[a]));
+            s.dmd_torque_nm[a].push(dmd.map_or(f32::NAN, |d| d.torque_nm[a]));
         }
         for l in 0..4 {
-            s.f[l].push(n.map_or(f32::NAN, |n| n.f[l]));
+            s.f_hz[l].push(n.map_or(f32::NAN, |n| n.f[l]));
         }
         s.notch_on.push(n.map_or(0xFF, |n| n.on));
         s.sat.push(dmd.map_or(0xFF, |d| d.sat));
@@ -307,7 +288,6 @@ fn join(data: &mut LogData, pidt: Vec<Pidt>, ntch: Vec<Ntch>) {
             }
         }
         (false, false) => {
-            // Both: the steps both have (they are written together, one step each).
             let by_time: std::collections::HashMap<u64, usize> =
                 ntch.iter().enumerate().map(|(i, n)| (n.t, i)).collect();
             let mut matched = 0usize;
@@ -324,7 +304,6 @@ fn join(data: &mut LogData, pidt: Vec<Pidt>, ntch: Vec<Ntch>) {
                 }
             }
             if matched == 0 {
-                // No common step: use none of it (the two cannot be aligned).
                 *s = Steps::default();
                 data.has_pidt = false;
                 data.has_ntch = false;

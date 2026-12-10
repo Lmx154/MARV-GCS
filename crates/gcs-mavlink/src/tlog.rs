@@ -1,8 +1,3 @@
-//! Telemetry log: recording every frame to a `.tlog`, reading one back, replaying one as a link.
-//!
-//! Record layout (the one Mission Planner, QGroundControl and pymavlink use): 8 bytes, big-endian,
-//! microseconds of Unix time, then one raw MAVLink frame.
-
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::sync::{Mutex, PoisonError};
@@ -16,34 +11,24 @@ const STX_V1: u8 = 0xFE;
 const STX_V2: u8 = 0xFD;
 const INCOMPAT_SIGNED: u8 = 0x01;
 const TIME_LEN: usize = 8;
-/// How long the writer may hold written data before it is flushed.
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-/// The longest one `replay` read waits for a frame that is not due.
 const REPLAY_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LogState {
-    /// The label of the log being written (the file path), or `None`.
     pub recording: Option<String>,
     pub frames: u64,
     pub bytes: u64,
-    /// Why recording stopped by itself.
     pub error: Option<String>,
 }
 
-/// The recording of a monitoring session: a second file beside the automatic recording.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionLogState {
-    /// The label of the session log being written, or `None`.
     pub recording: Option<String>,
-    /// The label of the session log that was closed last: flushed and released, complete on disk.
     pub closed: Option<String>,
-    /// Why the session log stopped by itself.
     pub error: Option<String>,
 }
 
-/// Where the recorder writes. The window opens the file and hands it over in `Command::StartLog`,
-/// so the service itself does no file handling.
 pub struct LogSink(Mutex<Option<Box<dyn Write + Send>>>);
 
 impl LogSink {
@@ -51,7 +36,6 @@ impl LogSink {
         Self(Mutex::new(Some(Box::new(writer))))
     }
 
-    /// The writer; `None` when it was taken before.
     pub fn take(&self) -> Option<Box<dyn Write + Send>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
@@ -63,15 +47,11 @@ impl fmt::Debug for LogSink {
     }
 }
 
-/// The service that writes the log.
 #[derive(Default)]
 pub struct Recorder {
     writer: Option<Box<dyn Write + Send>>,
-    /// Something was written since the last flush.
     dirty: bool,
-    /// Session time of the last flush (or of the start).
     last_flush: Duration,
-    /// The session recording: the writer and its label.
     session: Option<(Box<dyn Write + Send>, String)>,
     session_dirty: bool,
     session_last_flush: Duration,
@@ -118,8 +98,6 @@ impl Recorder {
         cx.changed = true;
     }
 
-    /// Flush and release the session writer, if any, and say which log is complete. A flush error
-    /// ends up in `session_log.error`.
     fn close_session(&mut self, cx: &mut Ctx) {
         let Some((mut writer, label)) = self.session.take() else {
             return;
@@ -154,7 +132,6 @@ impl Recorder {
         cx.changed = true;
     }
 
-    /// Flush and drop the writer, if any. A flush error ends up in `error`.
     fn close(&mut self, cx: &mut Ctx) {
         if let Err(error) = self.flush(cx.now) {
             self.fail(&error, cx);
@@ -258,18 +235,13 @@ impl Service for Recorder {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlogRecord {
-    /// Unix time in microseconds.
     pub time_us: u64,
-    /// One raw MAVLink frame.
     pub frame: Vec<u8>,
 }
 
-/// Reads the records of a `.tlog`.
 pub struct TlogReader<R> {
     source: R,
-    /// Bytes consumed so far.
     offset: u64,
-    /// After the end or an error.
     done: bool,
 }
 
@@ -282,7 +254,6 @@ impl<R: Read> TlogReader<R> {
         }
     }
 
-    /// Fill `buf` as far as the source goes; the number of bytes read, short only at the end.
     fn fill(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let mut filled = 0;
         while filled < buf.len() {
@@ -307,7 +278,6 @@ impl<R: Read> TlogReader<R> {
         Ok(())
     }
 
-    /// `None` at the end of the file on a record boundary.
     fn record(&mut self) -> io::Result<Option<TlogRecord>> {
         let mut time = [0u8; TIME_LEN];
         match self.fill(&mut time)? {
@@ -377,14 +347,10 @@ impl<R: Read> Iterator for TlogReader<R> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplaySpeed {
-    /// At the pace it was recorded.
     RealTime,
-    /// As fast as it is read.
     Fast,
 }
 
-/// A link made from a log. The reader gives the recorded frames and follows the transport reader
-/// contract (`TimedOut` while the next frame is not due, `Ok(0)` at the end); the writer discards.
 pub fn replay(
     source: Box<dyn Read + Send>,
     speed: ReplaySpeed,
@@ -400,7 +366,6 @@ pub fn replay(
     (Box::new(reader), Box::new(Discard))
 }
 
-/// Where the replay clock starts: the first read, and the timestamp of the first record.
 struct Clock {
     start: Instant,
     first_us: u64,
@@ -410,15 +375,12 @@ struct ReplayReader {
     records: TlogReader<Box<dyn Read + Send>>,
     speed: ReplaySpeed,
     clock: Option<Clock>,
-    /// A record that was read but is not due yet.
     held: Option<TlogRecord>,
-    /// The frame being handed out, and how much of it has gone.
     pending: Vec<u8>,
     taken: usize,
 }
 
 impl ReplayReader {
-    /// Waits for the record's time, at most `REPLAY_WAIT`; whether it is due now.
     fn wait_until_due(&mut self, record: &TlogRecord) -> bool {
         if self.speed == ReplaySpeed::Fast {
             return true;
@@ -467,7 +429,6 @@ impl Read for ReplayReader {
     }
 }
 
-/// The writer half of a replay link.
 struct Discard;
 
 impl Write for Discard {

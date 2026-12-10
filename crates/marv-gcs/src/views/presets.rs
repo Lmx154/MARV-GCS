@@ -1,15 +1,3 @@
-//! The "Sensor presets" section of the Devices tab (`docs/link-contract.md` section 13): one card per
-//! sensor (IMU1, IMU2, BARO, MAG) with a preset picker, a radar chart, the summary, the physical
-//! values and one status line. A preset is a station feature: the table is `gcs_mavlink::presets` and
-//! the vehicle knows no preset. The active preset is the one whose field values all equal the vehicle's,
-//! else "Custom". Apply writes the preset's fields as ordinary `PARAM_SET` writes, every field whose
-//! value goes down first, then every field whose value goes up (see [`write_plan`]); only when every
-//! write's echo has come back and the vehicle's values equal the table is the preset "Applied in RAM;
-//! not saved" (Save to flash is command 245, as on the Radio tab). The IMUs apply after a reboot: the
-//! same writes, then "Pending" and one "Save and reboot" (245, and only when it is ACCEPTED, 246). The
-//! debug switch of the section header offers "Custom (debug)" in the picker, which shows the fields as
-//! values to type; it is a gate of this window only.
-
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -33,33 +21,21 @@ use super::radio::{NOT_SAVED_TEXT, saved_since};
 use crate::status::{self, GREY, RED, YELLOW};
 use crate::theme;
 
-/// Shown for a sensor whose fields the list does not hold yet.
 pub const NOT_LOADED_TEXT: &str = "parameters not loaded";
-/// Shown after an Apply whose writes all had their time and the vehicle's values still differ from the table.
 pub const MISMATCH_TEXT: &str = "the vehicle's values differ from the preset table";
-/// An IMU preset that is written and read back and takes effect after the next boot.
 pub const PENDING_TEXT: &str = "Pending: takes effect after Save and reboot";
-/// The label of the one button of a pending IMU card.
 pub const SAVE_AND_REBOOT: &str = "Save and reboot";
-/// The label of the debug switch in the section header.
 pub const DEBUG_TEXT: &str = "Debug: raw sensor settings";
-/// On the Parameters tab, beside a field a preset sets while the debug switch is off.
 pub const SET_IN_DEVICES_TEXT: &str = "set in Devices > Sensor presets";
-/// Beside an IMU field that is editable: the chip is configured once, at boot.
 pub const AFTER_REBOOT_TEXT: &str = "applies after reboot";
-/// The save of "Save and reboot" is waited for this long to appear as the vehicle's last command.
 const SAVE_WAIT: Duration = Duration::from_secs(15);
 
-/// The station-wide debug switch: off at every start, never saved. The Devices tab shows it and the
-/// Parameters tab reads it. It is a gate of this window only; the vehicle knows nothing of it.
 pub type DebugFlag = Rc<Cell<bool>>;
 
-/// Whether `name` is one of the fields a preset sets.
 pub fn is_governed(name: &str) -> bool {
     SENSORS.iter().any(|s| s.fields.contains(&name))
 }
 
-/// Whether a write of the governed parameter `name` takes effect only after a reboot (the IMUs).
 pub fn applies_after_reboot(name: &str) -> bool {
     SENSORS
         .iter()
@@ -70,7 +46,6 @@ fn is_imu(sensor: &Sensor) -> bool {
     matches!(sensor.device, MARV_DEVICE_IMU1 | MARV_DEVICE_IMU2)
 }
 
-/// The sensor's name on its card.
 pub fn sensor_name(sensor: &Sensor) -> &'static str {
     match sensor.device {
         MARV_DEVICE_IMU1 => "IMU1",
@@ -82,12 +57,8 @@ pub fn sensor_name(sensor: &Sensor) -> &'static str {
     }
 }
 
-/// The entry of the picker that shows the fields as values to type (debug switch on).
 pub const CUSTOM_TEXT: &str = "Custom (debug)";
-/// What a card shows when the vehicle's values equal no preset.
 pub const CUSTOM_ACTIVE_TEXT: &str = "Custom";
-/// An Apply is judged when its writes have had this long to be answered (a write is sent 3 times,
-/// 500 ms apart).
 pub const WRITE_WAIT: Duration = Duration::from_secs(3);
 
 const CARD_WIDTH: f32 = 260.0;
@@ -98,64 +69,44 @@ const MIN_CHART_RADIUS: f32 = 30.0;
 const ORANGE: Color32 = theme::WARN;
 const ORANGE_FILL: Color32 = Color32::from_rgba_premultiplied(94, 72, 25, 100);
 const COMPARE: Color32 = theme::ACCENT;
-/// The chart's rings, in percent of the radius.
 const RINGS: [u8; 4] = [25, 50, 75, 100];
 
-/// The five cards, in the crate's device order.
 pub struct SensorPresets {
     cards: [SensorPreset; 5],
     debug: DebugFlag,
 }
 
-/// What one card keeps between frames.
 #[derive(Default)]
 pub struct SensorPreset {
-    /// A choice in the picker that was not applied (0 is Custom).
     staged: Option<i32>,
-    /// The last Apply, until a save is accepted (an IMU: until the session ends).
     applied: Option<Applied>,
-    /// The second click of "Save and reboot".
     confirm: Confirm,
-    /// The typed text of the fields of a vehicle in Custom, by name.
     edits: BTreeMap<String, String>,
 }
 
 struct Applied {
-    /// Session time of the press.
     at: Duration,
-    /// The preset that was written.
     id: i32,
-    /// The fields that were written, in the order they were sent.
     written: Vec<String>,
-    /// An IMU preset: how its save and reboot stands.
     reboot: Reboot,
 }
 
-/// How "Save and reboot" of a pending IMU preset stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reboot {
-    /// Not pressed.
     Idle,
-    /// 245 was sent at this session time and is not ACCEPTED yet.
     Saving(Duration),
-    /// The save was ACCEPTED and 246 was sent at this session time.
     Rebooting(Duration),
-    /// The save or the reboot did not succeed; nothing more was sent.
     Failed(String),
 }
 
-/// Which preset the vehicle's values are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Current {
-    /// The list does not hold every field yet.
     NotLoaded,
-    /// The values equal no preset.
     Custom,
     Preset(i32),
 }
 
 impl Current {
-    /// The preset of `sensor` whose field values all equal the table's, else `Custom`.
     pub fn of(table: &ParamTable, sensor: &Sensor) -> Current {
         if sensor.fields.iter().any(|f| table.value(f).is_none()) {
             return Current::NotLoaded;
@@ -169,7 +120,6 @@ impl Current {
 }
 
 impl SensorPresets {
-    /// The cards, with the station's debug switch (shared with the Parameters tab).
     pub fn new(debug: DebugFlag) -> SensorPresets {
         SensorPresets {
             cards: Default::default(),
@@ -218,23 +168,15 @@ impl SensorPresets {
     }
 }
 
-/// How an Apply stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Flow {
-    /// Writes are not answered yet.
     Writing,
-    /// The vehicle refused a write: the field and the value it uses.
     Refused { field: String, in_effect: String },
-    /// A write got no answer: the field.
     NoAnswer(String),
-    /// Every write was answered and the vehicle's values equal the preset.
     Matches,
-    /// The writes had their time and the values still differ.
     Differs,
 }
 
-/// Where an Apply of preset `id` that wrote the fields `written` at `at` stands at `now`, from the
-/// echo of each write and the table.
 pub fn apply_flow(
     table: &ParamTable,
     sensor: &Sensor,
@@ -276,17 +218,16 @@ pub fn apply_flow(
     }
 }
 
-/// Whether a value of the table is the preset's value (a REAL32 numerically, within its precision).
 pub fn same(got: ParamValue, want: Value) -> bool {
-    let got = got.as_f64();
+    let got = got.as_f64_meas();
     match want {
         Value::I32(v) => got == f64::from(v),
-        Value::F32(v) => (got - f64::from(v)).abs() <= 1e-5 * f64::from(v).abs().max(1.0),
+        Value::F32 { value_meas: v } => {
+            (got - f64::from(v)).abs() <= 1e-5 * f64::from(v).abs().max(1.0)
+        }
     }
 }
 
-/// Whether the table's fields differ from the values of preset `id`: `None` when the preset is
-/// unknown or a field is not in the table (not loaded).
 pub fn fields_differ(table: &ParamTable, sensor: &Sensor, id: i32) -> Option<bool> {
     let preset = preset(sensor, id)?;
     let mut differ = false;
@@ -296,12 +237,6 @@ pub fn fields_differ(table: &ParamTable, sensor: &Sensor, id: i32) -> Option<boo
     Some(differ)
 }
 
-/// The writes of an Apply of `chosen`, in the order they are sent: first every field whose value goes
-/// down, then every field whose value goes up, each group in the table's field order; a field that
-/// does not change is not written. Every intermediate combination stays valid because the limits are
-/// downward closed (BMP581: the highest ODR falls as OSR rises; BMM350: the highest averaging falls
-/// as ODR rises; IIR and the IMU fields are unconstrained), so lowering an ODR, an OSR or an
-/// averaging never makes a valid combination invalid. `None` when a field is not in the table.
 pub fn write_plan(
     table: &ParamTable,
     sensor: &Sensor,
@@ -317,22 +252,20 @@ pub fn write_plan(
         }
         let want = match want {
             Value::I32(v) => f64::from(*v),
-            Value::F32(v) => f64::from(*v),
+            Value::F32 { value_meas: v } => f64::from(*v),
         };
         let value = param.kind.value_from(want)?;
-        if want < have.as_f64() {
+        if want < have.as_f64_meas() {
             down.push((*field, value));
         } else {
             up.push((*field, value));
         }
     }
     down.extend(up);
-    // GNSS: the firmware refuses a rate of 100 ms unless GPS_GNSS is 1, so a faster rate (a lower
-    // interval) is written after the constellation set and a slower one before it.
     let at = |name: &str| down.iter().position(|(f, _)| *f == name);
     if let (Some(rate), Some(gnss)) = (at("GPS_RATE_MS"), at("GPS_GNSS")) {
         let have = table.params.get("GPS_RATE_MS")?.value(table.encoding);
-        let faster = down[rate].1.as_f64() < have.as_f64();
+        let faster = down[rate].1.as_f64_meas() < have.as_f64_meas();
         if faster != (gnss < rate) {
             down.swap(rate, gnss);
         }
@@ -378,7 +311,6 @@ impl SensorPreset {
             flow,
             Some(Flow::Refused { .. } | Flow::NoAnswer(_) | Flow::Differs)
         ) {
-            // The card shows what the values now match.
             self.staged = None;
         }
         let enabled = current != Current::NotLoaded;
@@ -502,8 +434,6 @@ impl SensorPreset {
         }
     }
 
-    /// An IMU preset that was applied: once the save is on its way, its answer decides whether the
-    /// reboot is sent (only an ACCEPTED save sends 246, once).
     fn advance_reboot(&mut self, state: &VehicleState, now: Duration, commands: &mut Vec<Command>) {
         let Some(applied) = &mut self.applied else {
             return;
@@ -515,7 +445,7 @@ impl SensorPreset {
                     Some(CommandStatus::Finished { accepted: true, .. }) => {
                         commands.push(Command::SendCommand {
                             command: MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
-                            params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                            params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                         });
                         applied.reboot = Reboot::Rebooting(now);
                     }
@@ -554,8 +484,6 @@ impl SensorPreset {
         }
     }
 
-    /// The governed fields of a vehicle in Custom, as typed values with one Apply. The vehicle
-    /// validates every write; what it refuses is shown beside the field.
     fn custom_fields(
         &mut self,
         ui: &mut egui::Ui,
@@ -613,7 +541,6 @@ impl SensorPreset {
         }
     }
 
-    /// The valid edits that differ from the vehicle's value and are not on their way, in field order.
     fn sendable_fields(&self, table: &ParamTable) -> Vec<(String, ParamValue)> {
         self.edits
             .iter()
@@ -628,7 +555,6 @@ impl SensorPreset {
     }
 }
 
-/// What the typed text of a field means.
 enum Meaning {
     Same,
     Valid(ParamValue),
@@ -655,11 +581,10 @@ fn field_meaning(table: &ParamTable, name: &str, text: &str) -> Option<Meaning> 
 fn storage_command() -> Command {
     Command::SendCommand {
         command: MavCmd::MAV_CMD_PREFLIGHT_STORAGE,
-        params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     }
 }
 
-/// The vehicle's last command when it is `command` with param1 = 1 started at or after `at`.
 fn command_since(
     state: &VehicleState,
     command: u32,
@@ -668,10 +593,9 @@ fn command_since(
     state
         .command
         .as_ref()
-        .filter(|r| r.command == command && r.params[0] == 1.0 && r.started >= at)
+        .filter(|r| r.command == command && r.params_meas[0] == 1.0 && r.started >= at)
 }
 
-/// The one status line of a card and its colour.
 pub fn status_line(
     current: Current,
     flow: Option<&Flow>,
@@ -714,17 +638,16 @@ pub fn status_line(
     }
 }
 
-/// A physical value as it is shown: three significant digits at most, no trailing zeros.
-pub fn number_text(v: f32) -> String {
-    let a = v.abs();
+pub fn number_text(v_meas: f32) -> String {
+    let a = v_meas.abs();
     let text = if a >= 100.0 {
-        format!("{v:.0}")
+        format!("{v_meas:.0}")
     } else if a >= 10.0 {
-        format!("{v:.1}")
+        format!("{v_meas:.1}")
     } else if a >= 1.0 {
-        format!("{v:.2}")
+        format!("{v_meas:.2}")
     } else {
-        format!("{v:.3}")
+        format!("{v_meas:.3}")
     };
     if text.contains('.') {
         text.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -733,18 +656,17 @@ pub fn number_text(v: f32) -> String {
     }
 }
 
-/// One axis of a preset in words: its value with the unit, the second value, and the model / bound tag.
 pub fn axis_line(axis: &Axis, preset: &Preset, i: usize) -> String {
     let mut text = format!(
         "{}: {} {}",
         axis.name,
         preset
-            .physical
+            .physical_meas
             .get(i)
             .map_or_else(String::new, |v| number_text(*v)),
         axis.unit
     );
-    if let (Some(unit2), Some(Some(v2))) = (axis.unit2, preset.physical2.get(i)) {
+    if let (Some(unit2), Some(Some(v2))) = (axis.unit2, preset.physical2_meas.get(i)) {
         text.push_str(&format!(", {} {unit2}", number_text(*v2)));
     }
     match axis.kind {
@@ -755,24 +677,19 @@ pub fn axis_line(axis: &Axis, preset: &Preset, i: usize) -> String {
     text
 }
 
-/// The unit direction of spoke `i` of `n`: the first at the top, then clockwise on the screen.
 pub fn spoke(i: usize, n: usize) -> Vec2 {
     let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / n as f32;
     vec2(angle.cos(), angle.sin())
 }
 
-/// The polygon of a score set: vertex `i` on spoke `i` at `score / 100` of `radius` from `centre`.
-pub fn radar_vertices(scores: &[u8], centre: Pos2, radius: f32) -> Vec<Pos2> {
+pub fn radar_vertices(scores: &[u8], centre: Pos2, radius_meas: f32) -> Vec<Pos2> {
     scores
         .iter()
         .enumerate()
-        .map(|(i, s)| centre + spoke(i, scores.len()) * (radius * f32::from(*s) / 100.0))
+        .map(|(i, s)| centre + spoke(i, scores.len()) * (radius_meas * f32::from(*s) / 100.0))
         .collect()
 }
 
-/// The fill of a radar polygon: a fan of one triangle per edge from `centre`. The polygon of a score
-/// set is star-shaped from the centre but not convex in general, so `Shape::convex_polygon` would
-/// fill the wrong area.
 pub fn fill_shape(vertices: &[Pos2], centre: Pos2, colour: Color32) -> Shape {
     let mut mesh = Mesh::default();
     mesh.colored_vertex(centre, colour);
@@ -786,11 +703,8 @@ pub fn fill_shape(vertices: &[Pos2], centre: Pos2, colour: Color32) -> Shape {
     Shape::mesh(mesh)
 }
 
-/// Where the chart of `sensor` puts its labels inside `area`: the radius is [`CHART_RADIUS`] where
-/// every label fits and smaller only as far as needed.
 pub struct ChartGeometry {
-    pub radius: f32,
-    /// Each axis' label text and the rectangle it occupies.
+    pub radius_meas: f32,
     pub labels: Vec<(&'static str, Rect, Align2)>,
 }
 
@@ -844,7 +758,7 @@ pub fn chart_geometry(painter: &Painter, sensor: &Sensor, area: Rect) -> ChartGe
         radius -= 1.0;
     }
     ChartGeometry {
-        radius,
+        radius_meas: radius,
         labels: place(radius),
     }
 }
@@ -861,7 +775,7 @@ fn draw_chart(
     let ring_colour = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let text_colour = ui.visuals().text_color();
     let geometry = chart_geometry(&painter, sensor, response.rect);
-    let radius = geometry.radius;
+    let radius = geometry.radius_meas;
     for ring in RINGS {
         painter.add(Shape::closed_line(
             radar_vertices(&vec![ring; n], centre, radius),

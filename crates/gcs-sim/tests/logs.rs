@@ -1,5 +1,3 @@
-//! The simulated vehicle's log download (`docs/link-contract.md`, section 11), in virtual time.
-
 use gcs_sim::{LogDataDrop, SimConfig, SimLog, SimVehicle, default_logs, log_bytes};
 use mavlink::dialects::common::{
     HEARTBEAT_DATA, LOG_REQUEST_DATA_DATA, LOG_REQUEST_END_DATA, LOG_REQUEST_LIST_DATA,
@@ -68,8 +66,6 @@ fn request_end() -> Vec<u8> {
     }))
 }
 
-/// Steps the vehicle every millisecond from `from` to `to` inclusive (`input` goes in at `from`) and
-/// returns what it sent, in order.
 fn run(vehicle: &mut SimVehicle, from: u64, to: u64, input: &[u8]) -> Vec<MavMessage> {
     let mut bytes = vehicle.step(from, input);
     for t in from + 1..=to {
@@ -78,7 +74,6 @@ fn run(vehicle: &mut SimVehicle, from: u64, to: u64, input: &[u8]) -> Vec<MavMes
     decode(&bytes)
 }
 
-/// (id, ofs, bytes) of every LOG_DATA, in order.
 fn log_data(messages: &[MavMessage]) -> Vec<(u16, u32, Vec<u8>)> {
     messages
         .iter()
@@ -89,7 +84,6 @@ fn log_data(messages: &[MavMessage]) -> Vec<(u16, u32, Vec<u8>)> {
         .collect()
 }
 
-/// (id, num_logs, last_log_num, size, time_utc) of every LOG_ENTRY.
 fn entries(messages: &[MavMessage]) -> Vec<(u16, u16, u16, u32, u32)> {
     messages
         .iter()
@@ -103,7 +97,6 @@ fn entries(messages: &[MavMessage]) -> Vec<(u16, u16, u16, u32, u32)> {
 }
 
 fn vehicle() -> SimVehicle {
-    // Past the boot text, with a heartbeat seen.
     let mut vehicle = SimVehicle::new(SimConfig::default());
     vehicle.step(0, &heartbeat());
     vehicle
@@ -124,7 +117,6 @@ fn the_default_logs_have_gaps_an_odd_length_and_an_empty_one() {
 #[test]
 fn a_listing_gives_one_entry_per_log_in_number_order_through_the_slot() {
     let mut vehicle = vehicle();
-    // 4 frames per 5 ms: four entries in the first slot, the fifth in the next.
     let first = run(&mut vehicle, 100, 104, &request_list(0, 0xFFFF));
     assert_eq!(entries(&first).len(), 4, "{first:?}");
     let rest = run(&mut vehicle, 105, 120, &[]);
@@ -147,9 +139,7 @@ fn a_listing_follows_the_range() {
     let got = entries(&run(&mut vehicle, 100, 130, &request_list(3, 8)));
     let ids: Vec<u16> = got.iter().map(|e| e.0).collect();
     assert_eq!(ids, [3, 5, 8]);
-    // num_logs counts every log of the card, not the ones in the range.
     assert!(got.iter().all(|e| e.1 == 5 && e.2 == 11));
-    // No log in the range: nothing.
     let none = run(&mut vehicle, 200, 400, &request_list(12, 20));
     assert!(entries(&none).is_empty(), "{none:?}");
 }
@@ -203,7 +193,6 @@ fn the_pace_is_4_frames_per_5_ms() {
         1999,
         &request_data(1, 0, 0xFFFF_FFFF),
     ));
-    // 200 slots of 5 ms, 4 frames each.
     assert!(got.len().abs_diff(800) <= 4, "{}", got.len());
 }
 
@@ -217,7 +206,6 @@ fn a_window_is_clamped_to_the_size_and_a_count_cuts_it() {
     assert_eq!(got[1].1, 140);
     let all = log_bytes(5, 9_000);
     assert_eq!(got[0].2, all[50..140]);
-    // From near the end, more than is left: to the end of the log.
     let got = log_data(&run(&mut vehicle, 400, 500, &request_data(5, 8_950, 5_000)));
     let bytes: Vec<u8> = got.iter().flat_map(|g| g.2.clone()).collect();
     assert_eq!(bytes, all[8_950..]);
@@ -231,7 +219,6 @@ fn at_or_past_the_end_is_one_zero_count_frame_and_a_missing_log_is_nothing() {
         assert_eq!(got, vec![(id, ofs, Vec::new())], "log {id} at {ofs}");
         vehicle.step(10_000, &heartbeat());
     }
-    // A log that does not exist: no LOG_DATA at all, for as long as one looks.
     let none = run(&mut vehicle, 11_000, 14_000, &request_data(4, 0, 100));
     assert!(log_data(&none).is_empty(), "{none:?}");
 }
@@ -290,7 +277,6 @@ fn a_transfer_stops_when_the_stations_heartbeat_has_not_been_seen_for_3_s() {
     let mut vehicle = SimVehicle::new(config);
     vehicle.step(0, &heartbeat());
     let mut bytes = 0usize;
-    // Heartbeats every second: the transfer runs for the 10 s looked at.
     let mut t = 100;
     let mut input = request_data(1, 0, 0xFFFF_FFFF);
     for _ in 0..10u64 {
@@ -304,7 +290,6 @@ fn a_transfer_stops_when_the_stations_heartbeat_has_not_been_seen_for_3_s() {
         t += 1000;
     }
     assert!(bytes > 600_000, "{bytes}");
-    // No more heartbeats: it stops about 3 s later.
     let mut late = 0usize;
     for message in run(&mut vehicle, t, t + 6_000, &[]) {
         if let MavMessage::LOG_DATA(d) = message {
@@ -337,7 +322,6 @@ fn chosen_frames_are_lost_the_chosen_number_of_times() {
     let offsets: Vec<u32> = first.iter().map(|g| g.1).collect();
     assert_eq!(offsets.len(), 28, "30 frames, two lost");
     assert!(!offsets.contains(&900) && !offsets.contains(&1800));
-    // Asked again, 900 comes, 1800 never does.
     let second = log_data(&run(&mut vehicle, 400, 600, &request_data(5, 900, 1_800)));
     let offsets: Vec<u32> = second.iter().map(|g| g.1).collect();
     assert!(
@@ -358,7 +342,6 @@ fn a_list_request_during_a_download_replaces_the_transfer() {
     assert!(!first.is_empty());
     let listed = run(&mut vehicle, 121, 400, &request_list(0, 0xFFFF));
     assert_eq!(entries(&listed).len(), 5, "{listed:?}");
-    // At most the frames of the step that carried the request, none after it.
     assert!(log_data(&listed).len() <= 4, "{}", log_data(&listed).len());
     let later = run(&mut vehicle, 401, 800, &[]);
     assert!(log_data(&later).is_empty());

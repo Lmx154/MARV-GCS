@@ -1,9 +1,5 @@
-//! The station's parameter table against the simulated vehicle.
-
 use gcs_mavlink::param_info;
 
-/// The simulator's own parameters that are not the firmware's: the link contract's mock set
-/// (`gcs_sim::default_params`), which no firmware parameter is called.
 const SIM_ONLY: [&str; 13] = [
     "IMU_RATE_HZ",
     "IMU_ACC_RANGE",

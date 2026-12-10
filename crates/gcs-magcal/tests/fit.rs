@@ -1,6 +1,3 @@
-//! I8: the fit recovers a known S and o from six synthetic rings and bad coverage does not give an accepted wild
-//! result (decision section 9); and every acceptance row fires with its message (decision section 4).
-
 use gcs_magcal::Vec3;
 use gcs_magcal::accept::{self, Inputs, Refusal};
 use gcs_magcal::fit::{Fit, fit};
@@ -35,7 +32,6 @@ fn inv3(m: &M3) -> M3 {
     [0, 1, 2].map(|i| [0, 1, 2].map(|j| c(j, i) / det))
 }
 
-/// SplitMix64 with Box-Muller: the fixed-seed noise generator.
 struct Rng(u64);
 impl Rng {
     fn uniform(&mut self) -> f64 {
@@ -72,7 +68,6 @@ fn model() -> Field {
     }
 }
 
-/// The six poses as body-from-level rotations: level, upside down, nose down, nose up, left side down, right side down.
 const POSES: [(&str, M3); 6] = [
     ("level", [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
     (
@@ -99,19 +94,15 @@ const POSES: [(&str, M3); 6] = [
 
 struct Data {
     raw: Vec<Vec3>,
-    /// The same raw samples without noise.
     clean: Vec<Vec3>,
     down: Vec<Vec3>,
-    /// Body-from-NED attitude of each sample.
     attitude: Vec<M3>,
 }
 
-/// One full turn about the vertical in each listed pose, 30 points per ring, noise on the raw field.
 fn rings(poses: &[usize], seed: u64) -> Data {
     rings_of(poses, seed, FIELD_UT)
 }
 
-/// As [`rings`] with another true field strength.
 fn rings_of(poses: &[usize], seed: u64, field_ut: f64) -> Data {
     let mut rng = Rng(seed);
     let s_inv = inv3(&S_TRUE);
@@ -143,8 +134,8 @@ fn inputs<'a>(f: &'a Fit, d: &'a Data, m: &'a Field) -> Inputs<'a> {
     Inputs {
         incomplete_poses: &[],
         fit: f,
-        samples: &d.raw,
-        down: &d.down,
+        samples_ut: &d.raw,
+        down_norm: &d.down,
         model: m,
         inclination_tolerance_deg: accept::INCLINATION_TOLERANCE_DEG,
     }
@@ -161,11 +152,11 @@ fn six_rings_recover_s_and_o() {
     let (d, f) = six();
     let m = model();
     let a = accept::accept(&inputs(&f, &d, &m)).expect("six rings are accepted");
-    let s = a.calibration.matrix();
+    let s = a.calibration.matrix_ratio();
     let mut worst_o = 0.0f64;
     let (mut worst_diag_rel, mut worst_off) = (0.0f64, 0.0f64);
     for i in 0..3 {
-        worst_o = worst_o.max((a.calibration.offsets[i] - O_TRUE[i]).abs());
+        worst_o = worst_o.max((a.calibration.offsets_ut[i] - O_TRUE[i]).abs());
         for j in 0..3 {
             let e = s[i][j] - S_TRUE[i][j];
             if i == j {
@@ -177,11 +168,11 @@ fn six_rings_recover_s_and_o() {
     }
     let mut mean_strength = 0.0;
     for r in &d.raw {
-        let o = a.calibration.offsets;
+        let o = a.calibration.offsets_ut;
         mean_strength += norm(mv(&s, [r[0] - o[0], r[1] - o[1], r[2] - o[2]])) / d.raw.len() as f64;
     }
     let (worst_heading, rms_noisy) =
-        heading_errors(&a.calibration.matrix(), a.calibration.offsets, &d);
+        heading_errors(&a.calibration.matrix_ratio(), a.calibration.offsets_ut, &d);
     println!(
         "six rings: {} samples, fitness {:.3} uT, radius {:.3} uT, correction {:.4}; worst offset error {worst_o:.3} uT, \
          worst diagonal error {:.2} %, worst off-diagonal error {worst_off:.4}; worst heading error {worst_heading:.3} deg (noise-free samples; \
@@ -190,7 +181,7 @@ fn six_rings_recover_s_and_o() {
         d.raw.len(),
         f.fitness_ut,
         f.radius_ut,
-        a.correction,
+        a.correction_ratio,
         worst_diag_rel * 100.0,
         a.measured_inclination_deg
     );
@@ -217,7 +208,7 @@ fn five_rings() {
         let f = fit(&d.raw, FIELD_UT);
         let result = accept::accept(&inputs(&f, &d, &m));
         let worst_o = (0..3)
-            .map(|i| (f.offsets[i] - O_TRUE[i]).abs())
+            .map(|i| (f.offsets_ut[i] - O_TRUE[i]).abs())
             .fold(0.0, f64::max);
         println!(
             "five rings without {}: converged {}, fitness {:.3}, worst offset error {worst_o:.3} uT, {}",
@@ -225,12 +216,10 @@ fn five_rings() {
             f.converged(),
             f.fitness_ut,
             match &result {
-                Ok(a) => format!("accepted (diag {:.4?})", a.calibration.diag),
+                Ok(a) => format!("accepted (diag {:.4?})", a.calibration.diag_ratio),
                 Err(e) => format!("refused: {e}"),
             }
         );
-        // The numerics alone accept five rings (each ring still spans the sphere well); the refusal is the coverage
-        // row, fed by the pose detection.
         assert!(result.is_ok());
         assert!(worst_o < 0.5);
         let incomplete = [*skipped];
@@ -245,8 +234,6 @@ fn five_rings() {
     }
 }
 
-/// Heading error of a calibration over the attitudes of `d` (the true field has declination 0): the worst over
-/// the noise-free samples (the calibration's own error) and the RMS over the noisy ones.
 fn heading_errors(s: &M3, o: Vec3, d: &Data) -> (f64, f64) {
     let heading = |r: &Vec3, att: &M3| {
         let ned = mtv(att, mv(s, [r[0] - o[0], r[1] - o[1], r[2] - o[2]]));
@@ -268,7 +255,6 @@ fn heading_errors(s: &M3, o: Vec3, d: &Data) -> (f64, f64) {
     (worst, ms.sqrt())
 }
 
-/// Smallest eigenvalue of a symmetric 3x3 matrix (trigonometric method).
 fn smallest_eigenvalue(a: &M3) -> f64 {
     let p1 = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
     let q = (a[0][0] + a[1][1] + a[2][2]) / 3.0;
@@ -283,16 +269,13 @@ fn smallest_eigenvalue(a: &M3) -> f64 {
 }
 
 #[test]
-/// Window-B-like data (decision section 1: one direction missing, smallest direction-spread eigenvalue 0.009).
-/// What the numerics do with an exact ellipsoid plus 0.3 uT noise: both fits converge and every numeric row passes,
-/// with a result close to the truth (not wild); only the coverage row, fed by the pose detection, refuses it.
 fn thin_band_numerics_give_a_close_result_and_coverage_refuses_it() {
     let mut rng = Rng(0xBAD_BA4D);
     let s_inv = inv3(&S_TRUE);
     let sin_i = INCLINATION_DEG.to_radians().sin();
     let cos_i = INCLINATION_DEG.to_radians().cos();
     let (mut raw, mut down, mut dirs) = (vec![], vec![], vec![]);
-    let half_width = 0.164; // uniform in +-a: variance a^2/3 = 0.009
+    let half_width = 0.164;
     for k in 0..180 {
         let z = half_width * (2.0 * rng.uniform() - 1.0);
         let az = (k as f64 * 2.0).to_radians();
@@ -303,7 +286,6 @@ fn thin_band_numerics_give_a_close_result_and_coverage_refuses_it() {
         ];
         let r = mv(&s_inv, u.map(|c| c * FIELD_UT));
         raw.push([0, 1, 2].map(|i| r[i] + O_TRUE[i] + NOISE_UT * rng.gauss()));
-        // A down direction at the model's dip from the field direction.
         let w = [-u[2] * u[0], -u[2] * u[1], 1.0 - u[2] * u[2]];
         let wn = norm(w);
         down.push([0, 1, 2].map(|i| sin_i * u[i] + cos_i * w[i] / wn));
@@ -334,15 +316,15 @@ fn thin_band_numerics_give_a_close_result_and_coverage_refuses_it() {
          radius {:.2}, fitness {:.3}; {}",
         f.sphere_converged,
         f.ellipsoid_converged,
-        f.offsets,
-        f.diag,
-        f.offdiag,
+        f.offsets_ut,
+        f.diag_ratio,
+        f.offdiag_ratio,
         f.radius_ut,
         f.fitness_ut,
         match &result {
             Ok(a) => format!(
                 "ACCEPTED, offsets {:.2?} diag {:.3?}",
-                a.calibration.offsets, a.calibration.diag
+                a.calibration.offsets_ut, a.calibration.diag_ratio
             ),
             Err(e) => format!("refused: {e}"),
         }
@@ -350,13 +332,17 @@ fn thin_band_numerics_give_a_close_result_and_coverage_refuses_it() {
     assert!((spread - 0.009).abs() < 0.003);
     let a = result.expect("the numeric rows pass");
     let worst_o = (0..3)
-        .map(|i| (a.calibration.offsets[i] - O_TRUE[i]).abs())
+        .map(|i| (a.calibration.offsets_ut[i] - O_TRUE[i]).abs())
         .fold(0.0, f64::max);
     let worst_diag = (0..3)
-        .map(|i| (a.calibration.diag[i] / S_TRUE[i][i] - 1.0).abs())
+        .map(|i| (a.calibration.diag_ratio[i] / S_TRUE[i][i] - 1.0).abs())
         .fold(0.0, f64::max);
     let six = rings(&[0, 1, 2, 3, 4, 5], 0x00C0_FFEE);
-    let (heading, _) = heading_errors(&a.calibration.matrix(), a.calibration.offsets, &six);
+    let (heading, _) = heading_errors(
+        &a.calibration.matrix_ratio(),
+        a.calibration.offsets_ut,
+        &six,
+    );
     println!(
         "thin band accepted by the numeric rows: worst offset error {worst_o:.3} uT, worst diagonal error {:.2} %, \
          worst heading error over the six-ring attitudes {heading:.2} deg",
@@ -374,7 +360,6 @@ fn thin_band_numerics_give_a_close_result_and_coverage_refuses_it() {
     );
 }
 
-/// The six-ring fit with one field changed, for the rows that look only at the fit.
 fn refusal(change: impl Fn(&mut Fit), model_change: impl Fn(&mut Field)) -> Refusal {
     let (d, mut f) = six();
     change(&mut f);
@@ -401,8 +386,8 @@ fn row_fit_failed() {
     for change in [
         (|f: &mut Fit| f.ellipsoid_converged = false) as fn(&mut Fit),
         |f| f.sphere_converged = false,
-        |f| f.offsets[1] = f64::NAN,
-        |f| f.diag[2] = f64::INFINITY,
+        |f| f.offsets_ut[1] = f64::NAN,
+        |f| f.diag_ratio[2] = f64::INFINITY,
     ] {
         let e = refusal(change, |_| {});
         assert_eq!(e, Refusal::FitFailed);
@@ -419,7 +404,6 @@ fn row_fitness() {
         e.message(),
         "Readings too scattered (fit 1.75 uT, limit 1.6): keep away from metal, turn more slowly, try again"
     );
-    // The limit itself passes.
     let (d, mut f) = six();
     f.fitness_ut = accept::FITNESS_LIMIT_UT;
     assert!(accept::accept(&inputs(&f, &d, &model())).is_ok());
@@ -442,10 +426,10 @@ fn row_radius() {
 fn row_diagonal_and_off_diagonal() {
     let text = "Compass distortion too large: is something magnetic mounted near it?";
     for change in [
-        (|f: &mut Fit| f.diag[0] = 5.0) as fn(&mut Fit),
-        |f| f.diag[1] = 0.2,
-        |f| f.offdiag[2] = -1.0,
-        |f| f.offdiag[0] = 1.2,
+        (|f: &mut Fit| f.diag_ratio[0] = 5.0) as fn(&mut Fit),
+        |f| f.diag_ratio[1] = 0.2,
+        |f| f.offdiag_ratio[2] = -1.0,
+        |f| f.offdiag_ratio[0] = 1.2,
     ] {
         let e = refusal(change, |_| {});
         assert_eq!(e, Refusal::Distortion);
@@ -457,8 +441,8 @@ fn row_diagonal_and_off_diagonal() {
 fn row_positive_definite() {
     let e = refusal(
         |f| {
-            f.diag = [1.0, 1.0, 1.0];
-            f.offdiag = [0.9, 0.9, -0.9];
+            f.diag_ratio = [1.0, 1.0, 1.0];
+            f.offdiag_ratio = [0.9, 0.9, -0.9];
         },
         |_| {},
     );
@@ -471,9 +455,9 @@ fn row_positive_definite() {
 
 #[test]
 fn row_offsets() {
-    let e = refusal(|f| f.offsets = [250.0, 0.0, -3.04], |_| {});
+    let e = refusal(|f| f.offsets_ut = [250.0, 0.0, -3.04], |_| {});
     assert_eq!(e.message(), "Offset 250.0 0.0 -3.0 uT out of range");
-    let e = refusal(|f| f.offsets[2] = -200.5, |_| {});
+    let e = refusal(|f| f.offsets_ut[2] = -200.5, |_| {});
     assert!(matches!(e, Refusal::OffsetOutOfRange { .. }));
 }
 
@@ -513,9 +497,6 @@ fn row_scale_to_the_model() {
     assert!(matches!(e, Refusal::Scale { .. }));
 }
 
-/// The radius row governs the field strength (not PX4's 20..70 uT convergence window): a true field of 12 or 100 uT
-/// converges and is refused by the radius row; 80 uT passes the radius row and is refused by the scale row against
-/// the 43.7 uT model.
 #[test]
 fn implausible_and_off_model_field_strengths() {
     let m = model();
@@ -546,11 +527,10 @@ fn implausible_and_off_model_field_strengths() {
     }
 }
 
-/// A diagonal that passes before the scaling to the model and not after it is refused with the distortion text.
 #[test]
 fn scaled_terms_are_checked_again() {
     let (d, mut f) = six();
-    f.diag[0] = 4.0;
+    f.diag_ratio[0] = 4.0;
     let mut m = model();
     m.intensity_ut = f.radius_ut * 1.4;
     let wide = Inputs {
@@ -563,7 +543,6 @@ fn scaled_terms_are_checked_again() {
         e.message(),
         "Compass distortion too large: is something magnetic mounted near it?"
     );
-    // Control: the same fit at correction 1.2 (scaled diagonal 4.8) is accepted.
     m.intensity_ut = f.radius_ut * 1.2;
     let ok = Inputs {
         inclination_tolerance_deg: 90.0,

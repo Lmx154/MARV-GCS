@@ -1,17 +1,13 @@
-//! The condition search: see [`Condition`].
-
 use std::fmt;
 use std::io::{self, Read};
 
 use crate::format::Format;
 use crate::reader::{Control, Progress, Reader, Record, scan};
 
-/// At most this many intervals are kept; the count of the further ones is in [`Found::not_kept`].
 pub const MAX_INTERVALS: usize = 10_000;
 
 const INSTANCE_COLUMNS: [&str; 4] = ["I", "Inst", "Instance", "Id"];
 
-/// A syntax or binding error: where (a character offset into the text) and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConditionError {
     pub position: usize,
@@ -51,7 +47,6 @@ enum Compare {
     Ne,
 }
 
-/// A numeric expression; `R` is what a reference to a field is (a name before binding, a slot after).
 #[derive(Clone, Debug)]
 enum Num<R> {
     Lit(f64),
@@ -149,18 +144,14 @@ impl Cond<usize> {
     }
 }
 
-/// A reference to a field as written: `TYPE.Field` or `TYPE[n].Field`.
 #[derive(Clone, Debug)]
 struct RefAst {
     type_name: String,
     type_pos: usize,
-    /// The instance and the position of its `[`.
     instance: Option<(u32, usize)>,
     field: String,
     field_pos: usize,
 }
-
-// ---- lexer ----
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -291,8 +282,6 @@ fn lex(chars: &[char]) -> Result<Vec<Token>, ConditionError> {
     Ok(out)
 }
 
-// ---- parser ----
-
 enum Item {
     N(Num<RefAst>),
     C(Cond<RefAst>),
@@ -318,7 +307,6 @@ fn want_cond(item: Item, start: usize) -> Result<Cond<RefAst>, ConditionError> {
 struct Parser {
     toks: Vec<Token>,
     i: usize,
-    /// The length of the text in characters: where "the end" is.
     end: usize,
 }
 
@@ -559,53 +547,12 @@ impl Parser {
     }
 }
 
-/// A condition on the fields of a log's records, such as `BAT.Volt < 14.8`; [`find_with`] returns the
-/// intervals where it held. The semantics are pymavlink's `recv_match(condition=...)`
-/// (`DFReader.py`, `mavutil.evaluate_condition`): after each record of a type the condition names, it is
-/// evaluated over the LATEST record of each named type, and it is false until every named type has appeared.
-///
-/// # Syntax
-///
-/// ```text
-/// condition  = or
-/// or         = and { "or" and }
-/// and        = not { "and" not }
-/// not        = "not" not | comparison
-/// comparison = sum [ ("<" | "<=" | ">" | ">=" | "==" | "!=") sum ]
-/// sum        = product { ("+" | "-") product }
-/// product    = unary { ("*" | "/") unary }
-/// unary      = "-" unary | number | "abs" "(" or ")" | reference | "(" or ")"
-/// reference  = TYPE "." Field | TYPE "[" n "]" "." Field
-/// ```
-///
-/// Names are those of the log's FMT records (case matters); numbers are integers, decimals and exponents
-/// (`15`, `14.8`, `1e-3`). A comparison is not chained (`a < b < c` is an error), and the two sides of a
-/// comparison, the operands of `+ - * /` and of `abs` are numbers while those of `and`, `or` and `not` are
-/// comparisons, so `BAT.Volt` alone, or `not BAT.Volt`, is an error (reported with its position).
-///
-/// Examples:
-///
-/// - `BAT.Volt < 14.8`: the battery voltage is low.
-/// - `IMU[0].AccZ < -15`: the first IMU's vertical acceleration is below -15 (instance 0 only).
-/// - `DEV[7].Errs > 100 and GPS.Status < 3`: the radio receiver's error counter is above 100 and the GPS has
-///   no 3D fix.
-///
-/// `TYPE[n]` is the latest record of `TYPE` whose instance field equals `n`; the instance field is the first
-/// column after `TimeUS` named `I`, `Inst`, `Instance` or `Id` (a type without one cannot be used with `[n]`);
-/// plain `TYPE.Field` is the latest record of any instance.
-///
-/// Division by zero is NaN, and every comparison with a NaN (`!=` included) is false; `not` of that false
-/// comparison is true. Binding ([`Condition::bind`]) reports before the pass an unknown type or field, a text
-/// or array field used as a number, a `[n]` on a type without an instance field and a type without `TimeUS`.
-///
-/// A condition that parsed: not yet tied to a log's record types.
 #[derive(Clone, Debug)]
 pub struct Condition {
     cond: Cond<RefAst>,
 }
 
 impl Condition {
-    /// Parses `text`; an error carries the character offset where the text goes wrong.
     pub fn parse(text: &str) -> Result<Condition, ConditionError> {
         let chars: Vec<char> = text.chars().collect();
         let toks = lex(&chars)?;
@@ -626,9 +573,6 @@ impl Condition {
         })
     }
 
-    /// Ties the condition to the record types of a log (`Summary::formats`): an unknown type or field, a
-    /// text or array field used as a number, `[n]` on a type without an instance field, and a type without a
-    /// numeric `TimeUS` are errors, reported here, before any pass.
     pub fn bind(&self, formats: &[Format]) -> Result<BoundCondition, ConditionError> {
         let mut binder = Binder {
             formats,
@@ -662,7 +606,6 @@ fn is_number_char(format: &Format, index: usize) -> bool {
     )
 }
 
-/// The instance field of a type: the first numeric column after `TimeUS` named `I`, `Inst`, `Instance` or `Id`.
 pub(crate) fn instance_column(format: &Format) -> Option<usize> {
     let time = format.time_index()?;
     (time + 1..format.field_count()).find(|&i| {
@@ -673,7 +616,6 @@ pub(crate) fn instance_column(format: &Format) -> Option<usize> {
 struct SourceSpec {
     type_id: u8,
     type_name: String,
-    /// The instance column and the value it must have.
     instance: Option<(usize, f64)>,
     slots: Vec<usize>,
 }
@@ -767,7 +709,6 @@ impl Binder<'_> {
     }
 }
 
-/// A condition bound to a log's record types, ready for [`find_with`].
 pub struct BoundCondition {
     cond: Cond<usize>,
     sources: Vec<SourceSpec>,
@@ -776,41 +717,29 @@ pub struct BoundCondition {
 }
 
 impl BoundCondition {
-    /// The fields the condition names, as `TYPE.Field` or `TYPE[n].Field`, in order of first appearance.
     pub fn fields(&self) -> impl Iterator<Item = &str> {
         self.slots.iter().map(|s| s.label.as_str())
     }
 }
 
-/// The smallest and largest value one field took while the condition held.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldRange {
-    /// `TYPE.Field` or `TYPE[n].Field` as written in the condition.
     pub field: String,
-    /// NaN if the field was never a number during the interval.
-    pub min: f64,
-    pub max: f64,
+    pub min_meas: f64,
+    pub max_meas: f64,
 }
 
-/// One stretch where the condition held.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Interval {
-    /// `TimeUS` of the record that made the condition true.
     pub start_us: u64,
-    /// `TimeUS` of the record that made it false; `None` if it still held at the log's end.
     pub end_us: Option<u64>,
-    /// End minus start; for an open interval, the log's last `TimeUS` minus start.
     pub duration_us: u64,
-    /// One entry per field the condition names. Values of the record that ended the interval are not in them.
     pub ranges: Vec<FieldRange>,
 }
 
-/// What a pass found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    /// The first [`MAX_INTERVALS`] intervals, in time order.
     pub intervals: Vec<Interval>,
-    /// How many further intervals there were (not kept).
     pub not_kept: u64,
 }
 
@@ -826,7 +755,6 @@ struct Open {
     max: Vec<f64>,
 }
 
-/// The latest value of every field a condition names, and whether every type it names has appeared.
 pub(crate) struct Latest {
     values: Vec<f64>,
     seen: Vec<bool>,
@@ -842,8 +770,6 @@ impl Latest {
         }
     }
 
-    /// Takes `r` in as the latest record of what the condition names it matches. `None` if it matches
-    /// nothing (the condition's state is unchanged); otherwise whether the condition holds now.
     pub(crate) fn update(&mut self, c: &BoundCondition, r: &Record<'_>) -> Option<bool> {
         let mut touched = false;
         for &s in &c.by_type[usize::from(r.type_id())] {
@@ -852,12 +778,12 @@ impl Latest {
                 continue;
             }
             if let Some((column, n)) = spec.instance
-                && r.number(column) != Some(n)
+                && r.number_meas(column) != Some(n)
             {
                 continue;
             }
             for &slot in &spec.slots {
-                self.values[slot] = r.number(c.slots[slot].column).unwrap_or(f64::NAN);
+                self.values[slot] = r.number_meas(c.slots[slot].column).unwrap_or(f64::NAN);
             }
             if !self.seen[s] {
                 self.seen[s] = true;
@@ -908,8 +834,8 @@ impl Search<'_> {
             .enumerate()
             .map(|(i, s)| FieldRange {
                 field: s.label.clone(),
-                min: open.min[i],
-                max: open.max[i],
+                min_meas: open.min[i],
+                max_meas: open.max[i],
             })
             .collect();
         self.found.intervals.push(Interval {
@@ -943,8 +869,6 @@ impl Search<'_> {
     }
 }
 
-/// One pass over `reader` with progress and cancellation; `None` if `on_progress` answered `Stop`. `cond`
-/// must have been bound to the formats of the same log.
 pub fn find_with<R: Read>(
     reader: &mut Reader<R>,
     cond: &BoundCondition,

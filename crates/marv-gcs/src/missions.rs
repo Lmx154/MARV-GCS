@@ -1,51 +1,38 @@
-//! Named waypoint lists kept on disk, one file per list, in the QGC WPL 110 text format (the one
-//! QGroundControl and Mission Planner read and write). Nothing here talks to the vehicle.
-//!
-//! Folder: `$XDG_DATA_HOME/marv-gcs/missions`, else `$HOME/.local/share/marv-gcs/missions` (`data_dir`).
-//! File: `<name>.waypoints`. Row 0 is a home placeholder; the waypoints are rows 1 to n, frame 3
-//! (`MAV_FRAME_GLOBAL_RELATIVE_ALT`), command 16 (`MAV_CMD_NAV_WAYPOINT`). The last row, when there is one, is the
-//! return item: command 20 (`MAV_CMD_NAV_RETURN_TO_LAUNCH`), its altitude the return height. A file written before
-//! the return item existed has no such row: its return height is `None`.
-
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// First line of every file.
 pub const HEADER: &str = "QGC WPL 110";
-/// File name extension of a list.
 pub const EXTENSION: &str = "waypoints";
-/// Longest list name, in characters.
 pub const NAME_MAX: usize = 64;
 
 const FRAME_GLOBAL_RELATIVE_ALT: u32 = 3;
 const CMD_NAV_WAYPOINT: u32 = 16;
 const CMD_NAV_RETURN: u32 = 20;
 
-/// A point to fly to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mission {
+    pub waypoints: Vec<Waypoint>,
+    pub return_height_m: Option<f32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Waypoint {
-    /// Degrees, -90 to 90.
-    pub lat: f64,
-    /// Degrees, -180 to 180.
-    pub lon: f64,
-    /// Metres above the home position.
+    pub lat_deg: f64,
+    pub lon_deg: f64,
     pub alt_m: f32,
 }
 
 impl Waypoint {
-    /// True when the coordinates are finite and on the globe.
     pub fn is_valid(&self) -> bool {
-        self.lat.is_finite()
-            && self.lon.is_finite()
+        self.lat_deg.is_finite()
+            && self.lon_deg.is_finite()
             && self.alt_m.is_finite()
-            && self.lat.abs() <= 90.0
-            && self.lon.abs() <= 180.0
+            && self.lat_deg.abs() <= 90.0
+            && self.lon_deg.abs() <= 180.0
     }
 }
 
-/// Where the lists are kept: `$XDG_DATA_HOME/marv-gcs/missions`, else `$HOME/.local/share/marv-gcs/missions`;
-/// `None` when neither is set to an absolute path.
 pub fn data_dir(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
     let absolute = |value: Option<&str>| value.map(PathBuf::from).filter(|path| path.is_absolute());
     let base = absolute(xdg_data_home)
@@ -53,7 +40,6 @@ pub fn data_dir(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathB
     Some(base.join("marv-gcs").join("missions"))
 }
 
-/// `data_dir` of the process environment.
 pub fn environment_dir() -> Option<PathBuf> {
     data_dir(
         std::env::var("XDG_DATA_HOME").ok().as_deref(),
@@ -61,10 +47,11 @@ pub fn environment_dir() -> Option<PathBuf> {
     )
 }
 
-/// The text of a list in QGC WPL 110: the waypoints, then the return item when there is a return height.
-pub fn to_wpl(waypoints: &[Waypoint], return_height: Option<f32>) -> String {
+pub fn to_wpl(waypoints: &[Waypoint], return_height_m: Option<f32>) -> String {
     let mut text = format!("{HEADER}\n");
-    let (home_lat, home_lon) = waypoints.first().map_or((0.0, 0.0), |w| (w.lat, w.lon));
+    let (home_lat, home_lon) = waypoints
+        .first()
+        .map_or((0.0, 0.0), |w| (w.lat_deg, w.lon_deg));
     let _ = writeln!(
         text,
         "0\t1\t0\t{CMD_NAV_WAYPOINT}\t0\t0\t0\t0\t{home_lat:.8}\t{home_lon:.8}\t0\t1"
@@ -74,12 +61,12 @@ pub fn to_wpl(waypoints: &[Waypoint], return_height: Option<f32>) -> String {
             text,
             "{}\t0\t{FRAME_GLOBAL_RELATIVE_ALT}\t{CMD_NAV_WAYPOINT}\t0\t0\t0\t0\t{:.8}\t{:.8}\t{}\t1",
             i + 1,
-            w.lat,
-            w.lon,
+            w.lat_deg,
+            w.lon_deg,
             w.alt_m
         );
     }
-    if let Some(height) = return_height {
+    if let Some(height) = return_height_m {
         let _ = writeln!(
             text,
             "{}\t0\t{FRAME_GLOBAL_RELATIVE_ALT}\t{CMD_NAV_RETURN}\t0\t0\t0\t0\t0\t0\t{height}\t1",
@@ -89,10 +76,7 @@ pub fn to_wpl(waypoints: &[Waypoint], return_height: Option<f32>) -> String {
     text
 }
 
-/// The waypoints and the return height of a QGC WPL 110 text: row 0 (home) is skipped; every other row must be a
-/// `MAV_CMD_NAV_WAYPOINT` in `MAV_FRAME_GLOBAL_RELATIVE_ALT` on the globe, except a last row of command 20, whose
-/// altitude is the return height (its latitude and longitude are not read). `None`: the text has no such row.
-pub fn parse_wpl(text: &str) -> Result<(Vec<Waypoint>, Option<f32>), String> {
+pub fn parse_wpl(text: &str) -> Result<Mission, String> {
     let mut lines = text.lines().enumerate();
     match lines.next() {
         Some((_, first)) if first.trim() == HEADER => {}
@@ -159,8 +143,8 @@ pub fn parse_wpl(text: &str) -> Result<(Vec<Waypoint>, Option<f32>), String> {
             continue;
         }
         let waypoint = Waypoint {
-            lat: float(8, "latitude")?,
-            lon: float(9, "longitude")?,
+            lat_deg: float(8, "latitude")?,
+            lon_deg: float(9, "longitude")?,
             alt_m: float(10, "altitude")? as f32,
         };
         if !waypoint.is_valid() {
@@ -171,10 +155,12 @@ pub fn parse_wpl(text: &str) -> Result<(Vec<Waypoint>, Option<f32>), String> {
         }
         waypoints.push(waypoint);
     }
-    Ok((waypoints, return_height.map(|(_, height)| height)))
+    Ok(Mission {
+        waypoints,
+        return_height_m: return_height.map(|(_, height)| height),
+    })
 }
 
-/// Why a name cannot be a list's name, or `None` when it can.
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
         Some("the name is empty")
@@ -194,7 +180,6 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     }
 }
 
-/// A folder of lists.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
@@ -205,7 +190,6 @@ impl Store {
         Self { dir: dir.into() }
     }
 
-    /// The store in the environment's data folder, if there is one.
     pub fn from_environment() -> Option<Self> {
         environment_dir().map(Self::new)
     }
@@ -225,7 +209,6 @@ impl Store {
         self.path(name).is_ok_and(|path| path.exists())
     }
 
-    /// The names of the lists, sorted. An absent folder has none.
     pub fn names(&self) -> Result<Vec<String>, String> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -248,26 +231,24 @@ impl Store {
         Ok(names)
     }
 
-    /// The waypoints of a list and its return height (`None` for a list saved without one).
-    pub fn load(&self, name: &str) -> Result<(Vec<Waypoint>, Option<f32>), String> {
+    pub fn load(&self, name: &str) -> Result<Mission, String> {
         let path = self.path(name)?;
         let text = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         parse_wpl(&text).map_err(|e| format!("{name}: {e}"))
     }
 
-    /// Writes a temporary file beside the list, then renames it over the list.
     pub fn save(
         &self,
         name: &str,
         waypoints: &[Waypoint],
-        return_height: Option<f32>,
+        return_height_m: Option<f32>,
     ) -> Result<(), String> {
         let path = self.path(name)?;
         fs::create_dir_all(&self.dir)
             .map_err(|e| format!("cannot create {}: {e}", self.dir.display()))?;
         let temporary = self.dir.join(format!(".{name}.{EXTENSION}.tmp"));
-        fs::write(&temporary, to_wpl(waypoints, return_height))
+        fs::write(&temporary, to_wpl(waypoints, return_height_m))
             .map_err(|e| format!("cannot write {}: {e}", temporary.display()))?;
         fs::rename(&temporary, &path).map_err(|e| {
             let _ = fs::remove_file(&temporary);
@@ -275,7 +256,6 @@ impl Store {
         })
     }
 
-    /// A new empty list; an error when the name is not valid or is taken.
     pub fn create(&self, name: &str) -> Result<(), String> {
         self.path(name)?;
         if self.exists(name) {
@@ -296,14 +276,13 @@ impl Store {
         fs::rename(&source, &target).map_err(|e| format!("cannot rename \"{from}\": {e}"))
     }
 
-    /// Copies `from` under `to`; an error when `to` is taken.
     pub fn duplicate(&self, from: &str, to: &str) -> Result<(), String> {
-        let (waypoints, return_height) = self.load(from)?;
+        let mission = self.load(from)?;
         if self.exists(to) {
             return Err(format!("a list named \"{to}\" already exists"));
         }
         self.path(to)?;
-        self.save(to, &waypoints, return_height)
+        self.save(to, &mission.waypoints, mission.return_height_m)
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {
@@ -311,7 +290,6 @@ impl Store {
         fs::remove_file(&path).map_err(|e| format!("cannot delete \"{name}\": {e}"))
     }
 
-    /// `base`, or `base 2`, `base 3`, ... : the first that is not taken.
     pub fn unique_name(&self, base: &str) -> String {
         if !self.exists(base) {
             return base.to_string();
@@ -323,17 +301,15 @@ impl Store {
     }
 }
 
-/// Great-circle distance in metres between two points (haversine, mean Earth radius).
 pub fn distance_m(a: &Waypoint, b: &Waypoint) -> f64 {
     const EARTH_RADIUS_M: f64 = 6_371_008.8;
-    let (lat1, lat2) = (a.lat.to_radians(), b.lat.to_radians());
+    let (lat1, lat2) = (a.lat_deg.to_radians(), b.lat_deg.to_radians());
     let dlat = lat2 - lat1;
-    let dlon = (b.lon - a.lon).to_radians();
+    let dlon = (b.lon_deg - a.lon_deg).to_radians();
     let h = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
 }
 
-/// Length in metres of the path through the waypoints in order (horizontal only).
 pub fn path_length_m(waypoints: &[Waypoint]) -> f64 {
     waypoints
         .windows(2)
@@ -345,7 +321,11 @@ mod tests {
     use super::*;
 
     fn wp(lat: f64, lon: f64, alt_m: f32) -> Waypoint {
-        Waypoint { lat, lon, alt_m }
+        Waypoint {
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_m,
+        }
     }
 
     fn temp_store(tag: &str) -> Store {
@@ -400,8 +380,20 @@ mod tests {
             rows[2],
             "1\t0\t3\t16\t0\t0\t0\t0\t45.12345678\t9.00000001\t30\t1"
         );
-        assert_eq!(parse_wpl(&text).unwrap(), (list, None));
-        assert_eq!(parse_wpl(&to_wpl(&[], None)).unwrap(), (vec![], None));
+        assert_eq!(
+            parse_wpl(&text).unwrap(),
+            Mission {
+                waypoints: list,
+                return_height_m: None
+            }
+        );
+        assert_eq!(
+            parse_wpl(&to_wpl(&[], None)).unwrap(),
+            Mission {
+                waypoints: vec![],
+                return_height_m: None
+            }
+        );
         assert_eq!(
             to_wpl(&[], None).lines().nth(1).unwrap(),
             "0\t1\t0\t16\t0\t0\t0\t0\t0.00000000\t0.00000000\t0\t1"
@@ -415,14 +407,25 @@ mod tests {
         let rows: Vec<&str> = text.lines().collect();
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[4], "3\t0\t3\t20\t0\t0\t0\t0\t0\t0\t25.5\t1");
-        assert_eq!(parse_wpl(&text).unwrap(), (list, Some(25.5)));
-        // A return height with no waypoint at all.
+        assert_eq!(
+            parse_wpl(&text).unwrap(),
+            Mission {
+                waypoints: list,
+                return_height_m: Some(25.5)
+            }
+        );
         let text = to_wpl(&[], Some(7.0));
         assert_eq!(
             text.lines().nth(2),
             Some("1\t0\t3\t20\t0\t0\t0\t0\t0\t0\t7\t1")
         );
-        assert_eq!(parse_wpl(&text).unwrap(), (vec![], Some(7.0)));
+        assert_eq!(
+            parse_wpl(&text).unwrap(),
+            Mission {
+                waypoints: vec![],
+                return_height_m: Some(7.0)
+            }
+        );
     }
 
     #[test]
@@ -445,7 +448,13 @@ mod tests {
     #[test]
     fn the_home_row_is_skipped_whatever_it_holds() {
         let text = "QGC WPL 110\n0\t1\t0\t16\t0\t0\t0\t0\t10\t20\t500\t1\n1\t0\t3\t16\t0\t0\t0\t0\t1\t2\t3\t1\n";
-        assert_eq!(parse_wpl(text).unwrap(), (vec![wp(1.0, 2.0, 3.0)], None));
+        assert_eq!(
+            parse_wpl(text).unwrap(),
+            Mission {
+                waypoints: vec![wp(1.0, 2.0, 3.0)],
+                return_height_m: None
+            }
+        );
     }
 
     #[test]
@@ -536,18 +545,36 @@ mod tests {
                 .contains("already exists")
         );
         assert_eq!(store.names().unwrap(), ["alpha", "beta"]);
-        assert_eq!(store.load("alpha").unwrap(), (vec![], None));
+        assert_eq!(
+            store.load("alpha").unwrap(),
+            Mission {
+                waypoints: vec![],
+                return_height_m: None
+            }
+        );
 
         let list = vec![wp(1.0, 2.0, 3.0), wp(4.0, 5.0, 6.0)];
         store.save("alpha", &list, Some(22.0)).unwrap();
-        assert_eq!(store.load("alpha").unwrap(), (list.clone(), Some(22.0)));
+        assert_eq!(
+            store.load("alpha").unwrap(),
+            Mission {
+                waypoints: list.clone(),
+                return_height_m: Some(22.0)
+            }
+        );
         assert!(
             !store.dir().join(".alpha.waypoints.tmp").exists(),
             "no temporary file is left"
         );
 
         store.duplicate("alpha", "gamma").unwrap();
-        assert_eq!(store.load("gamma").unwrap(), (list.clone(), Some(22.0)));
+        assert_eq!(
+            store.load("gamma").unwrap(),
+            Mission {
+                waypoints: list.clone(),
+                return_height_m: Some(22.0)
+            }
+        );
         assert!(store.duplicate("alpha", "beta").is_err());
         assert!(store.duplicate("missing", "delta").is_err());
 
@@ -560,7 +587,13 @@ mod tests {
                 .contains("already exists")
         );
         assert!(store.rename("nope", "x").is_err());
-        assert_eq!(store.load("omega").unwrap(), (list, Some(22.0)));
+        assert_eq!(
+            store.load("omega").unwrap(),
+            Mission {
+                waypoints: list,
+                return_height_m: Some(22.0)
+            }
+        );
 
         store.delete("omega").unwrap();
         assert!(store.delete("omega").is_err());
@@ -587,7 +620,6 @@ mod tests {
 
     #[test]
     fn distance_and_path_length_are_great_circle_metres() {
-        // One degree of latitude is about 111.2 km.
         let d = distance_m(&wp(0.0, 0.0, 0.0), &wp(1.0, 0.0, 0.0));
         assert!((d - 111_195.0).abs() < 100.0, "{d}");
         let d = distance_m(&wp(0.0, 0.0, 0.0), &wp(0.0, 1.0, 0.0));

@@ -1,48 +1,29 @@
-//! The World Magnetic Model 2025 (NOAA NCEI, public domain), degree and order 12.
-//!
-//! The coefficients are NOAA's file `WMM.COF` (epoch 2025.0, released 2024-11-13), embedded unchanged from
-//! `data/WMM.COF`; where it was fetched from is in `_plan/ref/wmm2025/SOURCE.txt`. The method is the one of the
-//! WMM technical report: geodetic to geocentric spherical coordinates on WGS-84, Schmidt semi-normalised
-//! associated Legendre functions, the field as the gradient of the potential, then rotated back to the geodetic
-//! north-east-down frame. Guarded by NOAA's test values (`tests/wmm.rs`).
-
 use std::sync::OnceLock;
 
 use crate::Vec3;
 
 const COF: &str = include_str!("../data/WMM.COF");
 
-/// Degree and order of WMM2025.
 pub const DEGREE: usize = 12;
-/// The model's epoch and the end of its validity (WMM2025 is valid 2025.0 to 2030.0, NOAA).
-pub const EPOCH: f64 = 2025.0;
-pub const VALID_UNTIL: f64 = 2030.0;
+pub const EPOCH_MEAS: f64 = 2025.0;
+pub const VALID_UNTIL_MEAS: f64 = 2030.0;
 
-/// WGS-84 semi-major axis in km and flattening; the geomagnetic reference radius in km (WMM technical report).
 const WGS84_A_KM: f64 = 6378.137;
 const WGS84_F: f64 = 1.0 / 298.257223563;
 const REFERENCE_RADIUS_KM: f64 = 6371.2;
 
-/// The model's field at one place and time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Field {
-    /// Total intensity F, uT.
     pub intensity_ut: f64,
-    /// Inclination (dip), degrees, positive down.
     pub inclination_deg: f64,
-    /// Declination, degrees, positive east of true north.
     pub declination_deg: f64,
-    /// Horizontal intensity H, uT.
     pub horizontal_ut: f64,
-    /// The field vector in the geodetic north-east-down frame (X, Y, Z), uT.
     pub ned_ut: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WmmError {
-    /// The date is outside 2025.0 ..= 2030.0, where WMM2025 is defined.
     OutsideValidity,
-    /// Latitude outside -90 ..= 90 or a value that is not finite.
     InvalidPosition,
 }
 
@@ -51,7 +32,7 @@ impl std::fmt::Display for WmmError {
         match self {
             WmmError::OutsideValidity => write!(
                 f,
-                "the date is outside WMM2025's validity ({EPOCH} to {VALID_UNTIL})"
+                "the date is outside WMM2025's validity ({EPOCH_MEAS} to {VALID_UNTIL_MEAS})"
             ),
             WmmError::InvalidPosition => write!(f, "the position is not valid"),
         }
@@ -60,7 +41,6 @@ impl std::fmt::Display for WmmError {
 
 impl std::error::Error for WmmError {}
 
-/// Main-field (nT) and secular-variation (nT/year) coefficients, indexed by [n][m].
 struct Coefficients {
     g: [[f64; DEGREE + 1]; DEGREE + 1],
     h: [[f64; DEGREE + 1]; DEGREE + 1],
@@ -85,7 +65,7 @@ fn coefficients() -> &'static Coefficients {
             .next()
             .and_then(|t| t.parse().ok())
             .expect("WMM.COF epoch");
-        assert_eq!(epoch, EPOCH, "WMM.COF epoch");
+        assert_eq!(epoch, EPOCH_MEAS, "WMM.COF epoch");
         let mut count = 0;
         for line in lines {
             if line.starts_with("9999") {
@@ -114,29 +94,26 @@ fn coefficients() -> &'static Coefficients {
     })
 }
 
-/// The field at geodetic latitude and longitude (degrees), height above the WGS-84 ellipsoid (metres) and date
-/// (decimal year, e.g. 2026.5).
 pub fn field(
     lat_deg: f64,
     lon_deg: f64,
     height_m: f64,
-    decimal_year: f64,
+    decimal_year_meas: f64,
 ) -> Result<Field, WmmError> {
     if !(lat_deg.is_finite()
         && lon_deg.is_finite()
         && height_m.is_finite()
-        && decimal_year.is_finite())
+        && decimal_year_meas.is_finite())
         || lat_deg.abs() > 90.0
     {
         return Err(WmmError::InvalidPosition);
     }
-    if !(EPOCH..=VALID_UNTIL).contains(&decimal_year) {
+    if !(EPOCH_MEAS..=VALID_UNTIL_MEAS).contains(&decimal_year_meas) {
         return Err(WmmError::OutsideValidity);
     }
     let c = coefficients();
-    let dt = decimal_year - EPOCH;
+    let dt = decimal_year_meas - EPOCH_MEAS;
 
-    // Geodetic to geocentric spherical (WGS-84).
     let phi = lat_deg.to_radians();
     let lambda = lon_deg.to_radians();
     let h_km = height_m / 1000.0;
@@ -147,18 +124,14 @@ pub fn field(
     let z = (rc * (1.0 - e2) + h_km) * sin_phi;
     let r = (p * p + z * z).sqrt();
     let phi_c = (z / r).asin();
-    // Colatitude theta: cos(theta) = sin(phi_c), sin(theta) = cos(phi_c) >= 0.
     let (ct, st) = (phi_c.sin(), phi_c.cos());
 
-    // Schmidt semi-normalised P_n^m(cos theta), dP/dtheta, and Q = P / sin(theta) for m >= 1 (finite at the
-    // poles: Q obeys the same recursion in n as P, seeded with the sectoral term divided by sin(theta)).
     let mut pnm = [[0.0f64; DEGREE + 1]; DEGREE + 1];
     let mut dp = [[0.0f64; DEGREE + 1]; DEGREE + 1];
     let mut q = [[0.0f64; DEGREE + 1]; DEGREE + 1];
     pnm[0][0] = 1.0;
     for m in 0..=DEGREE {
         if m >= 1 {
-            // Sectoral: P_m^m = k_m sin(theta) P_{m-1}^{m-1}, k_1 = 1, k_m = sqrt((2m-1)/(2m)).
             let k = if m == 1 {
                 1.0
             } else {
@@ -188,10 +161,9 @@ pub fn field(
         }
     }
 
-    // The field in geocentric spherical components: B_r (up), B_theta (south), B_lambda (east).
     let (mut br, mut bt, mut bl) = (0.0f64, 0.0f64, 0.0f64);
     let ratio = REFERENCE_RADIUS_KM / r;
-    let mut rn = ratio * ratio; // (a/r)^(n+2), starting at n = 0
+    let mut rn = ratio * ratio;
     for n in 1..=DEGREE {
         rn *= ratio;
         let (mut sr, mut st_sum, mut sl) = (0.0f64, 0.0f64, 0.0f64);
@@ -210,7 +182,6 @@ pub fn field(
         bt -= rn * st_sum;
         bl += rn * sl;
     }
-    // Geocentric north, east, down, then rotated by psi = phi_c - phi into the geodetic frame.
     let (xc, yc, zc) = (-bt, bl, -br);
     let psi = phi_c - phi;
     let (sp, cp) = psi.sin_cos();

@@ -1,22 +1,9 @@
-//! The vehicle's fast log download on its USB link (the firmware's raw download mode). Sans-IO: request
-//! framing, CRC-32, the reply deframer with magic resynchronisation, and the pipelined reader.
-//!
-//! Enter: COMMAND_LONG `MAV_CMD_USER_2` with param1 = 1. After its ACCEPTED COMMAND_ACK the vehicle sends no
-//! more MAVLink on that link: the bytes are raw until the EXIT reply. Little-endian; the CRC is zlib's CRC-32.
-//! - request (19 B): `MRVQ`, op u8, log id u16, offset u32, length u32, CRC of the 15 bytes before it;
-//! - reply: `MRVR`, op u8, status u8, log id u16, offset u32, payload length u32, payload, CRC of header and
-//!   payload.
-//!
-//! READ replies cover `[offset, min(offset + length, size))` in order; a READ that passes the end of the log
-//! ends with a reply of length 0 at offset = size. The vehicle queues 8 requests and serves one more.
-
 use std::collections::VecDeque;
 use std::fmt;
 
 use crate::dialect::{COMMAND_LONG_DATA, MavCmd, MavResult};
 use crate::{Body, Frame, Message};
 
-/// The command that enters the mode (param1 = 1).
 pub const ENTER_COMMAND: MavCmd = MavCmd::MAV_CMD_USER_2;
 pub const REQUEST_MAGIC: [u8; 4] = *b"MRVQ";
 pub const REPLY_MAGIC: [u8; 4] = *b"MRVR";
@@ -26,27 +13,18 @@ pub const CRC_LEN: usize = 4;
 pub const OP_LIST: u8 = 1;
 pub const OP_READ: u8 = 2;
 pub const OP_EXIT: u8 = 3;
-/// A reply header that announces more than this is a false start, not a reply.
 pub const MAX_PAYLOAD: usize = 65_536;
-/// The bytes one READ asks for.
 pub const PIECE: u32 = 1 << 20;
-/// READ requests outstanding at once (the vehicle queues 8).
 pub const IN_FLIGHT: usize = 3;
 
-/// Who reads the link's bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Lane {
-    /// MAVLink only.
     #[default]
     Mavlink,
-    /// The enter command is out: MAVLink is read and every byte is also handed over raw. The vehicle's
-    /// ACCEPTED answer switches the lane to `Raw` at that frame.
     Entering,
-    /// Raw only: nothing is deframed as MAVLink and no MAVLink is written.
     Raw,
 }
 
-/// A reply's status byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Ok,
@@ -108,7 +86,6 @@ const fn crc_table() -> [u32; 256] {
 
 const CRC_TABLE: [u32; 256] = crc_table();
 
-/// CRC-32 (IEEE, zlib's `crc32`).
 pub fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(!0u32, |c, &b| {
         CRC_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8)
@@ -119,7 +96,6 @@ fn le32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-/// One request, CRC included.
 pub fn request(op: u8, id: u16, offset: u32, length: u32) -> [u8; REQUEST_LEN] {
     let mut frame = [0u8; REQUEST_LEN];
     frame[..4].copy_from_slice(&REQUEST_MAGIC);
@@ -132,7 +108,6 @@ pub fn request(op: u8, id: u16, offset: u32, length: u32) -> [u8; REQUEST_LEN] {
     frame
 }
 
-/// The COMMAND_LONG that asks `target` to enter the mode.
 pub fn enter_command(target: (u8, u8)) -> Message {
     Message::COMMAND_LONG(COMMAND_LONG_DATA {
         param1: 1.0,
@@ -149,7 +124,6 @@ pub fn enter_command(target: (u8, u8)) -> Message {
     })
 }
 
-/// The result of a COMMAND_ACK for the enter command; `None` for any other frame.
 pub fn enter_answer(frame: &Frame) -> Option<MavResult> {
     match &frame.body {
         Body::Known(Message::COMMAND_ACK(ack)) if ack.command == ENTER_COMMAND => Some(ack.result),
@@ -157,12 +131,10 @@ pub fn enter_answer(frame: &Frame) -> Option<MavResult> {
     }
 }
 
-/// The vehicle's answer that makes the link raw after its frame.
 pub fn enters_raw(frame: &Frame) -> bool {
     enter_answer(frame) == Some(MavResult::MAV_RESULT_ACCEPTED)
 }
 
-/// One reply as received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub op: u8,
@@ -172,23 +144,15 @@ pub struct Reply {
     pub payload: Vec<u8>,
 }
 
-/// What the deframer found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Reply(Reply),
-    /// A reply header whose CRC did not match: as read, `op` and `offset` may be wrong too.
-    Corrupt {
-        op: u8,
-        offset: u32,
-    },
+    Corrupt { op: u8, offset: u32 },
 }
 
-/// Finds replies in a byte stream: bytes before the magic are skipped, a reply whose CRC fails costs one
-/// byte and the search goes on after its magic.
 #[derive(Debug, Default)]
 pub struct ReplyDeframer {
     buf: Vec<u8>,
-    /// Bytes that were not part of a reply.
     pub skipped: u64,
 }
 
@@ -203,7 +167,6 @@ impl ReplyDeframer {
         loop {
             let rest = &self.buf[pos..];
             let Some(at) = rest.windows(4).position(|w| w == REPLY_MAGIC) else {
-                // A magic may begin in the last three bytes.
                 let keep = rest.len().min(REPLY_MAGIC.len() - 1);
                 self.skipped += (rest.len() - keep) as u64;
                 pos = self.buf.len() - keep;
@@ -248,27 +211,12 @@ impl ReplyDeframer {
     }
 }
 
-/// The `(id, size)` pairs of a LIST reply's payload.
-pub fn parse_list(payload: &[u8]) -> Vec<(u16, u32)> {
-    let (entries, _) = payload.as_chunks::<6>();
-    entries
-        .iter()
-        .map(|e| (u16::from_le_bytes([e[0], e[1]]), le32(e, 2)))
-        .collect()
-}
-
-/// Why a fast read failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadError {
-    /// The vehicle refused a request or could not read the card.
     Status { status: Status, offset: u32 },
-    /// A reply that is not the next byte: data was lost.
     OutOfOrder { expected: u32, got: u32 },
-    /// The vehicle's end of the log came before the size the listing gave.
     Ended { at: u32 },
-    /// A reply failed its CRC check.
     Corrupt { offset: u32 },
-    /// Nothing arrived for too long.
     Stalled { offset: u32 },
 }
 
@@ -295,25 +243,18 @@ impl fmt::Display for ReadError {
     }
 }
 
-/// What one reply meant to the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accepted {
-    /// The first `n` payload bytes are the next bytes of the log.
     Data(usize),
-    /// Not for this read (another op or log), or the end marker after the last byte.
     Ignored,
 }
 
-/// Reads one log of `size` bytes with up to [`IN_FLIGHT`] READ requests of [`PIECE`] bytes outstanding.
 #[derive(Debug)]
 pub struct Reader {
     id: u16,
     size: u32,
-    /// Every byte below this has been asked for.
     asked: u32,
-    /// Every byte below this has arrived, in order.
     done: u32,
-    /// The ends of the outstanding requests, oldest first.
     outstanding: VecDeque<u32>,
     piece: u32,
     depth: usize,
@@ -324,7 +265,6 @@ impl Reader {
         Self::with(id, size, PIECE, IN_FLIGHT)
     }
 
-    /// With another request size and depth (tests).
     pub fn with(id: u16, size: u32, piece: u32, depth: usize) -> Self {
         Self {
             id,
@@ -345,7 +285,6 @@ impl Reader {
         self.done >= self.size
     }
 
-    /// The requests to send now to keep the pipeline full.
     pub fn requests(&mut self) -> Vec<[u8; REQUEST_LEN]> {
         let mut out = Vec::new();
         while self.outstanding.len() < self.depth && self.asked < self.size {

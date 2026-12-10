@@ -1,5 +1,3 @@
-//! The command line: every command and option, and every error.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -39,11 +37,17 @@ fn every_command_parses() {
     );
     assert_eq!(
         command("param set BAT_LOW_V 13.5"),
-        Command::ParamSet("BAT_LOW_V".into(), 13.5)
+        Command::ParamSet {
+            name: "BAT_LOW_V".into(),
+            value_meas: 13.5
+        }
     );
     assert_eq!(
         command("param set SYS_TRIM -3"),
-        Command::ParamSet("SYS_TRIM".into(), -3.0)
+        Command::ParamSet {
+            name: "SYS_TRIM".into(),
+            value_meas: -3.0
+        }
     );
     assert_eq!(command("param save"), Command::Param(Storage::Save));
     assert_eq!(command("param reload"), Command::Param(Storage::Reload));
@@ -191,7 +195,7 @@ fn the_debug_guard() {
         );
         assert!(matches!(
             command(&format!("{words} --debug")),
-            Command::ParamSet(..)
+            Command::ParamSet { .. }
         ));
     }
     for words in [
@@ -201,7 +205,7 @@ fn the_debug_guard() {
         "param set BARO_RATE_HZ 20",
     ] {
         assert!(
-            matches!(command(words), Command::ParamSet(..)),
+            matches!(command(words), Command::ParamSet { .. }),
             "{words} needs no --debug"
         );
     }
@@ -234,19 +238,19 @@ fn the_mavlink_commands_carry_the_contracts_parameters() {
         a[index] = value;
         a
     };
-    assert_eq!(of("calibrate gyro").2, p(0, 1.0));
-    assert_eq!(of("calibrate accel").2, p(4, 4.0));
-    assert_eq!(of("calibrate compass").2, p(1, 1.0));
-    assert_eq!(of("calibrate cancel").2, [0.0; 7]);
-    assert_eq!(of("param reload").2, p(0, 0.0));
-    assert_eq!(of("param save").2, p(0, 1.0));
-    assert_eq!(of("param reset-all --yes").2, p(0, 2.0));
-    assert_eq!(of("param reset-calibration --yes").2, p(0, 3.0));
-    assert_eq!(of("reboot --yes").2, p(0, 1.0));
-    let restart = of("device restart BATT").2;
+    assert_eq!(of("calibrate gyro").params_meas, p(0, 1.0));
+    assert_eq!(of("calibrate accel").params_meas, p(4, 4.0));
+    assert_eq!(of("calibrate compass").params_meas, p(1, 1.0));
+    assert_eq!(of("calibrate cancel").params_meas, [0.0; 7]);
+    assert_eq!(of("param reload").params_meas, p(0, 0.0));
+    assert_eq!(of("param save").params_meas, p(0, 1.0));
+    assert_eq!(of("param reset-all --yes").params_meas, p(0, 2.0));
+    assert_eq!(of("param reset-calibration --yes").params_meas, p(0, 3.0));
+    assert_eq!(of("reboot --yes").params_meas, p(0, 1.0));
+    let restart = of("device restart BATT").params_meas;
     assert_eq!(restart, [6.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(
-        of("device selftest MAG").2,
+        of("device selftest MAG").params_meas,
         [4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
     assert!(mav_command(&Command::Status).is_none());
@@ -264,7 +268,6 @@ fn the_logs_commands_parse() {
             force: false
         }
     );
-    // The options may stand anywhere on the line.
     for words in [
         "logs get 12 -o /tmp/a.bin --force",
         "-o /tmp/a.bin logs get 12 --force",
@@ -360,16 +363,19 @@ fn the_log_report_parses_and_needs_its_inputs() {
     )) {
         Ok(Parsed::Log(LogCommand::Report {
             file,
-            mass_kg,
-            kf,
-            poles,
+            mass_kg_meas,
+            kf_n_per_rads2,
+            poles_count,
             accel_lpf_hz,
             level_range,
             json,
         })) => {
             assert_eq!(level_range, None);
             assert_eq!(file, PathBuf::from("a.BIN"));
-            assert_eq!((mass_kg, kf, poles), (1.5, 2e-5, Some(12.0)));
+            assert_eq!(
+                (mass_kg_meas, kf_n_per_rads2, poles_count),
+                (1.5, 2e-5, Some(12.0))
+            );
             assert_eq!(accel_lpf_hz, vec![20.0, 5.5]);
             assert_eq!(json, Some(PathBuf::from("out.json")));
         }
@@ -378,7 +384,7 @@ fn the_log_report_parses_and_needs_its_inputs() {
     assert!(matches!(
         parse(&args("log report a.BIN --kf 2e-5 --mass-kg 1")),
         Ok(Parsed::Log(LogCommand::Report {
-            poles: None,
+            poles_count: None,
             accel_lpf_hz,
             json: None,
             ..
@@ -398,9 +404,9 @@ fn the_log_report_parses_and_needs_its_inputs() {
     assert!(matches!(
         parse(&args("log report a.BIN --mass-kg 1 --kf 1 --level-range 0 2000")),
         Ok(Parsed::Log(LogCommand::Report {
-            level_range: Some((lo, hi)),
+            level_range: Some(range),
             ..
-        })) if lo == 0.0 && hi == 2000.0
+        })) if range.min_meas == 0.0 && range.max_meas == 2000.0
     ));
     assert!(error("log report a.BIN --mass-kg 1 --kf 1 --level-range 5").contains("needs a value"));
     assert!(
@@ -422,14 +428,14 @@ fn the_mission_commands_parse() {
         command("mission upload plan.waypoints"),
         Command::MissionUpload {
             file: PathBuf::from("plan.waypoints"),
-            return_height: None
+            return_height_m: None
         }
     );
     assert_eq!(
         command("mission upload plan.waypoints --return-height 25.5"),
         Command::MissionUpload {
             file: PathBuf::from("plan.waypoints"),
-            return_height: Some(25.5)
+            return_height_m: Some(25.5)
         }
     );
     assert!(

@@ -1,49 +1,32 @@
-//! The look of the window: one dark "ground station" palette, the egui style made from it, and the
-//! small drawing helpers the views share (cards, section titles, status dots and pills, segmented
-//! controls). Applied once at startup ([`apply`]); the bundled egui fonts are kept.
-
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Shadow, Stroke,
     TextStyle, Theme, ThemePreference, Ui, Vec2,
 };
 
-// Background layers, darkest to lightest.
-/// Inputs, plot backgrounds and the inside of segmented controls.
 pub const INSET: Color32 = Color32::from_rgb(11, 14, 19);
-/// The central area behind the views.
 pub const WINDOW: Color32 = Color32::from_rgb(15, 19, 25);
-/// The connection bar, the tab row and the side panel.
 pub const PANEL: Color32 = Color32::from_rgb(21, 26, 33);
-/// Cards and sections.
 pub const CARD: Color32 = Color32::from_rgb(26, 32, 41);
-/// A widget at rest (buttons, combo boxes).
 pub const WIDGET: Color32 = Color32::from_rgb(36, 44, 56);
 const WIDGET_HOVER: Color32 = Color32::from_rgb(46, 56, 71);
 const WIDGET_ACTIVE: Color32 = Color32::from_rgb(56, 68, 86);
 
-/// Card and panel outlines, separators.
 pub const BORDER: Color32 = Color32::from_rgb(41, 49, 61);
-/// Outline of a hovered widget.
 pub const BORDER_STRONG: Color32 = Color32::from_rgb(66, 78, 96);
 
-// Text.
 pub const TEXT: Color32 = Color32::from_rgb(214, 221, 230);
 pub const TEXT_STRONG: Color32 = Color32::from_rgb(242, 246, 250);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(150, 161, 176);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(105, 116, 132);
 
-/// The one accent: selection, the selected tab, links, focus.
 pub const ACCENT: Color32 = Color32::from_rgb(64, 168, 245);
-/// The accent as a fill behind selected items.
 pub const ACCENT_FILL: Color32 = Color32::from_rgb(22, 74, 115);
 
-// Status.
 pub const OK: Color32 = Color32::from_rgb(72, 204, 120);
 pub const WARN: Color32 = Color32::from_rgb(240, 184, 64);
 pub const ERROR: Color32 = Color32::from_rgb(239, 90, 90);
 pub const STALE: Color32 = Color32::from_rgb(140, 150, 164);
 
-/// Line colours of the plots, in order: the first three are the x, y and z of a sensor.
 pub const SERIES: [Color32; 8] = [
     Color32::from_rgb(244, 114, 114),
     Color32::from_rgb(86, 214, 136),
@@ -55,26 +38,20 @@ pub const SERIES: [Color32; 8] = [
     Color32::from_rgb(244, 114, 182),
 ];
 
-/// Corner radius of widgets; cards use [`CARD_RADIUS`].
 pub const RADIUS: u8 = 6;
 pub const CARD_RADIUS: u8 = 8;
-/// Space inside a card.
 pub const CARD_MARGIN: i8 = 12;
-/// Space between cards.
-pub const GAP: f32 = 10.0;
+pub const GAP_MEAS: f32 = 10.0;
 
-/// The colour of the `index`-th line of a plot.
 pub fn series(index: usize) -> Color32 {
     SERIES[index % SERIES.len()]
 }
 
-/// Make the window dark and styled, whatever the system theme. Called once with the context.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(ThemePreference::Dark);
     ctx.set_style_of(Theme::Dark, style());
 }
 
-/// The whole egui style of the window.
 pub fn style() -> egui::Style {
     let mut style = egui::Style {
         visuals: visuals(),
@@ -180,7 +157,6 @@ fn visuals() -> egui::Visuals {
     v
 }
 
-/// A card: the raised surface the views put their sections on.
 pub fn card() -> egui::Frame {
     egui::Frame::new()
         .fill(CARD)
@@ -189,7 +165,6 @@ pub fn card() -> egui::Frame {
         .inner_margin(Margin::same(CARD_MARGIN))
 }
 
-/// A full-width card with a title over its contents.
 pub fn section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     card()
         .show(ui, |ui| {
@@ -200,29 +175,24 @@ pub fn section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R
         .inner
 }
 
-/// The title of a section: strong, slightly larger, with a little space under it.
 pub fn section_title(ui: &mut Ui, title: &str) -> Response {
     let response = ui.label(title_text(title));
     ui.add_space(2.0);
     response
 }
 
-/// The words of a section title.
 pub fn title_text(title: &str) -> RichText {
     RichText::new(title).size(15.0).strong().color(TEXT_STRONG)
 }
 
-/// A number or telemetry value: monospace, so columns of figures line up.
 pub fn value(text: impl Into<String>) -> RichText {
     RichText::new(text).monospace()
 }
 
-/// Secondary words (names next to values, hints).
 pub fn muted(text: impl Into<String>) -> RichText {
     RichText::new(text).color(TEXT_SECONDARY)
 }
 
-/// A small filled circle in `colour`, on the line of the text around it.
 pub fn status_dot(ui: &mut Ui, colour: Color32) -> Response {
     let size = Vec2::splat(ui.text_style_height(&TextStyle::Body).min(16.0));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -233,16 +203,14 @@ pub fn status_dot(ui: &mut Ui, colour: Color32) -> Response {
     response
 }
 
-/// A rounded badge: a dot and `text` on a tint of `colour`. The text is cut with an ellipsis to fit
-/// `max_width` (the whole text is then the hover text). Returns the label's response.
-pub fn pill(ui: &mut Ui, text: &str, colour: Color32, max_width: f32) -> Response {
+pub fn pill(ui: &mut Ui, text: &str, colour: Color32, max_width_meas: f32) -> Response {
     egui::Frame::new()
         .fill(colour.gamma_multiply(0.14))
         .stroke(Stroke::new(1.0, colour.gamma_multiply(0.45)))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(10, 3))
         .show(ui, |ui| {
-            ui.set_max_width((max_width - 22.0).max(0.0));
+            ui.set_max_width((max_width_meas - 22.0).max(0.0));
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.horizontal(|ui| {
                 status_dot(ui, colour);
@@ -254,8 +222,6 @@ pub fn pill(ui: &mut Ui, text: &str, colour: Color32, max_width: f32) -> Respons
         .inner
 }
 
-/// A group of mutually exclusive choices drawn as one segmented control. Each choice is an ordinary
-/// selectable button, so it keeps its name for screen readers and tests.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, choices: &[(T, &str)]) {
     egui::Frame::new()
         .fill(INSET)
@@ -273,7 +239,6 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, choices: &[(
         });
 }
 
-/// A tab of the tab row: a selectable button with a coloured underline when it is the selected one.
 pub fn tab(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let text = if selected {
         RichText::new(label).color(TEXT_STRONG).strong()

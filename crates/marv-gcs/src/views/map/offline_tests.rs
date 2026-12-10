@@ -4,14 +4,13 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-/// The area around 26.19 N, 98.24 W the size of a phone map: about 0.01 degrees.
 fn small(zoom: f64) -> Area {
     Area {
-        north: 26.195,
-        south: 26.185,
-        west: -98.245,
-        east: -98.235,
-        zoom,
+        north_deg: 26.195,
+        south_deg: 26.185,
+        west_deg: -98.245,
+        east_deg: -98.235,
+        zoom_meas: zoom,
     }
 }
 
@@ -20,10 +19,8 @@ fn the_plan_runs_from_the_zoom_on_screen_to_the_last_zoom_of_the_layer() {
     let plan = plan(&small(14.0), &[Layer::Imagery]);
     let zooms: Vec<u8> = plan.layers[0].1.iter().map(|s| s.zoom).collect();
     assert_eq!(zooms, [14, 15, 16]);
-    // The patch of a hundredth of a degree is under half a tile wide at zoom 14, so at most 4 tiles, and more at 16.
     assert!(plan.layers[0].1[0].tiles() <= 4);
     assert!(plan.layers[0].1[2].tiles() > plan.layers[0].1[0].tiles());
-    // Streets: 512 px tiles, so the zoom on screen is one more than the tile zoom, up to 14.
     let streets = super::plan(&small(14.0), &[Layer::Streets]);
     let zooms: Vec<u8> = streets.layers[0].1.iter().map(|s| s.zoom).collect();
     assert_eq!(zooms, [13, 14]);
@@ -43,8 +40,8 @@ fn the_tiles_cover_the_corners_of_the_area() {
     let area = small(16.0);
     let plan = plan(&area, &[Layer::Imagery]);
     let span = plan.layers[0].1[0];
-    let (x0, y0) = tile_at(walkers::lat_lon(area.north, area.west), 16);
-    let (x1, y1) = tile_at(walkers::lat_lon(area.south, area.east), 16);
+    let (x0, y0) = tile_at(walkers::lat_lon(area.north_deg, area.west_deg), 16);
+    let (x1, y1) = tile_at(walkers::lat_lon(area.south_deg, area.east_deg), 16);
     assert_eq!((span.x0, span.y0, span.x1, span.y1), (x0, y0, x1, y1));
     assert_eq!(plan.list().len() as u64, plan.tiles());
 }
@@ -52,11 +49,11 @@ fn the_tiles_cover_the_corners_of_the_area() {
 #[test]
 fn a_wide_area_over_the_cap_is_refused_with_a_message_to_zoom_in() {
     let wide = Area {
-        north: 27.0,
-        south: 25.0,
-        west: -99.0,
-        east: -97.0,
-        zoom: 8.0,
+        north_deg: 27.0,
+        south_deg: 25.0,
+        west_deg: -99.0,
+        east_deg: -97.0,
+        zoom_meas: 8.0,
     };
     let big = plan(&wide, &[Layer::Imagery]);
     assert!(big.too_big());
@@ -249,11 +246,11 @@ fn a_server_that_never_answers_stops_the_download() {
     drop(dead);
     let dir = scratch("dead");
     let area = Area {
-        north: 26.25,
-        south: 26.15,
-        west: -98.3,
-        east: -98.2,
-        zoom: 14.0,
+        north_deg: 26.25,
+        south_deg: 26.15,
+        west_deg: -98.3,
+        east_deg: -98.2,
+        zoom_meas: 14.0,
     };
     let plan = plan(&area, &[Layer::Imagery]);
     assert!(plan.tiles() > u64::from(GIVE_UP_AFTER) * 2);

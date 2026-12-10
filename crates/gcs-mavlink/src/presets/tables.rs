@@ -8,23 +8,23 @@ const fn i(v: i32) -> Value {
 }
 
 const fn f(v: f32) -> Value {
-    Value::F32(v)
+    Value::F32 { value_meas: v }
 }
 
 const fn axis(
     name: &'static str,
     unit: &'static str,
     unit2: Option<&'static str>,
-    x0: f32,
-    x100: f32,
+    x0_meas: f32,
+    x100_meas: f32,
     kind: Kind,
 ) -> Axis {
     Axis {
         name,
         unit,
         unit2,
-        x0,
-        x100,
+        x0_meas,
+        x100_meas,
         kind,
     }
 }
@@ -34,8 +34,8 @@ const fn preset(
     name: &'static str,
     summary: &'static str,
     values: &'static [Value],
-    physical: &'static [f32],
-    physical2: &'static [Option<f32>],
+    physical_meas: &'static [f32],
+    physical2_meas: &'static [Option<f32>],
     scores: &'static [u8],
 ) -> Preset {
     Preset {
@@ -43,8 +43,8 @@ const fn preset(
         name,
         summary,
         values,
-        physical,
-        physical2,
+        physical_meas,
+        physical2_meas,
         scores,
     }
 }
@@ -71,11 +71,6 @@ const MAG_AXES: &[Axis] = &[
     axis("Light load", "B/s", None, 10_000.0, 10.0, Kind::Plain),
 ];
 
-/// GNSS axes. Update rate: 1 Hz (the slowest fix rate the card's family ever had) to 10 Hz (the fastest
-/// preset). Fast response: BARO and MAG's ends. Light load: UART bytes per second, receiver to board;
-/// x0 is the line's capacity at 115200 8N1 (11 520 B/s), x100 one NAV-PVT frame per second (100 B/s).
-/// Sky coverage: constellations enabled, from one to four (GPS, Galileo, BeiDou B1C, GLONASS; QZSS is
-/// counted with GPS and not on its own).
 const GNSS_AXES: &[Axis] = &[
     axis("Update rate", "Hz", None, 1.0, 10.0, Kind::Plain),
     axis("Fast response", "ms", None, 1000.0, 1.0, Kind::Bound),
@@ -83,7 +78,6 @@ const GNSS_AXES: &[Axis] = &[
     axis("Sky coverage", "systems", None, 1.0, 4.0, Kind::Plain),
 ];
 
-/// IMU1, ICM-45686.
 pub static IMU1: Sensor = Sensor {
     device: MARV_DEVICE_IMU1,
     fields: &["IMU1_ACC_FS", "IMU1_GYR_FS", "IMU1_ODR_HZ"],
@@ -129,7 +123,6 @@ pub static IMU1: Sensor = Sensor {
     ],
 };
 
-/// IMU2, LSM6DSK320X.
 pub static IMU2: Sensor = Sensor {
     device: MARV_DEVICE_IMU2,
     fields: &["IMU2_ACC_FS", "IMU2_GYR_FS", "IMU2_ODR_HZ"],
@@ -175,7 +168,6 @@ pub static IMU2: Sensor = Sensor {
     ],
 };
 
-/// BARO, BMP581.
 pub static BARO: Sensor = Sensor {
     device: MARV_DEVICE_BARO,
     fields: &[
@@ -227,7 +219,6 @@ pub static BARO: Sensor = Sensor {
     ],
 };
 
-/// MAG, BMM350.
 pub static MAG: Sensor = Sensor {
     device: MARV_DEVICE_MAG,
     fields: &["MAG_ODR_HZ", "MAG_AVG"],
@@ -273,11 +264,6 @@ pub static MAG: Sensor = Sensor {
     ],
 };
 
-/// GNSS, u-blox SAM-M10Q. Physical values: Update rate = 1000 / GPS_RATE_MS; Fast response =
-/// GPS_RATE_MS (a fix is at most one interval old at the receiver; latency excluded, BOUND); Light load
-/// = 100 B per NAV-PVT frame (6 B header + 92 B payload + 2 B checksum) x rate; Sky coverage = the
-/// constellations of GPS_GNSS (0: GPS, Galileo, BeiDou B1C, QZSS = 4; 1: GPS, Galileo = 2; 2: GPS,
-/// Galileo, GLONASS = 3). The firmware refuses 100 ms unless GPS_GNSS is 1.
 pub static GNSS: Sensor = Sensor {
     device: MARV_DEVICE_GNSS,
     fields: &["GPS_RATE_MS", "GPS_GNSS"],

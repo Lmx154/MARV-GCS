@@ -1,4 +1,5 @@
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
@@ -199,8 +200,8 @@ fn marv_hil_is_started_with_the_rc_mode_of_the_control_and_the_vehicle() {
     assert_eq!(user.args[..2], ["--rc", "none"]);
     assert_eq!(user.args[2..], stock);
     let heavy = Env {
-        payload_kg: 0.3,
-        thrust_gain: 0.85,
+        payload_kg_meas: 0.3,
+        thrust_gain_ratio: 0.85,
         wind_mps: 5.0,
         wind_from_deg: 270.0,
         gust_mps: 1.0,
@@ -226,8 +227,8 @@ fn marv_hil_is_started_with_the_rc_mode_of_the_control_and_the_vehicle() {
 #[test]
 fn the_environment_is_kept_in_range_and_sent_as_console_lines() {
     let wild = Env {
-        payload_kg: 3.0,
-        thrust_gain: f64::NAN,
+        payload_kg_meas: 3.0,
+        thrust_gain_ratio: f64::NAN,
         wind_mps: -1.0,
         wind_from_deg: 400.0,
         gust_mps: 9.0,
@@ -235,16 +236,16 @@ fn the_environment_is_kept_in_range_and_sent_as_console_lines() {
     assert_eq!(
         wild.clamped(),
         Env {
-            payload_kg: 0.8,
-            thrust_gain: 1.0,
+            payload_kg_meas: 0.8,
+            thrust_gain_ratio: 1.0,
             wind_mps: 0.0,
             wind_from_deg: 360.0,
             gust_mps: 5.0,
         }
     );
     let env = Env {
-        payload_kg: -0.25,
-        thrust_gain: 1.2,
+        payload_kg_meas: -0.25,
+        thrust_gain_ratio: 1.2,
         wind_mps: 4.0,
         wind_from_deg: 90.0,
         gust_mps: 0.5,
@@ -257,12 +258,12 @@ fn the_environment_is_kept_in_range_and_sent_as_console_lines() {
             "wind 4.0 90 0.5".to_string()
         ]
     );
-    assert!((env.total_kg(0.914) - 0.664).abs() < 1e-9);
+    assert!((env.total_kg_meas(0.914) - 0.664).abs() < 1e-9);
     let report = EnvReport {
-        mass_kg: 0.664,
-        card_kg: 0.914,
-        payload_kg: -0.25,
-        thrust_gain: 1.2,
+        mass_kg_meas: 0.664,
+        card_kg_meas: 0.914,
+        payload_kg_meas: -0.25,
+        thrust_gain_ratio: 1.2,
         wind_mps: 4.0,
         wind_from_deg: 90.0,
         gust_mps: 0.5,
@@ -270,7 +271,7 @@ fn the_environment_is_kept_in_range_and_sent_as_console_lines() {
     assert!(env.matches(&report));
     assert!(
         !Env {
-            payload_kg: 0.0,
+            payload_kg_meas: 0.0,
             ..env
         }
         .matches(&report)
@@ -294,16 +295,16 @@ fn the_presets_set_the_total_mass_from_the_card_and_keep_the_wind() {
         ]
     );
     PRESETS[2].apply(&mut env, Some(0.914));
-    assert!((env.payload_kg - 0.604).abs() < 1e-9);
+    assert!((env.payload_kg_meas - 0.604).abs() < 1e-9);
     assert_eq!(env.wind_mps, 3.0);
     assert!(PRESETS[2].selected(&env, Some(0.914)));
     assert!(!PRESETS[0].selected(&env, Some(0.914)));
     PRESETS[1].apply(&mut env, Some(0.914));
-    assert!((env.payload_kg - 0.078).abs() < 1e-9);
+    assert!((env.payload_kg_meas - 0.078).abs() < 1e-9);
     PRESETS[3].apply(&mut env, Some(0.914));
-    assert_eq!((env.payload_kg, env.thrust_gain), (0.0, 0.85));
+    assert_eq!((env.payload_kg_meas, env.thrust_gain_ratio), (0.0, 0.85));
     PRESETS[2].apply(&mut env, None);
-    assert_eq!(env.payload_kg, 0.0);
+    assert_eq!(env.payload_kg_meas, 0.0);
     assert!(PRESETS[0].selected(&env, None));
 }
 
@@ -435,16 +436,16 @@ fn the_scripts_are_described_and_timed_and_the_card_mass_is_read() {
     );
     let mut development = development_in(&dir);
     development.refresh_scripts();
-    assert_eq!(development.card_kg, Some(0.914));
+    assert_eq!(development.card_kg_meas, Some(0.914));
     let infos = &development.script_infos;
     assert_eq!(infos.len(), 3);
     assert_eq!(infos[0].name, "hop.txt");
     assert_eq!(infos[0].title, "Hop");
-    assert_eq!(infos[0].seconds, 5.5);
+    assert_eq!(infos[0].duration_s, 5.5);
     assert!(infos[0].about.starts_with("Takes off to about 3 m"));
     assert_eq!(infos[1].title, "Plain");
     assert_eq!(infos[1].about, "Transmitter commands from plain.txt.");
-    assert_eq!(infos[1].seconds, 0.0);
+    assert_eq!(infos[1].duration_s, 0.0);
     assert_eq!(infos[2].title, "Spin up");
     assert_eq!(infos[2].about, "Spins the motors up and down.");
     assert_eq!(
@@ -453,7 +454,7 @@ fn the_scripts_are_described_and_timed_and_the_card_mass_is_read() {
     );
     fs::remove_file(dir.0.join("sim/marv-card/marv.toml")).expect("remove");
     development.refresh_scripts();
-    assert_eq!(development.card_kg, None);
+    assert_eq!(development.card_kg_meas, None);
     assert_eq!(
         development.start_test("gone.txt"),
         Err("there is no test gone.txt in the hil folder".to_string())
@@ -485,8 +486,8 @@ fn a_slider_change_is_sent_once_and_at_most_twenty_lines_a_second() {
     let t0 = start + SEND_EVERY * 2;
     assert_eq!(virt.next_line(t0), None);
     assert!(!virt.pending());
-    virt.throttle = 0.5;
-    virt.roll = -0.25;
+    virt.throttle_norm = 0.5;
+    virt.roll_norm = -0.25;
     assert!(virt.pending());
     assert_eq!(virt.next_line(t0), Some("thr 0.500".to_string()));
     assert_eq!(virt.next_line(t0 + Duration::from_millis(49)), None);
@@ -501,7 +502,7 @@ fn a_slider_change_is_sent_once_and_at_most_twenty_lines_a_second() {
     let mut sent = 0;
     let mut now = t0 + Duration::from_secs(2);
     for step in 0..1000 {
-        virt.throttle = (step % 100) as f32 / 100.0;
+        virt.throttle_norm = (step % 100) as f32 / 100.0;
         if virt.next_line(now).is_some() {
             sent += 1;
         }
@@ -514,10 +515,10 @@ fn a_slider_change_is_sent_once_and_at_most_twenty_lines_a_second() {
 #[test]
 fn values_are_kept_in_range_and_nan_is_zero() {
     let mut virt = Virtual {
-        throttle: 7.0,
-        roll: f32::NAN,
-        pitch: -3.0,
-        yaw: 0.1234,
+        throttle_norm: 7.0,
+        roll_norm: f32::NAN,
+        pitch_norm: -3.0,
+        yaw_norm: 0.1234,
         ..Virtual::default()
     };
     let t0 = Instant::now();
@@ -526,7 +527,7 @@ fn values_are_kept_in_range_and_nan_is_zero() {
         virt.next_line(t0 + SEND_EVERY),
         Some("stick 0.000 -1.000 0.123".to_string())
     );
-    virt.throttle = -2.0;
+    virt.throttle_norm = -2.0;
     assert_eq!(
         virt.next_line(t0 + SEND_EVERY * 2),
         Some("thr 0.000".to_string())
@@ -536,16 +537,19 @@ fn values_are_kept_in_range_and_nan_is_zero() {
 #[test]
 fn center_zeroes_the_sticks_sets_half_throttle_and_needs_no_line_after() {
     let mut virt = Virtual {
-        throttle: 0.4,
-        roll: 0.5,
-        yaw: -0.5,
+        throttle_norm: 0.4,
+        roll_norm: 0.5,
+        yaw_norm: -0.5,
         ..Virtual::default()
     };
     let t0 = Instant::now();
     assert_eq!(virt.next_line(t0), Some("thr 0.400".to_string()));
     assert_eq!(virt.press(Button::Center), "center");
-    assert_eq!((virt.roll, virt.pitch, virt.yaw), (0.0, 0.0, 0.0));
-    assert_eq!(virt.throttle, CENTER_THROTTLE);
+    assert_eq!(
+        (virt.roll_norm, virt.pitch_norm, virt.yaw_norm),
+        (0.0, 0.0, 0.0)
+    );
+    assert_eq!(virt.throttle_norm, CENTER_THROTTLE_NORM);
     assert!(!virt.pending());
     assert_eq!(virt.next_line(t0 + Duration::from_secs(1)), None);
 }
@@ -578,11 +582,11 @@ fn a_run_goes_from_starting_through_settling_to_ready_and_ends_with_a_summary() 
     let t0 = Instant::now();
     let mut state = HilState::started();
     assert_eq!(state.phase, Phase::Starting);
-    assert_eq!(state.settle_left(t0), None);
+    assert_eq!(state.settle_left_s(t0), None);
     state.apply("hil: settling 12 s before RC", t0);
-    assert_eq!(state.phase, Phase::Settling(12.0));
-    assert_eq!(state.settle_left(t0 + Duration::from_secs(5)), Some(7.0));
-    assert_eq!(state.settle_left(t0 + Duration::from_secs(20)), Some(0.0));
+    assert_eq!(state.phase, Phase::Settling { before_rc_s: 12.0 });
+    assert_eq!(state.settle_left_s(t0 + Duration::from_secs(5)), Some(7.0));
+    assert_eq!(state.settle_left_s(t0 + Duration::from_secs(20)), Some(0.0));
     state.apply("hil: motors 3990/s | rtt 200 us | plant NED 0 0 0 m | levels [0, 0, 0, 0] | armed-looking false | bad bytes 0", t0);
     assert!(
         state
@@ -597,7 +601,7 @@ fn a_run_goes_from_starting_through_settling_to_ready_and_ends_with_a_summary() 
     state.apply("hil: rc none: arm refused", t0);
     assert_eq!(state.complaint.as_deref(), Some("arm refused"));
     state.apply("hil: env | mass 1.214 kg (card 0.914 kg, payload 0.300 kg) | thrust gain 1.00 | wind 0.00 m/s from 0.00 deg | gust 0.00 m/s", t0);
-    assert_eq!(state.env.as_ref().map(|e| e.mass_kg), Some(1.214));
+    assert_eq!(state.env.as_ref().map(|e| e.mass_kg_meas), Some(1.214));
     state.apply("hil: summary | duration 5 s | motors mean 3990/s min 3900/s | rtt p50 200 us p95 300 us max 900 us | bad bytes 0 | max height 1 m | armed time 2 s", t0);
     assert!(state.summary.is_some());
     assert_eq!(state.log.len(), 5);
@@ -744,10 +748,10 @@ fn a_manual_test_run_shows_the_readout_forwards_console_lines_and_ends_with_a_su
     assert_eq!(status.bad_bytes, 2);
 
     development.send_button(Button::Arm);
-    development.virt.throttle = 0.5;
+    development.virt.throttle_norm = 0.5;
     development.pump_virtual(Instant::now());
     assert!(!development.env_pending());
-    development.env.payload_kg = 0.3;
+    development.env.payload_kg_meas = 0.3;
     assert!(development.env_pending());
     development.apply_env();
     assert!(!development.env_pending());
@@ -815,7 +819,7 @@ fn a_scripted_run_passes_the_script_and_a_user_run_passes_rc_none_and_sends_noth
     assert_eq!(development.start_flying(), Ok(()));
     poll_until(&mut development, |d| d.hil.state.status.is_some());
     development.send_button(Button::Arm);
-    development.virt.throttle = 0.9;
+    development.virt.throttle_norm = 0.9;
     development.pump_virtual(Instant::now());
     development.stop_hil();
     poll_until(&mut development, |d| !d.hil.running());
@@ -861,7 +865,7 @@ fn a_hil_flash_that_finishes_is_flashed_before_the_script_ends() {
     );
     assert_eq!(development.flash.result, FlashResult::Flashed);
     assert!(development.flash.took.is_some());
-    assert_eq!(development.flash.progress(Instant::now()), 1.0);
+    assert_eq!(development.flash.progress_frac(Instant::now()), 1.0);
 }
 
 #[test]
@@ -912,12 +916,12 @@ fn a_flash_that_ends_with_the_log_naming_the_finish_is_flashed_and_a_stop_withou
 fn the_flash_progress_grows_with_time_and_waits_below_full_until_done() {
     let mut flash = Flash::default();
     let t0 = Instant::now();
-    assert_eq!(flash.progress(t0), 0.0);
+    assert_eq!(flash.progress_frac(t0), 0.0);
     flash.started_at = Some(t0);
     flash.result = FlashResult::Running;
-    let half = flash.progress(t0 + Duration::from_secs_f64(FLASH_TYPICAL_S / 2.0));
+    let half = flash.progress_frac(t0 + Duration::from_secs_f64(FLASH_TYPICAL_S / 2.0));
     assert!((half - 0.5).abs() < 0.01, "{half}");
-    assert_eq!(flash.progress(t0 + Duration::from_secs(600)), 0.95);
+    assert_eq!(flash.progress_frac(t0 + Duration::from_secs(600)), 0.95);
     flash.took = Some(Duration::from_secs(30));
     assert_eq!(
         flash.elapsed(t0 + Duration::from_secs(600)),

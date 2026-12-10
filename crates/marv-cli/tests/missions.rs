@@ -1,8 +1,3 @@
-//! `marv-cli mission upload | download | clear` against the simulated vehicle over a real TCP socket, in real
-//! time (docs/link-contract.md, section 17). The station's mission client and the simulator's mission service were
-//! written apart from the same text; these tests are where they meet. The files are written here by hand, row
-//! by row, and the plan ids are computed here by a third CRC-32.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -10,7 +5,6 @@ use std::time::{Duration, Instant};
 use common::{Output, Rig, TempDir};
 use gcs_sim::SimConfig;
 
-/// Waypoints of the contract's example 1 and small steps from them: (x, y, z) as the wire carries them.
 fn points(n: usize) -> Vec<(i32, i32, f32)> {
     let example = [
         (100_000_000, -300_000_000, 10.0),
@@ -35,15 +29,10 @@ fn degrees(e7: i32) -> String {
     format!("{:.8}", f64::from(e7) / 1e7)
 }
 
-/// The return height of the examples, m above home.
 const RET: f32 = 20.0;
 
-/// The plan id of `points(3)` and the return item (x 0, y 0, z 20.0): the CRC-32 of their 48 bytes by the firmware's
-/// rule, computed independently with Python's zlib.crc32.
 const THREE_ID: &str = "0x1862F4A2";
 
-/// The text of a QGC WPL 110 file as the station's tools write it: the home placeholder, one row per point, and the
-/// return row (command 20, the altitude the return height) last.
 fn wpl(points: &[(i32, i32, f32)]) -> String {
     let mut text = wpl_without_return(points);
     text += &format!(
@@ -53,7 +42,6 @@ fn wpl(points: &[(i32, i32, f32)]) -> String {
     text
 }
 
-/// A file as the station wrote them before the return item: no command-20 row.
 fn wpl_without_return(points: &[(i32, i32, f32)]) -> String {
     let mut text = String::from("QGC WPL 110\n");
     let (x, y) = points.first().map_or((0, 0), |p| (p.0, p.1));
@@ -84,7 +72,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// The plan id of the points and the return item: the CRC-32 of x, y and the bits of z of each item, little-endian.
 fn plan_id(points: &[(i32, i32, f32)]) -> u32 {
     let mut bytes = Vec::new();
     let items = [points, &[(0, 0, RET)]].concat();
@@ -99,7 +86,6 @@ fn plan_id(points: &[(i32, i32, f32)]) -> u32 {
     }
 }
 
-/// A session on the rig's vehicle that has seen the heartbeat.
 fn connected(rig: &Rig) -> gcs_mavlink::Session {
     let endpoint = format!("tcp:{}", rig.addr).parse().expect("endpoint");
     let session =
@@ -113,7 +99,6 @@ fn connected(rig: &Rig) -> gcs_mavlink::Session {
     session
 }
 
-/// Runs the command line on a session that exists already.
 fn on(session: &gcs_mavlink::Session, words: &str) -> Output {
     let args: Vec<String> = format!("--connect tcp:127.0.0.1:5760 {words}")
         .split_whitespace()
@@ -145,8 +130,6 @@ fn config(rx: u32, tx: u32) -> SimConfig {
     }
 }
 
-/// What a download prints: the points (as the file would hold them) and the plan id (the summary line); the return
-/// height is its own line before it, checked to be there.
 fn downloaded(r: &Output) -> (Vec<(i32, i32, f32)>, String) {
     let mut lines = r.lines();
     if lines.last().is_some_and(|l| l.starts_with("written\t")) {
@@ -173,8 +156,6 @@ fn downloaded(r: &Output) -> (Vec<(i32, i32, f32)>, String) {
     (points, (*summary).to_string())
 }
 
-/// Uploads `n` points, reads them back by `mission download`, and compares with what was written. Both the
-/// printed list and the written file must say the same.
 fn round_trip(rig: &Rig, n: usize, tag: &str) {
     let want = points(n);
     let dir = TempDir::new(tag);
@@ -219,7 +200,7 @@ fn round_trip(rig: &Rig, n: usize, tag: &str) {
     let back = marv_cli::waypoints::parse(&written).expect("the map tab's format");
     let sent = marv_cli::waypoints::parse(&wpl(&want)).expect("parse");
     assert_eq!(back, sent);
-    assert_eq!(back.1, Some(RET));
+    assert_eq!(back.return_height_m, Some(RET));
     assert_eq!(
         written.lines().count(),
         n + 3,
@@ -374,7 +355,6 @@ fn an_upload_while_armed_is_refused_and_the_list_is_unchanged() {
     let r = on(&session, "mission clear");
     assert_eq!(r.code, 1, "{r:?}");
     assert!(r.err.contains("MAV_MISSION_ERROR (1)"), "{r:?}");
-    // A download is allowed while armed.
     let r = on(&session, "mission download");
     assert_eq!(r.code, 0, "{r:?}");
     assert_eq!(downloaded(&r).0.len(), 3, "{r:?}");
@@ -437,7 +417,10 @@ fn a_download_keeps_an_existing_file_without_force() {
     let text = std::fs::read_to_string(&file).expect("read");
     assert_eq!(
         marv_cli::waypoints::parse(&text).expect("parse"),
-        (Vec::new(), None),
+        marv_cli::waypoints::WaypointFile {
+            points: Vec::new(),
+            return_height_m: None
+        },
         "an empty vehicle has no return row to write"
     );
 }
@@ -465,12 +448,14 @@ fn a_bad_file_is_exit_1_and_sends_nothing() {
 
 #[test]
 fn the_file_the_map_tab_writes_is_read_row_0_skipped() {
-    // The map tab's own text for two waypoints (lat, lon with 8 decimals, the altitude as f32 prints).
     let text = "QGC WPL 110\n\
         0\t1\t0\t16\t0\t0\t0\t0\t10.00000000\t-30.00000000\t0\t1\n\
         1\t0\t3\t16\t0\t0\t0\t0\t10.00000000\t-30.00000000\t10\t1\n\
         2\t0\t3\t16\t0\t0\t0\t0\t10.00000010\t-29.99999990\t12.5\t1\n";
-    let (parsed, height) = marv_cli::waypoints::parse(text).expect("parse");
+    let marv_cli::waypoints::WaypointFile {
+        points: parsed,
+        return_height_m: height,
+    } = marv_cli::waypoints::parse(text).expect("parse");
     assert_eq!(height, None, "a file from before the return item");
     assert_eq!(parsed.len(), 2);
     assert_eq!(
@@ -527,13 +512,11 @@ fn a_file_without_the_command_20_row_is_refused_and_names_return_height() {
         r.err.contains("no return row") && r.err.contains("--return-height <m>"),
         "{r:?}"
     );
-    // Nothing was sent: the vehicle holds nothing.
     let r = on(&session, "mission download");
     assert_eq!(
         r.out, "return height\tnone\n0 waypoints\tplan id 0x00000000\n",
         "{r:?}"
     );
-    // --return-height supplies it: the same file uploads, with that height.
     let r = on(
         &session,
         &format!("mission upload {} --return-height 25.5", file.display()),
@@ -542,7 +525,6 @@ fn a_file_without_the_command_20_row_is_refused_and_names_return_height() {
     assert!(r.out.contains("return height 25.5 m"), "{r:?}");
     let r = on(&session, "mission download");
     assert!(r.out.contains("\nreturn height\t25.5 m\n"), "{r:?}");
-    // The option wins over the file's own row.
     let with_row = dir.file("row.waypoints");
     std::fs::write(&with_row, wpl(&points(3))).expect("write");
     let r = on(
@@ -584,7 +566,6 @@ fn a_vehicle_that_cannot_be_heard_is_no_answer_and_exit_1() {
     );
 }
 
-/// Sends a mission command to the session itself and waits for the service to end it.
 fn direct(
     session: &gcs_mavlink::Session,
     command: gcs_mavlink::Command,
@@ -620,7 +601,7 @@ fn a_waypoint_the_vehicle_would_refuse_is_refused_by_the_station_and_nothing_is_
     let point = |x: i32, y: i32, z: f32| MissionPoint {
         lat_e7: x,
         lon_e7: y,
-        z,
+        z_m: z,
     };
     let good: Vec<MissionPoint> = points(3)
         .into_iter()
@@ -630,7 +611,7 @@ fn a_waypoint_the_vehicle_would_refuse_is_refused_by_the_station_and_nothing_is_
         &session,
         gcs_mavlink::Command::UploadMission {
             items: good.clone(),
-            return_height: RET,
+            return_height_m: RET,
         },
     );
     assert_eq!(state.status, MissionStatus::Verified, "{state:?}");
@@ -649,7 +630,7 @@ fn a_waypoint_the_vehicle_would_refuse_is_refused_by_the_station_and_nothing_is_
             &session,
             gcs_mavlink::Command::UploadMission {
                 items,
-                return_height: RET,
+                return_height_m: RET,
             },
         );
         let MissionStatus::Failed { reason, .. } = &state.status else {
@@ -661,16 +642,14 @@ fn a_waypoint_the_vehicle_would_refuse_is_refused_by_the_station_and_nothing_is_
         );
         assert!(state.vehicle.is_none(), "no read-back is made: {state:?}");
     }
-    // The vehicle's list is what it was, and the limits themselves are sent and accepted.
     let state = direct(&session, gcs_mavlink::Command::DownloadMission);
     let held = state.vehicle.expect("the list");
     assert_eq!((held.items, held.plan_id), (good.clone(), 0x1862_F4A2));
-    // A return height that is not finite is refused by the station too.
     let state = direct(
         &session,
         gcs_mavlink::Command::UploadMission {
             items: good,
-            return_height: f32::NAN,
+            return_height_m: f32::NAN,
         },
     );
     assert!(
@@ -691,7 +670,7 @@ fn a_waypoint_the_vehicle_would_refuse_is_refused_by_the_station_and_nothing_is_
         &session,
         gcs_mavlink::Command::UploadMission {
             items: edge,
-            return_height: 50.0,
+            return_height_m: 50.0,
         },
     );
     assert_eq!(state.status, MissionStatus::Verified, "{state:?}");
@@ -702,38 +681,35 @@ fn z_travels_as_its_four_bytes_whatever_they_are() {
     use gcs_mavlink::services::missions::{MissionPoint, MissionStatus};
     let rig = Rig::start();
     let session = connected(&rig);
-    // Inside the simulated vehicle's 5 m to 50 m, with low bits set: the four bytes are what comes back.
     let zs = [
-        f32::from_bits(0x40A0_0000), // 5.0
-        f32::from_bits(0x4248_0000), // 50.0
-        f32::from_bits(0x4120_0001), // 10.000001
-        f32::from_bits(0x41F6_E979), // about 30.8
+        f32::from_bits(0x40A0_0000),
+        f32::from_bits(0x4248_0000),
+        f32::from_bits(0x4120_0001),
+        f32::from_bits(0x41F6_E979),
     ];
     let items: Vec<MissionPoint> = zs
         .iter()
         .map(|&z| MissionPoint {
             lat_e7: 100_000_000,
             lon_e7: -300_000_000,
-            z,
+            z_m: z,
         })
         .collect();
     let state = direct(
         &session,
         gcs_mavlink::Command::UploadMission {
             items: items.clone(),
-            return_height: RET,
+            return_height_m: RET,
         },
     );
     assert_eq!(state.status, MissionStatus::Verified, "{state:?}");
     let held = state.vehicle.expect("the read-back");
-    let bits: Vec<u32> = held.items.iter().map(|p| p.z.to_bits()).collect();
+    let bits: Vec<u32> = held.items.iter().map(|p| p.z_m.to_bits()).collect();
     assert_eq!(bits, [0x40A0_0000, 0x4248_0000, 0x4120_0001, 0x41F6_E979]);
-    let wanted: Vec<(i32, i32, f32)> = items.iter().map(|p| (p.lat_e7, p.lon_e7, p.z)).collect();
+    let wanted: Vec<(i32, i32, f32)> = items.iter().map(|p| (p.lat_e7, p.lon_e7, p.z_m)).collect();
     assert_eq!(held.plan_id, plan_id(&wanted));
 }
 
-/// The simulator models none of the five flight commands yet (contract section 10: it answers UNSUPPORTED), so
-/// each must exit non-zero with the vehicle's word and never print `accepted`.
 #[test]
 fn a_flight_command_the_vehicle_does_not_take_exits_1_and_is_never_accepted() {
     let rig = Rig::start();

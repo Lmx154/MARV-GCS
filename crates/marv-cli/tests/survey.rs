@@ -1,7 +1,3 @@
-//! `marv-cli log survey`: synthetic logs written with the firmware's RCIN and GPS layouts (made-up positions in
-//! the open ocean), the command run as a process with its own `XDG_DATA_HOME`, the list read back by the crate's
-//! own `.waypoints` reader. Files only: no link, no vehicle.
-
 mod common;
 
 use std::path::PathBuf;
@@ -59,12 +55,12 @@ fn rcin(t_us: u64, c9: u16) -> Vec<u8> {
 fn gps_hdop(t_us: u64, status: u8, lat: f64, lon: f64, hdop: i16) -> Vec<u8> {
     let mut r = vec![0xA3, 0x95, GPS];
     r.extend(t_us.to_le_bytes());
-    r.push(0); // I
+    r.push(0);
     r.push(status);
-    r.extend(3_600_000u32.to_le_bytes()); // GMS: one hour into the week
-    r.extend(2400u16.to_le_bytes()); // GWk: the week of 2026-01-04
-    r.push(11); // NSats
-    r.extend(hdop.to_le_bytes()); // HDop, 0.01 units
+    r.extend(3_600_000u32.to_le_bytes());
+    r.extend(2400u16.to_le_bytes());
+    r.push(11);
+    r.extend(hdop.to_le_bytes());
     r.extend(((lat * 1e7).round() as i32).to_le_bytes());
     r.extend(((lon * 1e7).round() as i32).to_le_bytes());
     r.extend(1000i32.to_le_bytes());
@@ -73,8 +69,6 @@ fn gps_hdop(t_us: u64, status: u8, lat: f64, lon: f64, hdop: i16) -> Vec<u8> {
     r
 }
 
-/// A press: the channel high from `start_s` for `samples` RCIN samples (0.1 s apart), the fix status during it, and
-/// where the receiver was.
 struct Press {
     start_s: f64,
     samples: u32,
@@ -83,10 +77,8 @@ struct Press {
     lon: f64,
 }
 
-/// Where the receiver is when no press is on (not a survey point).
 const DECOY: (f64, f64) = (0.9000001, -22.0000001);
 
-/// The point of press `i` of a test: made up, in the open ocean, 0.001 degrees (about 111 m) apart.
 fn spot(i: usize) -> (f64, f64) {
     (0.4173529 + 0.001 * i as f64, -23.8641927 + 0.001 * i as f64)
 }
@@ -102,8 +94,6 @@ fn press(i: usize, start_s: f64, samples: u32, status: u8) -> Press {
     }
 }
 
-/// RCIN at 10 Hz and GPS at 5 Hz for `seconds`; channel 9 low (1000) except in the presses (2000); in the window
-/// of a press (0.3 s each side) the fixes are at its place with one wild fix among them.
 fn log(presses: &[Press], seconds: u64) -> Vec<u8> {
     log_hdop(presses, seconds, 120)
 }
@@ -135,7 +125,7 @@ fn log_hdop(presses: &[Press], seconds: u64, hdop: i16) -> Vec<u8> {
         }
     }
     for p in presses {
-        f.extend(gps_hdop(us(p.start_s) + 50_000, p.status, 3.5, 7.5, hdop)); // the wild fix
+        f.extend(gps_hdop(us(p.start_s) + 50_000, p.status, 3.5, 7.5, hdop));
     }
     f
 }
@@ -172,7 +162,7 @@ fn list(ran: &Ran, name: &str) -> Vec<gcs_mavlink::services::missions::MissionPo
     let text = std::fs::read_to_string(ran.store.join(format!("{name}.waypoints"))).expect("list");
     waypoints::parse(&text)
         .expect("the reader accepts the file")
-        .0
+        .points
 }
 
 fn e7(x: f64) -> i32 {
@@ -208,9 +198,8 @@ fn three_presses_give_three_points_at_the_medians() {
     for (i, p) in points.iter().enumerate() {
         let (lat, lon) = spot(i);
         assert_eq!((p.lat_e7, p.lon_e7), (e7(lat), e7(lon)), "point {i}");
-        assert_eq!(p.z, 5.0);
+        assert_eq!(p.z_m, 5.0);
     }
-    // press 1: 6 high samples (10.0 to 10.5 s), widened to 9.7 to 10.8 s: 6 receiver fixes and the wild one
     assert!(
         ran.out.contains("press 1: t 10.0 s, held 0.5 s, 7 fixes"),
         "{}",
@@ -220,7 +209,6 @@ fn three_presses_give_three_points_at_the_medians() {
     assert!(ran.out.contains("hdop 1.20 at most"), "{}", ran.out);
     assert!(ran.out.contains("first point"), "{}", ran.out);
     assert!(ran.out.contains("press 2:"), "{}", ran.out);
-    // 0.001 degrees of latitude and of longitude at 0.4 degrees north is about 157 m
     assert!(
         ran.out.contains("157.3 m from the previous point"),
         "{}",
@@ -250,7 +238,7 @@ fn a_press_without_a_3d_fix_is_skipped_and_reported() {
     let points = list(&ran, "field");
     assert_eq!(points.len(), 3);
     assert_eq!(points[2].lat_e7, e7(spot(3).0));
-    assert!(points.iter().all(|p| p.z == 7.5));
+    assert!(points.iter().all(|p| p.z_m == 7.5));
 }
 
 #[test]
@@ -268,7 +256,6 @@ fn a_one_sample_blip_is_not_a_press() {
 #[test]
 fn a_channel_that_never_moves_gives_no_file() {
     let dir = TempDir::new("survey-still");
-    // channel 9 moves only 300 raw units: under the 400 needed
     let mut bytes = header();
     for k in 0..100u64 {
         bytes.extend(rcin(k * 100_000, if k % 20 < 10 { 1000 } else { 1300 }));
@@ -281,7 +268,6 @@ fn a_channel_that_never_moves_gives_no_file() {
         ran.out
     );
     assert!(!ran.store.exists(), "no folder, no file");
-    // another channel of the same log never moves either
     let ran = survey(&dir, &bytes, "--name field --channel 3");
     assert!(ran.out.contains("channel 3 never moved"), "{}", ran.out);
 }
@@ -329,10 +315,9 @@ fn the_file_is_the_stations_format_and_reads_back() {
     let points = list(&ran, "field");
     assert_eq!(points.len(), 2);
     assert_eq!(
-        (points[1].lat_e7, points[1].lon_e7, points[1].z),
+        (points[1].lat_e7, points[1].lon_e7, points[1].z_m),
         (e7(lat1), e7(lon1), 12.0)
     );
-    // the same text the crate's own writer gives for the points it read
     assert_eq!(waypoints::to_wpl(&points, None), text);
 }
 
@@ -364,7 +349,6 @@ fn nothing_printed_has_a_coordinate() {
             assert!(!shown.contains(&text), "{text} is printed in {shown}");
         }
     }
-    // the default name: the date of the log's GPS week (2026-01-04) and the file's stem
     assert!(
         ran.out
             .contains("list \"survey-20260104-00000007\": 2 waypoints"),

@@ -5,14 +5,11 @@ use super::*;
 use crate::tlog::LogSink;
 use crate::{VehicleId, VehicleState};
 
-/// A writer the test can read back, and make fail.
 #[derive(Clone, Default)]
 struct Shared {
     bytes: Arc<Mutex<Vec<u8>>>,
     flushes: Arc<Mutex<u32>>,
-    /// Fail every write once this many bytes are in.
     fail_after: Option<usize>,
-    /// Fail every flush.
     fail_flush: bool,
 }
 
@@ -45,7 +42,6 @@ impl Write for Shared {
     }
 }
 
-/// The bytes of a made-up log: no two neighbouring frames alike.
 fn log_bytes(len: usize) -> Vec<u8> {
     (0..len)
         .map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8)
@@ -55,7 +51,6 @@ fn log_bytes(len: usize) -> Vec<u8> {
 struct Rig {
     service: Logs,
     state: VehicleState,
-    /// Every message sent, with the call's time in ms.
     log: Vec<(u64, Message)>,
     sink: Shared,
 }
@@ -116,7 +111,6 @@ impl Rig {
         self.call(now_ms, |s, cx| s.on_tick(cx));
     }
 
-    /// Ticks every 50 ms from `from` to `to` inclusive.
     fn tick_range(&mut self, from: u64, to: u64) {
         let mut t = from;
         while t <= to {
@@ -162,15 +156,12 @@ impl Rig {
         })
     }
 
-    /// One LOG_DATA of log `id` at `ofs`, with the bytes `data` has there (at most 90).
     fn frame(&mut self, id: u16, data: &[u8], ofs: u32, now_ms: u64) {
         let end = (ofs as usize + 90).min(data.len());
         let message = Self::data_frame(id, ofs, &data[ofs as usize..end]);
         self.deliver(1, message, now_ms);
     }
 
-    /// What the vehicle sends for a request of `count` bytes at `ofs` of `data`, in order, 90 bytes a
-    /// frame, all at `now_ms`; the frames at the offsets in `lose` do not arrive.
     fn serve(&mut self, id: u16, data: &[u8], ofs: u32, count: u32, lose: &[u32], now_ms: u64) {
         let end = (ofs as usize + count as usize).min(data.len());
         let mut at = ofs as usize;
@@ -185,13 +176,11 @@ impl Rig {
         }
     }
 
-    /// Serves the last LOG_REQUEST_DATA sent, whole.
     fn serve_last(&mut self, data: &[u8], lose: &[u32], now_ms: u64) {
         let (_, id, ofs, count) = *self.requests().last().expect("a request");
         self.serve(id, data, ofs, count, lose, now_ms);
     }
 
-    /// (time, id, ofs, count) of each LOG_REQUEST_DATA sent.
     fn requests(&self) -> Vec<(u64, u16, u32, u32)> {
         self.log
             .iter()
@@ -202,7 +191,6 @@ impl Rig {
             .collect()
     }
 
-    /// Times of the LOG_REQUEST_LIST sent.
     fn list_asks(&self) -> Vec<u64> {
         self.log
             .iter()
@@ -210,7 +198,6 @@ impl Rig {
             .collect()
     }
 
-    /// Times of the LOG_REQUEST_END sent.
     fn ends(&self) -> Vec<u64> {
         self.log
             .iter()
@@ -237,8 +224,6 @@ fn done_list(rig: &Rig) -> LogList {
 fn info(number: u16, size: u32) -> LogInfo {
     LogInfo { number, size }
 }
-
-// ---- listing
 
 #[test]
 fn a_listing_asks_for_all_logs_and_collects_one_entry_each() {
@@ -276,7 +261,6 @@ fn a_listing_asks_for_all_logs_and_collects_one_entry_each() {
             last_log_num: 7
         }
     );
-    // Nothing more is asked once it is complete, however long it takes.
     rig.tick_range(150, 5000);
     assert_eq!(rig.list_asks(), vec![100]);
 }
@@ -316,12 +300,10 @@ fn a_lost_entry_is_asked_for_again_after_a_second_of_quiet() {
     rig.list(0);
     rig.entry(3, 3, 9, 100, 10);
     rig.entry(9, 3, 9, 300, 15);
-    // The entry of log 5 was lost. 1 s after the last new entry the list is asked for again.
     rig.tick_range(50, 1010);
     assert_eq!(rig.list_asks(), vec![0]);
     rig.tick(1015);
     assert_eq!(rig.list_asks(), vec![0, 1015]);
-    // The vehicle sends them all again: the ones held are not counted twice.
     rig.entry(3, 3, 9, 100, 1020);
     rig.entry(5, 3, 9, 200, 1025);
     assert_eq!(
@@ -391,11 +373,9 @@ fn an_entry_from_another_system_or_one_nobody_asked_for_changes_nothing() {
     ));
 }
 
-// ---- download
-
 #[test]
 fn a_clean_download_is_one_window_and_the_bytes_in_order() {
-    let data = log_bytes(1000); // 11 frames and 10 bytes: not a multiple of 90
+    let data = log_bytes(1000);
     let mut rig = Rig::new();
     rig.get(5, 1000, 200);
     assert_eq!(rig.state.logs.downloads, 1);
@@ -414,7 +394,6 @@ fn a_clean_download_is_one_window_and_the_bytes_in_order() {
     );
     assert_eq!(download.ended, Some(Duration::from_millis(250)));
     assert_eq!(rig.sink.flushes(), 1);
-    // Done: nothing is sent, now or later, no END either.
     rig.tick_range(300, 8000);
     assert_eq!(rig.requests().len(), 1);
     assert!(rig.ends().is_empty());
@@ -428,9 +407,9 @@ fn progress_follows_the_bytes_handed_on() {
     rig.frame(5, &data, 0, 10);
     assert_eq!(rig.download().done, 90);
     rig.frame(5, &data, 90, 11);
-    rig.frame(5, &data, 270, 12); // out of order: not counted yet
+    rig.frame(5, &data, 270, 12);
     assert_eq!(rig.download().done, 180);
-    rig.frame(5, &data, 180, 13); // fills the gap: the held one follows
+    rig.frame(5, &data, 180, 13);
     assert_eq!(rig.download().done, 360);
     assert_eq!(rig.download().status, DownloadStatus::Running);
 }
@@ -454,7 +433,6 @@ fn a_log_of_several_windows_is_asked_for_window_by_window() {
     rig.get(9, size as u32, 0);
     assert_eq!(rig.requests(), vec![(0, 9, 0, WINDOW_BYTES)]);
     rig.serve_last(&data, &[], 640);
-    // The window is complete: the next one is asked for at once.
     assert_eq!(rig.requests().len(), 2);
     assert_eq!(rig.requests()[1], (640, 9, WINDOW_BYTES, WINDOW_BYTES));
     rig.serve_last(&data, &[], 1280);
@@ -473,12 +451,10 @@ fn a_frame_lost_in_the_middle_of_a_window_is_asked_for_after_a_second() {
     rig.serve_last(&data, &[900], 100);
     assert_eq!(rig.download().done, 900);
     assert_eq!(rig.sink.bytes(), data[..900]);
-    // 1 s without the first missing byte moving, counted from the last time it moved.
     rig.tick_range(150, 1050);
     assert_eq!(rig.requests().len(), 1);
     rig.tick(1100);
     assert_eq!(rig.requests(), vec![(0, 5, 0, 5000), (1100, 5, 900, 4100)]);
-    // The vehicle sends from the first missing offset; what was held beyond it is not needed twice.
     rig.serve_last(&data, &[], 1150);
     assert_eq!(rig.status(), DownloadStatus::Done);
     assert_eq!(rig.sink.bytes(), data);
@@ -529,24 +505,19 @@ fn duplicates_out_of_order_frames_and_strangers_are_tolerated() {
     let garbage = [0xEEu8; 90];
     let mut rig = Rig::new();
     rig.get(5, size as u32, 0);
-    // The first frames, in reverse order, each twice.
     for ofs in [270, 180, 90, 0] {
         rig.frame(5, &data, ofs, 10);
         rig.frame(5, &data, ofs, 11);
     }
     assert_eq!(rig.download().done, 360);
-    // A frame of another log at an offset that is wanted, and one at the end of the window and past it.
     rig.deliver(1, Rig::data_frame(6, 360, &garbage), 12);
     rig.deliver(1, Rig::data_frame(5, WINDOW_BYTES, &garbage), 12);
     rig.deliver(1, Rig::data_frame(5, WINDOW_BYTES + 90, &garbage), 12);
     assert_eq!(rig.download().done, 360);
-    // The end marker (count 0) of the log completes nothing.
     rig.deliver(1, Rig::data_frame(5, 360, &[]), 13);
     assert_eq!(rig.download().done, 360);
-    // A frame from another system.
     rig.deliver(2, Rig::data_frame(5, 360, &garbage), 13);
     assert_eq!(rig.download().done, 360);
-    // The rest of the window.
     rig.serve(5, &data, 360, WINDOW_BYTES - 360, &[], 20);
     assert_eq!(rig.requests().len(), 2);
     rig.serve_last(&data, &[], 30);
@@ -560,8 +531,6 @@ fn a_frame_that_overlaps_what_is_in_adds_only_its_new_part() {
     let mut rig = Rig::new();
     rig.get(5, 500, 0);
     rig.frame(5, &data, 0, 1);
-    // Offsets that do not fall on the frame grid: 60..150, then 120..210 (30 bytes are old), then
-    // one beyond that is held and joined later.
     rig.deliver(1, Rig::data_frame(5, 90, &data[90..150]), 2);
     rig.deliver(1, Rig::data_frame(5, 120, &data[120..210]), 3);
     assert_eq!(rig.download().done, 210);
@@ -592,8 +561,6 @@ fn a_log_that_grew_after_the_listing_ends_at_the_size_it_was_started_with() {
     let mut rig = Rig::new();
     rig.get(5, listed as u32, 0);
     assert_eq!(rig.requests(), vec![(0, 5, 0, 1000)]);
-    // The vehicle's last frame of the window carries 90 bytes, 80 of them past the size, and it goes
-    // on with frames beyond the window.
     rig.serve(5, &data, 0, 1500, &[], 50);
     assert_eq!(rig.status(), DownloadStatus::Done);
     assert_eq!(rig.sink.bytes(), data[..listed]);
@@ -622,7 +589,6 @@ fn a_silent_vehicle_ends_after_five_fruitless_retries_with_the_distinct_error() 
         DownloadStatus::Failed(DownloadError::Stalled { offset: 0 })
     );
     assert_eq!(rig.download().ended, Some(Duration::from_millis(6000)));
-    // It tells the vehicle to stop, once.
     assert_eq!(rig.ends(), vec![6000]);
 }
 
@@ -640,7 +606,6 @@ fn a_closed_link_ends_a_running_download_at_once_with_the_bytes_so_far() {
     );
     assert_eq!(rig.download().ended, Some(Duration::from_millis(30)));
     assert_eq!(rig.download().done, 180);
-    // Nothing more is asked for: the transfer is over.
     rig.tick_range(50, 10_000);
     assert_eq!(rig.requests().len(), 1);
 }
@@ -659,8 +624,6 @@ fn a_closed_link_leaves_a_finished_or_absent_download_alone() {
 
 #[test]
 fn a_log_that_does_not_exist_is_the_same_error_and_an_end_marker_does_not_finish_it() {
-    // The vehicle answers a request for a log it does not have with nothing at all. A log that is
-    // shorter than listed answers with the zero-count marker: that does not complete it either.
     let data = log_bytes(180);
     let mut rig = Rig::new();
     rig.get(77, 5000, 0);
@@ -681,8 +644,6 @@ fn progress_resets_the_retries() {
     let data = log_bytes(5000);
     let mut rig = Rig::new();
     rig.get(5, 5000, 0);
-    // Eight rounds in which the vehicle sends one more frame each time and then goes quiet: more
-    // re-requests than the five, none of them of the same offset.
     let mut base = 0;
     for round in 0..8u32 {
         rig.frame(5, &data, round * 90, base + 10);
@@ -693,7 +654,6 @@ fn progress_resets_the_retries() {
     assert_eq!(rig.download().done, 8 * 90);
     assert!(rig.requests().len() >= 9, "one retry in each round");
     assert_eq!(rig.requests().last().map(|r| r.2), Some(8 * 90));
-    // Then silence: five more retries of that offset and it ends.
     rig.tick_range(base + 50, base + 8000);
     assert_eq!(
         rig.status(),
@@ -706,7 +666,6 @@ fn bytes_that_arrive_beyond_a_gap_do_not_count_as_progress() {
     let data = log_bytes(5000);
     let mut rig = Rig::new();
     rig.get(5, 5000, 0);
-    // Frame 0 is lost every time, the rest arrives every time.
     let mut t = 0;
     for _ in 0..6 {
         rig.serve_last(&data, &[0], t + 100);
@@ -734,7 +693,6 @@ fn a_cancel_tells_the_vehicle_to_stop_and_later_frames_are_ignored() {
     assert_eq!(rig.download().done, 90);
     assert_eq!(rig.sink.bytes(), data[..90]);
     assert_eq!(rig.requests().len(), 1);
-    // A second cancel has nothing to cancel.
     rig.command(Command::CancelLogDownload, 9000);
     assert_eq!(rig.ends(), vec![20]);
 }
@@ -825,12 +783,9 @@ fn a_final_flush_that_fails_ends_the_download_and_stops_the_vehicle() {
     assert_eq!(rig.ends().len(), 1);
 }
 
-// The fast mode (crate::rawdl): the service against a vehicle played by hand.
-
 use crate::dialect::{COMMAND_ACK_DATA, MavCmd};
 use crate::rawdl::{OP_EXIT, OP_READ, PIECE, REPLY_MAGIC, REQUEST_LEN, crc32};
 
-/// A reply as the vehicle frames it.
 fn raw_reply(op: u8, status: u8, id: u16, offset: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = REPLY_MAGIC.to_vec();
     out.push(op);
@@ -844,7 +799,6 @@ fn raw_reply(op: u8, status: u8, id: u16, offset: u32, payload: &[u8]) -> Vec<u8
     out
 }
 
-/// (op, id, offset, length) of each request in raw bytes the service wrote.
 fn raw_requests(bytes: &[u8]) -> Vec<(u8, u16, u32, u32)> {
     assert_eq!(bytes.len() % REQUEST_LEN, 0, "whole requests only");
     bytes
@@ -871,7 +825,6 @@ impl Rig {
         self.command(Command::DownloadLogFast { number, size, sink }, now_ms);
     }
 
-    /// The lane and the raw bytes written since the last call.
     fn lane(&mut self) -> (Lane, Vec<u8>) {
         let mut out = Vec::new();
         let lane = self
@@ -904,7 +857,6 @@ impl Rig {
     }
 }
 
-/// Serves every READ in `asked` from `data` in replies of at most 7680 bytes, all in one piece of bytes.
 fn serve_raw(id: u16, data: &[u8], asked: &[(u8, u16, u32, u32)]) -> Vec<u8> {
     let mut out = Vec::new();
     for &(op, rid, offset, length) in asked {
@@ -950,7 +902,6 @@ fn a_fast_download_reads_in_pipelined_pieces_exits_and_ends_at_the_exit_reply() 
             (OP_READ, 9, 2 * PIECE, PIECE)
         ]
     );
-    // The first piece arrives with MAVLink noise in front: the fourth request follows.
     let mut stream = b"\xFD\x10 a heartbeat tail".to_vec();
     stream.extend(serve_raw(9, &data, &first[..1]));
     rig.raw(&stream, 100);
@@ -962,14 +913,12 @@ fn a_fast_download_reads_in_pipelined_pieces_exits_and_ends_at_the_exit_reply() 
     let (_, bytes) = rig.lane();
     let more = raw_requests(&bytes);
     assert_eq!(more, vec![(OP_READ, 9, 3 * PIECE, 1234)]);
-    // The rest, in pieces that cut replies anywhere.
     let rest = serve_raw(9, &data, &[first[1], first[2], more[0]]);
     for (i, piece) in rest.chunks(1000).enumerate() {
         rig.raw(piece, 200 + i as u64 / 100);
     }
     assert_eq!(rig.sink.bytes(), data);
     assert!(rig.sink.flushes() >= 1);
-    // Every byte is in; the EXIT is out and the download still runs until its reply.
     let (lane, bytes) = rig.lane();
     assert_eq!(lane, Lane::Raw);
     assert_eq!(raw_requests(&bytes), vec![(OP_EXIT, 0, 0, 0)]);
@@ -981,7 +930,6 @@ fn a_fast_download_reads_in_pipelined_pieces_exits_and_ends_at_the_exit_reply() 
     assert_eq!(rig.lane(), (Lane::Mavlink, Vec::new()));
     assert!(rig.requests().is_empty(), "no LOG_REQUEST_DATA");
     assert_eq!(rig.state.logs.fallback, None);
-    // A new download is accepted again.
     rig.get(2, 10, 800);
     assert_eq!(rig.state.logs.mode, DownloadMode::Mavlink);
     assert_eq!(rig.requests().len(), 1);
@@ -1009,7 +957,6 @@ fn a_refusal_or_no_answer_falls_back_to_mavlink_with_the_reason() {
         rig.get_fast(3, 500, 0);
         let at = match answer {
             Some(result) => {
-                // IN_PROGRESS is not an answer yet; another command's ACK is not this one's.
                 rig.ack(
                     MavCmd::MAV_CMD_USER_2,
                     MavResult::MAV_RESULT_IN_PROGRESS,
@@ -1032,7 +979,6 @@ fn a_refusal_or_no_answer_falls_back_to_mavlink_with_the_reason() {
         assert_eq!(rig.state.logs.fallback.as_deref(), Some(why));
         let (lane, bytes) = rig.lane();
         assert_eq!(lane, Lane::Mavlink, "{why}");
-        // After silence the EXIT goes out in case the vehicle entered late.
         let expected = if answer.is_none() {
             vec![(OP_EXIT, 0, 0, 0)]
         } else {
@@ -1085,7 +1031,6 @@ fn cancel_while_reading_sends_exit_and_ends_cancelled_at_the_exit_reply() {
         (Lane::Raw, vec![(OP_EXIT, 0, 0, 0)])
     );
     assert!(rig.ends().is_empty(), "no LOG_REQUEST_END on a raw link");
-    // Replies still in flight are passed over; the EXIT reply ends it.
     let mut tail = stream[8000..].to_vec();
     tail.extend(raw_reply(OP_EXIT, 0, 0, 0, &[]));
     rig.raw(&tail, 40);
@@ -1109,7 +1054,6 @@ fn cancel_before_the_answer_ends_at_once_and_exits_in_case() {
         (lane, raw_requests(&bytes)),
         (Lane::Mavlink, vec![(OP_EXIT, 0, 0, 0)])
     );
-    // A late ACCEPTED changes nothing.
     rig.ack(MavCmd::MAV_CMD_USER_2, MavResult::MAV_RESULT_ACCEPTED, 20);
     assert_eq!(rig.lane(), (Lane::Mavlink, Vec::new()));
     assert_eq!(rig.status(), DownloadStatus::Cancelled);
@@ -1173,7 +1117,6 @@ fn a_refused_read_a_corrupt_reply_and_silence_fail_the_download_after_exit() {
             DownloadStatus::Running,
             "{name}: until the EXIT ends"
         );
-        // No EXIT reply: back on MAVLink after EXIT_WAIT from the EXIT.
         let exit_at = if name == "silence" { 3010 } else { 50 };
         rig.tick_range(exit_at + 50, exit_at + 2950);
         assert_eq!(rig.lane().0, Lane::Raw, "{name}");

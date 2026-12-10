@@ -1,5 +1,3 @@
-//! The window: connection bar, tab row, selected view, session and screenshot plumbing.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,7 +15,6 @@ use crate::status;
 use crate::theme;
 use crate::views::{self, View, ViewCtx};
 
-/// While a session exists the window repaints at least this often, so ages keep moving.
 const REPAINT_EVERY: Duration = Duration::from_millis(250);
 
 pub struct App {
@@ -25,17 +22,13 @@ pub struct App {
     views: Vec<Box<dyn View>>,
     selected: usize,
     session: Option<Session>,
-    /// The role of the session, from its link; `Operate` while there is none.
     access: Access,
-    /// When the session was started: the session time is measured from here.
     session_started: Instant,
     no_session_state: VehicleState,
     screenshot: Option<Screenshot>,
     log_dir: PathBuf,
     auto_log: bool,
-    /// The session replays a log: nothing is recorded.
     replaying: bool,
-    /// The monitoring session of the Sensors tab's bar.
     sessions: sessions::Manager,
 }
 
@@ -44,7 +37,6 @@ impl App {
         Self::with_context(&cc.egui_ctx, cli, outcome)
     }
 
-    /// As [`App::new`], from the egui context alone (the tests have no window).
     pub fn with_context(ctx: &egui::Context, cli: Cli, outcome: Outcome) -> Self {
         theme::apply(ctx);
         let sessions = sessions::Manager::new(ctx, &cli.log_dir);
@@ -56,9 +48,9 @@ impl App {
             access: Access::Operate,
             session_started: Instant::now(),
             no_session_state: VehicleState::default(),
-            screenshot: cli.screenshot.map(|path| {
-                Screenshot::new(path, Duration::from_secs_f64(cli.after_secs), outcome)
-            }),
+            screenshot: cli
+                .screenshot
+                .map(|path| Screenshot::new(path, Duration::from_secs_f64(cli.after_s), outcome)),
             log_dir: cli.log_dir,
             auto_log: !cli.no_log,
             replaying: false,
@@ -78,13 +70,10 @@ impl App {
         app
     }
 
-    /// Replace how sessions are written (a test holds the export up with it).
     pub fn set_exporter(&mut self, exporter: sessions::Exporter) {
         self.sessions.set_exporter(exporter);
     }
 
-    /// Drop the link session. A monitoring session running on it ends first: the recording is closed
-    /// (dropping joins the session thread) and the export starts.
     fn retire_session(&mut self) {
         let Some(session) = self.session.take() else {
             return;
@@ -94,7 +83,6 @@ impl App {
         self.sessions.session_gone();
     }
 
-    /// Why a monitoring session cannot start now, or `None`.
     fn session_blocked(&self) -> Option<String> {
         if self.session.is_none() {
             Some(status::NOT_CONNECTED.to_owned())
@@ -127,7 +115,6 @@ impl App {
         }
     }
 
-    /// A session started or ended: every view drops what belonged to the previous one.
     fn session_changed(&mut self, ctx: &egui::Context) {
         logfile::set_replaying(ctx, self.replaying);
         for view in &mut self.views {
@@ -178,7 +165,6 @@ impl App {
         }
     }
 
-    /// Record the session to a new file; on failure the reason goes to the Log view.
     fn start_recording(&mut self, ctx: &egui::Context) {
         let Some(session) = &self.session else {
             return;
@@ -197,7 +183,6 @@ impl App {
         }
     }
 
-    /// One frame: lock the state once, draw, release it, then act on what the user asked for.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if let Some(screenshot) = &mut self.screenshot {
@@ -253,8 +238,8 @@ impl App {
                     });
                 });
             egui::Panel::left("hud")
-                .default_size(views::hud::PANEL_DEFAULT_WIDTH)
-                .size_range(views::hud::PANEL_MIN_WIDTH..=views::hud::PANEL_MAX_WIDTH)
+                .default_size(views::hud::PANEL_DEFAULT_WIDTH_MEAS)
+                .size_range(views::hud::PANEL_MIN_WIDTH_MEAS..=views::hud::PANEL_MAX_WIDTH_MEAS)
                 .resizable(true)
                 .frame(
                     egui::Frame::new()
@@ -326,8 +311,6 @@ impl eframe::App for App {
         self.frame(ui);
     }
 
-    /// The window closes: a session that runs is ended and written before the process goes. This waits for
-    /// the exports (the window is gone, nothing waits on the screen); a failure goes to stderr.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.retire_session();
         self.sessions.finish();

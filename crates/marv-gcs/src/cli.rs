@@ -1,5 +1,3 @@
-//! Command line: hand-written options.
-
 use std::path::PathBuf;
 
 use gcs_mavlink::tlog::ReplaySpeed;
@@ -23,25 +21,20 @@ pub const USAGE: &str = "usage: marv-gcs [--connect <endpoint>] [--log-dir <dir>
   --after <seconds>         seconds from the start to the picture (default 3)
   --help                    print this text";
 
-/// Directory for the automatic recordings when `--log-dir` is not given.
 pub const DEFAULT_LOG_DIR: &str = "logs";
 
-/// Seconds from the start to the screenshot when `--after` is not given.
-pub const DEFAULT_AFTER_SECS: f64 = 3.0;
+pub const DEFAULT_AFTER_S: f64 = 3.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cli {
     pub connect: Option<Endpoint>,
-    /// A log to replay at start (`--connect tlog:` / `tlogfast:`); excludes `connect`.
     pub replay: Option<(PathBuf, ReplaySpeed)>,
     pub log_dir: PathBuf,
     pub no_log: bool,
-    /// Position in the view registry of the tab shown at start (`--view`).
     pub view: Option<usize>,
-    /// A DataFlash `.BIN` log to open in the Log tab's review section (`--review`).
     pub review: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
-    pub after_secs: f64,
+    pub after_s: f64,
 }
 
 impl Default for Cli {
@@ -54,7 +47,7 @@ impl Default for Cli {
             view: None,
             review: None,
             screenshot: None,
-            after_secs: DEFAULT_AFTER_SECS,
+            after_s: DEFAULT_AFTER_S,
         }
     }
 }
@@ -65,7 +58,6 @@ pub enum Parsed {
     Help,
 }
 
-/// Parse the arguments after the program name. The error text is one line, without the usage.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut args = args.into_iter();
     let mut cli = Cli::default();
@@ -89,7 +81,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             "--screenshot" => cli.screenshot = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--after" => {
                 let value = value(&mut args, &arg)?;
-                cli.after_secs = match value.parse::<f64>() {
+                cli.after_s = match value.parse::<f64>() {
                     Ok(s) if s.is_finite() && s >= 0.0 => s,
                     _ => return Err(format!("invalid --after {value:?}: expected seconds >= 0")),
                 };
@@ -103,7 +95,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     Ok(Parsed::Run(cli))
 }
 
-/// The position of the view whose tab title is `name`, in any case.
 fn parse_view(name: &str) -> Result<usize, String> {
     let titles: Vec<&'static str> = views::all().iter().map(|view| view.name()).collect();
     titles
@@ -118,7 +109,6 @@ fn parse_view(name: &str) -> Result<usize, String> {
         })
 }
 
-/// `tlog:PATH` and `tlogfast:PATH`; `None` for anything else.
 fn parse_replay(value: &str) -> Result<Option<(PathBuf, ReplaySpeed)>, String> {
     let (speed, path) = if let Some(path) = value.strip_prefix("tlog:") {
         (ReplaySpeed::RealTime, path)
@@ -150,7 +140,7 @@ mod tests {
     #[test]
     fn no_arguments_gives_defaults() {
         assert_eq!(parse_strs(&[]), Ok(Parsed::Run(Cli::default())));
-        assert_eq!(Cli::default().after_secs, 3.0);
+        assert_eq!(Cli::default().after_s, 3.0);
     }
 
     #[test]
@@ -170,7 +160,7 @@ mod tests {
                     addr: "127.0.0.1:5760".into()
                 }),
                 screenshot: Some(PathBuf::from("/tmp/a.png")),
-                after_secs: 1.5,
+                after_s: 1.5,
                 ..Cli::default()
             }))
         );
@@ -304,7 +294,7 @@ mod tests {
         assert_eq!(
             parse_strs(&["--after", "0"]),
             Ok(Parsed::Run(Cli {
-                after_secs: 0.0,
+                after_s: 0.0,
                 ..Cli::default()
             }))
         );

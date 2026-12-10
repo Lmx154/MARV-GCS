@@ -1,9 +1,3 @@
-//! The side panel: a flight instrument at the top left of the window, on every tab, and the vehicle's
-//! status sections under it ([`super::sidebar`]). It shows what the vehicle sends and computes nothing:
-//! ATTITUDE (roll, pitch, yaw) for the horizon and the heading, GPS_RAW_INT for ground speed, altitude and
-//! course over ground. Only units are converted. It draws from the state and sends nothing, so it takes no
-//! command list. The drawing is a square as wide as the panel; every length in it is a share of its side.
-
 use std::time::Duration;
 
 use eframe::egui::{
@@ -16,47 +10,30 @@ use gcs_mavlink::{LinkStatus, VehicleState};
 use super::sidebar;
 use crate::status::GREY;
 
-/// The side panel's width when the window opens, and the range the user can drag it in (logical px).
-pub const PANEL_DEFAULT_WIDTH: f32 = 320.0;
-pub const PANEL_MIN_WIDTH: f32 = 240.0;
-pub const PANEL_MAX_WIDTH: f32 = 480.0;
-/// The side the lengths below were drawn for; a drawing of side `s` scales them by `s / DESIGN_SIDE`.
+pub const PANEL_DEFAULT_WIDTH_MEAS: f32 = 320.0;
+pub const PANEL_MIN_WIDTH_MEAS: f32 = 240.0;
+pub const PANEL_MAX_WIDTH_MEAS: f32 = 480.0;
 const DESIGN_SIDE: f32 = 240.0;
-/// An ATTITUDE older than this is not shown.
 pub(super) const ATTITUDE_STALE: Duration = Duration::from_secs(2);
-/// A GPS_RAW_INT older than this is not shown.
 pub(super) const GPS_STALE: Duration = Duration::from_secs(3);
-/// GPS_RAW_INT `vel` and `cog` when unknown.
 const UNKNOWN_U16: f64 = 65_535.0;
-/// GPS_RAW_INT `satellites_visible` when unknown.
 const UNKNOWN_SATELLITES: f64 = 255.0;
-/// The heading strip shows this many degrees on each side of the heading.
 const HEADING_SPAN: f32 = 45.0;
-/// Height of the heading strip, at [`DESIGN_SIDE`].
 const STRIP_HEIGHT: f32 = 22.0;
-/// The roll arc covers -60 to +60 degrees.
 const ARC_LIMIT: f32 = 60.0;
 const ARC_TICKS: [f32; 5] = [10.0, 20.0, 30.0, 45.0, 60.0];
 
-/// What the latest ATTITUDE says, in the message's units (rad).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Attitude {
-    /// Positive: right wing down.
-    pub roll: f64,
-    /// Positive: nose up.
-    pub pitch: f64,
-    /// 0 to 2 pi or -pi to pi, as sent; north is 0.
-    pub yaw: f64,
+    pub roll_rad: f64,
+    pub pitch_rad: f64,
+    pub yaw_rad: f64,
 }
 
-/// The fresh values, in the units the vehicle sends.
 pub(super) struct Data {
     pub(super) attitude: Option<Attitude>,
-    /// m/s.
     speed: Option<f64>,
-    /// m, above mean sea level, from GPS_RAW_INT.
     altitude: Option<f64>,
-    /// Degrees.
     course: Option<f64>,
     pub(super) fix: Option<String>,
     pub(super) satellites: Option<u32>,
@@ -76,70 +53,61 @@ pub(super) fn fresh<'a>(
 pub(super) fn data(store: &MessageStore, now: Option<Duration>) -> Data {
     let attitude = fresh(store, "ATTITUDE", now, ATTITUDE_STALE).and_then(|e| {
         Some(Attitude {
-            roll: e.number("roll")?,
-            pitch: e.number("pitch")?,
-            yaw: e.number("yaw")?,
+            roll_rad: e.number_meas("roll")?,
+            pitch_rad: e.number_meas("pitch")?,
+            yaw_rad: e.number_meas("yaw")?,
         })
     });
     let gps = fresh(store, "GPS_RAW_INT", now, GPS_STALE);
     let known = |field: &str| {
-        gps?.number(field)
+        gps?.number_meas(field)
             .filter(|v| *v != UNKNOWN_U16 && v.is_finite())
     };
     Data {
         attitude,
         speed: known("vel").map(|v| v / 100.0),
         altitude: gps
-            .and_then(|g| g.number("alt"))
+            .and_then(|g| g.number_meas("alt"))
             .filter(|v| v.is_finite())
             .map(|v| v / 1000.0),
         course: known("cog").map(|v| v / 100.0),
         fix: gps.and_then(|g| match g.text("fix_type") {
             Some(text) => Some(fix_text(text)),
-            None => g.number("fix_type").map(|n| format!("{n}")),
+            None => g.number_meas("fix_type").map(|n| format!("{n}")),
         }),
         satellites: gps
-            .and_then(|g| g.number("satellites_visible"))
+            .and_then(|g| g.number_meas("satellites_visible"))
             .filter(|v| *v != UNKNOWN_SATELLITES)
             .map(|v| v as u32),
     }
 }
 
-/// `GPS_FIX_TYPE_3D_FIX` as `3D FIX`.
 fn fix_text(name: &str) -> String {
     name.strip_prefix("GPS_FIX_TYPE_")
         .unwrap_or(name)
         .replace('_', " ")
 }
 
-/// A value with one decimal and no "-0.0".
-pub(super) fn one_decimal(v: f64) -> String {
-    format!("{:.1}", (v * 10.0).round() / 10.0 + 0.0)
+pub(super) fn one_decimal(v_meas: f64) -> String {
+    format!("{:.1}", (v_meas * 10.0).round() / 10.0 + 0.0)
 }
 
-/// Degrees in 0 to 359.
-pub(super) fn heading_deg(yaw: f64) -> u32 {
-    (yaw.to_degrees().round().rem_euclid(360.0) as u32) % 360
+pub(super) fn heading_deg(yaw_rad: f64) -> u32 {
+    (yaw_rad.to_degrees().round().rem_euclid(360.0) as u32) % 360
 }
 
-/// The two end points of the horizon line in `rect`, the line the sky and the ground meet at. The
-/// aircraft is fixed at the centre; the scale is [`px_per_deg`]. The line is rotated by `roll` and
-/// shifted by `pitch` along the direction toward the ground, `(sin roll, cos roll)` on a screen whose
-/// y axis points down: right wing down (roll > 0) lifts the right end, nose up (pitch > 0) lowers the
-/// line. The ends are one side length from the line's centre, which covers the square.
-pub fn horizon_line(rect: Rect, roll: f32, pitch: f32) -> [Pos2; 2] {
+pub fn horizon_line(rect: Rect, roll_rad: f32, pitch_rad: f32) -> [Pos2; 2] {
     let side = rect.width();
-    let along = vec2(roll.cos(), -roll.sin());
-    let centre = rect.center() + ground_direction(roll) * (px_per_deg(side) * pitch.to_degrees());
+    let along = vec2(roll_rad.cos(), -roll_rad.sin());
+    let centre =
+        rect.center() + ground_direction(roll_rad) * (px_per_deg(side) * pitch_rad.to_degrees());
     [centre - along * side, centre + along * side]
 }
 
-/// Unit vector toward the ground on the screen.
 fn ground_direction(roll: f32) -> Vec2 {
     vec2(roll.sin(), roll.cos())
 }
 
-/// Pixels per degree of pitch: the square shows 80 degrees.
 fn px_per_deg(side: f32) -> f32 {
     side / 80.0
 }
@@ -174,11 +142,8 @@ impl Colours {
     }
 }
 
-/// The accessible name of the drawing.
 pub const DRAWING_NAME: &str = "HUD drawing";
 
-/// A label inside `area`, over the drawing. It does not move the layout's cursor (`Ui::put` would, and the
-/// lines under the drawing would start inside it).
 fn place(ui: &mut egui::Ui, area: Rect, label: Label) {
     ui.new_child(egui::UiBuilder::new().max_rect(area).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
@@ -186,23 +151,19 @@ fn place(ui: &mut egui::Ui, area: Rect, label: Label) {
     .add(label);
 }
 
-/// The scale of a drawing of side `side` against [`DESIGN_SIDE`].
 fn scale(side: f32) -> f32 {
     side / DESIGN_SIDE
 }
 
-/// The side panel: the drawing, the numbers under it, then the status sections, scrolling when they
-/// do not fit.
 pub fn ui(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>) {
-    let max_side = ui.available_height() * MAX_HEIGHT_SHARE;
+    let max_side = ui.available_height() * MAX_HEIGHT_SHARE_FRAC;
     egui::ScrollArea::vertical()
         .id_salt("side_panel")
         .auto_shrink([false, false])
         .show(ui, |ui| instrument(ui, state, now, max_side));
 }
 
-/// The drawing takes at most this share of the panel's height, so the sections under it stay in view.
-pub const MAX_HEIGHT_SHARE: f32 = 0.4;
+pub const MAX_HEIGHT_SHARE_FRAC: f32 = 0.4;
 
 fn instrument(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>, max_side: f32) {
     let connected = now.is_some() && state.link.status == LinkStatus::Connected;
@@ -219,7 +180,6 @@ fn instrument(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>, ma
         .inner;
     response.widget_info(|| WidgetInfo::labeled(Role::Image, true, DRAWING_NAME));
     let painter = ui.painter_at(rect);
-    // Without an attitude the level horizon is grey, so it cannot be read as a real "level".
     let grey = Colours::grey();
     let horizon = if data.attitude.is_some() {
         &colours
@@ -232,7 +192,7 @@ fn instrument(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>, ma
         &painter,
         rect,
         &colours,
-        data.attitude.map(|a| a.yaw),
+        data.attitude.map(|a| a.yaw_rad),
         data.course,
     );
     draw_aircraft(&painter, rect, &colours);
@@ -268,33 +228,31 @@ fn instrument(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>, ma
             ui,
             format!(
                 "Roll {}°",
-                a.map_or("--".into(), |a| one_decimal(a.roll.to_degrees()))
+                a.map_or("--".into(), |a| one_decimal(a.roll_rad.to_degrees()))
             ),
         );
         text(
             ui,
             format!(
                 "Pitch {}°",
-                a.map_or("--".into(), |a| one_decimal(a.pitch.to_degrees()))
+                a.map_or("--".into(), |a| one_decimal(a.pitch_rad.to_degrees()))
             ),
         );
         text(
             ui,
             format!(
                 "Heading {}",
-                a.map_or("--".into(), |a| format!("{}°", heading_deg(a.yaw)))
+                a.map_or("--".into(), |a| format!("{}°", heading_deg(a.yaw_rad)))
             ),
         );
     });
     sidebar::ui(ui, state, now);
 }
 
-/// A font size of `design` points at scale `k`, never below 8.
 fn font(design: f32, k: f32) -> f32 {
     (design * k).max(8.0)
 }
 
-/// A line width of `design` px at scale `k`, never below 1.
 fn width(design: f32, k: f32) -> f32 {
     (design * k).max(1.0)
 }
@@ -306,7 +264,7 @@ pub(super) fn draw_horizon(
     attitude: Option<Attitude>,
 ) {
     let (roll, pitch) = attitude.map_or((0.0, 0.0), |a| {
-        (a.roll as f32, (a.pitch as f32).clamp(-1.57, 1.57))
+        (a.roll_rad as f32, (a.pitch_rad as f32).clamp(-1.57, 1.57))
     });
     let [a, b] = horizon_line(rect, roll, pitch);
     let down = ground_direction(roll);
@@ -358,7 +316,6 @@ pub(super) fn draw_horizon(
     }
 }
 
-/// The point on a circle of radius `r` around `centre`, `degrees` clockwise from straight up.
 fn on_circle(centre: Pos2, r: f32, degrees: f32) -> Pos2 {
     let rad = degrees.to_radians();
     centre + vec2(rad.sin(), -rad.cos()) * r
@@ -387,8 +344,7 @@ fn draw_arc(painter: &egui::Painter, rect: Rect, colours: &Colours, attitude: Op
         );
     }
     if let Some(attitude) = attitude {
-        // The world's vertical turns the other way from the roll: right wing down, the pointer goes left.
-        let at = (-(attitude.roll.to_degrees() as f32)).clamp(-ARC_LIMIT, ARC_LIMIT);
+        let at = (-(attitude.roll_rad.to_degrees() as f32)).clamp(-ARC_LIMIT, ARC_LIMIT);
         painter.add(Shape::convex_polygon(
             vec![
                 on_circle(centre, radius + k, at),
@@ -401,7 +357,6 @@ fn draw_arc(painter: &egui::Painter, rect: Rect, colours: &Colours, attitude: Op
     }
 }
 
-/// The signed angle from `from` to `to` in degrees, -180 to 180.
 fn wrap_180(degrees: f32) -> f32 {
     (degrees + 180.0).rem_euclid(360.0) - 180.0
 }
@@ -575,14 +530,6 @@ mod tests {
         );
     }
 
-    /// The square is 240 px, its centre (120, 120), the scale 240 / 80 = 3 px per degree, and the line's
-    /// ends are 240 px from its centre along `(cos roll, -sin roll)`.
-    ///
-    /// - roll 0, pitch 0: centre (120, 120), along (1, 0): ends (-120, 120) and (360, 120).
-    /// - roll 30, pitch 0: along (0.8660, -0.5), 240 along is (207.846, -120): ends (-87.846, 240) and
-    ///   (327.846, 0). The right end is higher (smaller y): right wing down lifts the right end.
-    /// - roll 0, pitch 10: the line moves 10 * 3 = 30 px toward the ground (down): centre (120, 150),
-    ///   ends (-120, 150) and (360, 150). Nose up lowers the horizon.
     #[test]
     fn horizon_line_for_level_rolled_and_pitched() {
         let [a, b] = horizon_line(rect(), 0.0, 0.0);

@@ -1,5 +1,3 @@
-//! Headless tests of the Messages and Sensors views with a hand-built message store.
-
 use std::time::Duration;
 
 use eframe::egui;
@@ -21,7 +19,7 @@ fn view(name: &str) -> Box<dyn View> {
 fn number(name: &str, value: f64) -> Field {
     Field {
         name: name.into(),
-        value: FieldValue::Number(value),
+        value: FieldValue::Number { value_meas: value },
     }
 }
 
@@ -38,7 +36,7 @@ fn entry(name: &str, label: &str, rate_hz: f32, fields: Vec<Field>) -> MessageEn
 
 fn series(points: impl IntoIterator<Item = [f64; 2]>) -> Series {
     Series {
-        points: points.into_iter().collect(),
+        points_meas: points.into_iter().collect(),
     }
 }
 
@@ -113,7 +111,6 @@ fn filled_store() -> MessageStore {
 
 fn run_view(name: &str, state: &VehicleState, now: Option<Duration>) -> Harness<'static> {
     let mut view = view(name);
-    // The state must outlive the harness closure; clone it into the closure.
     let state = state.clone();
     let mut harness = Harness::new_ui(move |ui| {
         let mut commands = Vec::new();

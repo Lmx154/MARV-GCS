@@ -1,5 +1,3 @@
-//! The connection bar: transport choice, inputs, Connect / Disconnect, status and the last error.
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -18,11 +16,9 @@ enum Transport {
     LogFile,
 }
 
-/// What the user asked for with the buttons; the app carries it out.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Connect(Endpoint),
-    /// Replay a `.tlog`; nothing is recorded.
     Replay(PathBuf, ReplaySpeed),
     Disconnect,
 }
@@ -37,7 +33,6 @@ pub struct Bar {
     udp_addr: String,
     log_path: String,
     replay_speed: ReplaySpeed,
-    /// Shown in red until the next attempt.
     pub error: Option<String>,
 }
 
@@ -59,7 +54,6 @@ impl Default for Bar {
 }
 
 impl Bar {
-    /// Show an endpoint (from the command line) in the inputs.
     pub fn set_endpoint(&mut self, endpoint: &Endpoint) {
         match endpoint {
             Endpoint::Serial { path, baud } => {
@@ -84,14 +78,12 @@ impl Bar {
         }
     }
 
-    /// Show a log file to replay (from the command line) in the inputs.
     pub fn set_replay(&mut self, path: &Path, speed: ReplaySpeed) {
         self.transport = Transport::LogFile;
         self.log_path = path.display().to_string();
         self.replay_speed = speed;
     }
 
-    /// What the inputs describe.
     fn action(&self) -> Result<Action, String> {
         match self.transport {
             Transport::LogFile => {
@@ -105,7 +97,6 @@ impl Bar {
         }
     }
 
-    /// The endpoint the inputs describe (serial, TCP or UDP).
     fn endpoint(&self) -> Result<Endpoint, String> {
         match self.transport {
             Transport::LogFile => Err("no endpoint for a log file".to_string()),
@@ -141,14 +132,12 @@ impl Bar {
         }
     }
 
-    /// Ports offered in the combo box: USB only unless "all ports" is ticked.
     fn shown_ports(&self) -> impl Iterator<Item = &PortInfo> {
         self.ports
             .iter()
             .filter(|p| self.all_ports || p.usb.is_some())
     }
 
-    /// Draw the bar. `connected` is true while a session exists.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -266,7 +255,6 @@ impl Bar {
     }
 }
 
-/// A one-line label at most `width` wide: longer text ends in an ellipsis and is the hover text.
 fn truncated(ui: &mut egui::Ui, width: f32, text: &str, colour: Color32) {
     ui.scope(|ui| {
         ui.set_max_width(width.max(0.0));
@@ -275,7 +263,6 @@ fn truncated(ui: &mut egui::Ui, width: f32, text: &str, colour: Color32) {
     });
 }
 
-/// `<path> — <product> (<vid>:<pid>)`, the path alone for a port that is not USB.
 pub fn port_label(port: &PortInfo) -> String {
     match &port.usb {
         None => port.path.clone(),
@@ -303,10 +290,8 @@ pub fn take_request(ctx: &egui::Context) -> Option<Action> {
         .map(Action::Connect)
 }
 
-/// A log-file replay has no vehicle to configure.
 pub const REPLAY_ACCESS: Access = Access::Operate;
 
-/// Open a `.tlog` and start a session that replays it.
 pub fn start_replay(
     path: &Path,
     speed: ReplaySpeed,

@@ -1,9 +1,7 @@
-//! The flight report, on synthetic logs built here: no real log, no real position anywhere.
-
 use std::io::Cursor;
 
-use crate::flight_report::{GRAVITY, flight_report_of};
-use crate::tests::{V, fmt_record, int, record};
+use crate::flight_report::{GRAVITY_MPS2, flight_report_of};
+use crate::reader_tests::{V, fmt_record, int, record};
 use crate::{
     Control, FlightReport, IntervalKind, MotorFitResult, PolesSource, Reader, ReportInputs,
     VibrationState, flight_report_with,
@@ -26,8 +24,6 @@ const STEP: i64 = 10_000;
 const BIN: i64 = 500_000;
 const T0: i64 = 2_000_000;
 const END1: i64 = T0 + 16 * BIN + 250_000;
-/// The first window's bins by target r (kf x sum of speed^2 over mass x g): the ground, a run-up to r = 0.8,
-/// the flight (bins 4..=14, with bins just under 1.0 inside it), the ground.
 const R_PROFILE: [(usize, f64); 11] = [
     (4, 1.6),
     (5, 1.5),
@@ -48,23 +44,20 @@ const END2: i64 = 13_250_000;
 const LOG_END: i64 = 14_000_000;
 
 const MASS: f64 = 1.2;
-/// The thrust constant the report is told; the log's own is different (see `K_TRUE`).
 const KF: f64 = 2.8e-5;
 const POLES: f64 = 12.0;
 const GPS_LAT: i64 = 123_456_789;
 const GPS_LNG: i64 = -987_654_321;
 
-/// The motor's line speed = a + b x level, rad/s.
 fn line(m: usize) -> (f64, f64) {
     (-40.0 + 5.0 * m as f64, 0.7 + 0.02 * m as f64)
 }
 
-/// The level of every motor that gives `r` with the given kf.
 fn level_for_r(r: f64) -> i64 {
     let (mut lo, mut hi) = (100.0, 3000.0);
     for _ in 0..60 {
         let mid = (lo + hi) / 2.0;
-        if KF * sum_sq(mid) / (MASS * GRAVITY) < r {
+        if KF * sum_sq(mid) / (MASS * GRAVITY_MPS2) < r {
             lo = mid;
         } else {
             hi = mid;
@@ -73,8 +66,6 @@ fn level_for_r(r: f64) -> i64 {
     lo.round() as i64
 }
 
-/// The level of bin `idx` of the first window: 0 and 1 ground, 2 a run-up to r = 0.4, 3 to r = 0.8, then the
-/// flight, then the ground.
 fn bin_level(idx: usize) -> i64 {
     match idx {
         2 => level_for_r(0.4),
@@ -84,7 +75,6 @@ fn bin_level(idx: usize) -> i64 {
     }
 }
 
-/// The level of every motor at `t` (armed).
 fn level_at(t: i64) -> i64 {
     if !(T0..END1).contains(&t) {
         return 100;
@@ -197,7 +187,6 @@ fn synth(o: &Opts) -> Vec<u8> {
         ));
     }
     if o.gps {
-        // Far later than everything else: a reader that touched it would move the end of the log.
         f.extend(gps(140, 900_000_000));
         f.extend(gps(141, 901_000_000));
     }
@@ -206,8 +195,7 @@ fn synth(o: &Opts) -> Vec<u8> {
         let on = armed(t);
         let level = if on { level_at(t) } else { 0 };
         let l = level as u16 as i64;
-        // 100 Hz, one IMU that counts and a second that must be ignored.
-        for (inst, az) in [(0, GRAVITY), (1, 50.0)] {
+        for (inst, az) in [(0, GRAVITY_MPS2), (1, 50.0)] {
             f.extend(record(
                 142,
                 IMU,
@@ -257,8 +245,6 @@ fn synth(o: &Opts) -> Vec<u8> {
                 f.extend(record(131, ESC, &v));
             }
             let hover = on && (T0 + 4 * BIN..T0 + 15 * BIN).contains(&t);
-            // Saturation: 3 records in the first flight bin, 5 in the fifth, 4 in the last (dropped from
-            // the flight), 2 on the ground.
             let rel = t - T0;
             let sat = (hover && (0..60_000).contains(&(rel - 4 * BIN)))
                 || (hover && (0..100_000).contains(&(rel - 8 * BIN)))
@@ -313,7 +299,6 @@ fn synth(o: &Opts) -> Vec<u8> {
                 BAT,
                 &[int(t), int(0), V::Float(volt), V::Float(curr)],
             ));
-            // A second battery instance that must be ignored.
             f.extend(record(
                 135,
                 BAT,
@@ -361,9 +346,9 @@ fn synth(o: &Opts) -> Vec<u8> {
 
 fn inputs() -> ReportInputs {
     ReportInputs {
-        mass_kg: MASS,
-        kf: KF,
-        poles: Some(POLES),
+        mass_kg_meas: MASS,
+        kf_n_per_rads2: KF,
+        poles_count: Some(POLES),
         accel_lpf_hz: Vec::new(),
     }
 }
@@ -387,7 +372,6 @@ fn within(got: f64, want: f64, fraction: f64) {
     );
 }
 
-/// Sum over the motors of the squared speed at `level`.
 fn sum_sq(level: f64) -> f64 {
     (0..4)
         .map(|m| {
@@ -397,7 +381,6 @@ fn sum_sq(level: f64) -> f64 {
         .sum()
 }
 
-/// The levels of the flight's bins that count (the last of the run is dropped).
 fn flight_levels() -> Vec<f64> {
     (FLIGHT_FIRST_BIN..FLIGHT_LAST_BIN)
         .map(|i| bin_level(i) as f64)
@@ -415,40 +398,37 @@ fn windows_flight_fit_and_constant() {
         (w.start_us, w.end_us, w.open_at_end),
         (T0 as u64, END1 as u64, false)
     );
-    // One flight: the bins just under r = 1 do not split it, the run-up to r = 0.8 is not in it.
     assert_eq!(w.flights.len(), 1);
     let s = &w.flights[0];
     assert_eq!(s.start_us, (T0 + 4 * BIN) as u64);
     assert_eq!(s.end_us, (T0 + 14 * BIN) as u64);
     assert_eq!(s.bins, 10);
-    // The second window is armed and never airborne.
     let w2 = &r.windows[1];
     assert_eq!((w2.start_us, w2.end_us), (T2 as u64, END2 as u64));
     assert!(w2.flights.is_empty());
 
-    let mg = MASS * GRAVITY;
+    let mg = MASS * GRAVITY_MPS2;
     let levels = flight_levels();
     let mean_ssq = levels.iter().map(|l| sum_sq(*l)).sum::<f64>() / 10.0;
-    within(s.speed_sq_sum, mean_ssq, 0.01);
+    within(s.speed_sq_sum_meas2, mean_ssq, 0.01);
     within(s.thrust_ratio, KF * mean_ssq / mg, 0.01);
-    within(s.stick_mean.unwrap(), 0.55, 1e-6);
+    within(s.stick_mean_norm.unwrap(), 0.55, 1e-6);
     within(s.collective_n.unwrap(), 11.0, 1e-6);
-    within(s.collective_fraction.unwrap(), 11.0 / mg, 1e-6);
+    within(s.collective_frac.unwrap(), 11.0 / mg, 1e-6);
     for m in 0..4 {
         let (a, b) = line(m);
         let rpm =
             levels.iter().map(|l| a + b * l).sum::<f64>() / 10.0 * 60.0 / std::f64::consts::TAU;
-        within(s.rpm[m], rpm, 0.001);
+        within(s.rpm_meas[m], rpm, 0.001);
     }
-    assert_eq!(s.volts_min, Some(14.5));
-    assert_eq!(s.amps_max, Some(30.0));
-    let amps = s.amps_mean.unwrap();
+    assert_eq!(s.volts_min_v, Some(14.5));
+    assert_eq!(s.amps_max_a, Some(30.0));
+    let amps = s.amps_mean_a.unwrap();
     assert!(amps > 24.9 && amps < 26.0, "{amps}");
-    within(s.torque[0].unwrap(), 0.1, 1e-5);
-    within(s.torque[1].unwrap(), -0.2, 1e-5);
-    within(s.torque[2].unwrap(), 0.05, 1e-5);
+    within(s.torque_nm[0].unwrap(), 0.1, 1e-5);
+    within(s.torque_nm[1].unwrap(), -0.2, 1e-5);
+    within(s.torque_nm[2].unwrap(), 0.05, 1e-5);
 
-    // The motor identification: the run-up, the flight and its last bin, 13 bins; the idle out.
     let all_levels: Vec<f64> = (2..=FLIGHT_LAST_BIN).map(|i| bin_level(i) as f64).collect();
     let (lo, hi) = (
         all_levels.iter().copied().fold(f64::INFINITY, f64::min),
@@ -460,33 +440,31 @@ fn windows_flight_fit_and_constant() {
             panic!("motor {m}: {fit:?}")
         };
         let (a, b) = line(m);
-        within(f.a, a, 0.01);
-        within(f.b, b, 0.01);
+        within(f.a_rads, a, 0.01);
+        within(f.b_rads_per_meas, b, 0.01);
         assert_eq!(f.bins, 13);
-        assert_eq!((f.level_min, f.level_max), (lo, hi));
-        assert_eq!(f.idle_level, 100.0);
+        assert_eq!((f.level_min_meas, f.level_max_meas), (lo, hi));
+        assert_eq!(f.idle_level_meas, 100.0);
         assert!(!f.ill_conditioned);
-        assert!(f.rms_residual < 0.05, "{}", f.rms_residual);
-        let v = f.mean_volts.unwrap();
+        assert!(f.rms_residual_rads < 0.05, "{}", f.rms_residual_rads);
+        let v = f.mean_volts_v.unwrap();
         assert!(v > 14.9 && v <= 16.0, "{v}");
     }
-    // The pooled fit has the points of the four motors; their lines differ, so it fits worse.
     let MotorFitResult::Fit(p) = r.identification.pooled.as_ref().unwrap() else {
         panic!("no pooled fit")
     };
     assert_eq!(p.bins, 52);
-    assert!(!p.ill_conditioned && p.rms_residual > 1.0, "{p:?}");
+    assert!(!p.ill_conditioned && p.rms_residual_rads > 1.0, "{p:?}");
 
     let k = r.identification.thrust.as_ref().unwrap();
-    within(k.k1, mg / mean_ssq, 0.01);
-    within(k.k2.unwrap(), mg / mean_ssq, 0.01);
-    assert_eq!(k.k2, Some(k.k1));
+    within(k.k1_n_per_rads2, mg / mean_ssq, 0.01);
+    within(k.k2_n_per_rads2.unwrap(), mg / mean_ssq, 0.01);
+    assert_eq!(k.k2_n_per_rads2, Some(k.k1_n_per_rads2));
     assert_eq!((k.flights_round1, k.bounds_moved), (1, false));
-    assert_eq!(k.per_flight.len(), 1);
-    within(k.per_flight[0], k.k2.unwrap(), 1e-9);
-    assert_eq!(k.flights_min, k.flights_max);
-    // The constant of the log is not the one the report was told.
-    assert!((k.k1 - KF).abs() / KF > 0.001);
+    assert_eq!(k.per_flight_n_per_rads2.len(), 1);
+    within(k.per_flight_n_per_rads2[0], k.k2_n_per_rads2.unwrap(), 1e-9);
+    assert_eq!(k.flights_min_n_per_rads2, k.flights_max_n_per_rads2);
+    assert!((k.k1_n_per_rads2 - KF).abs() / KF > 0.001);
     assert_eq!(r.vibration.state, VibrationState::Done);
 }
 
@@ -497,14 +475,11 @@ fn health_counts() {
     assert_eq!(h.dropped_dsf, Some(2));
     assert_eq!(h.least_free_fds, Some(4000));
     assert_eq!(h.least_free_dsf, Some(100));
-    // Spacing of NAV inside an armed window only: the long gaps are disarmed.
     assert_eq!(h.max_nav_gap_us, Some(60_000));
-    // 3 in the first flight bin and 5 in the fifth; 4 in the dropped last bin and 2 on the ground do not count.
     assert_eq!(h.saturated_airborne, 8);
     for m in 0..4 {
-        assert_eq!(h.esc_temp_max[m], Some(50.0 + m as f64));
+        assert_eq!(h.esc_temp_max_c[m], Some(50.0 + m as f64));
     }
-    // The second battery instance (3.0 V) is not the one reported.
     assert_eq!(h.battery_min_v, Some(14.5));
 }
 
@@ -513,13 +488,15 @@ fn poles_from_argument_parameter_or_nothing() {
     let mut i = inputs();
     let r = report(&full(), &i);
     assert_eq!(
-        (r.poles, r.poles_source),
+        (r.poles_count, r.poles_source),
         (Some(POLES), PolesSource::Argument)
     );
-    i.poles = None;
-    // No pole count anywhere: no default; what needs the rotor speed is not computed, the rest is.
+    i.poles_count = None;
     let r = report(&full(), &i);
-    assert_eq!((r.poles, r.poles_source), (None, PolesSource::Missing));
+    assert_eq!(
+        (r.poles_count, r.poles_source),
+        (None, PolesSource::Missing)
+    );
     assert_eq!(r.windows.len(), 2);
     assert!(r.windows.iter().all(|w| w.flights.is_empty()));
     assert!(r.identification.motors.is_none() && r.identification.pooled.is_none());
@@ -534,17 +511,14 @@ fn poles_from_argument_parameter_or_nothing() {
     };
     let r = report(&o, &i);
     assert_eq!(
-        (r.poles, r.poles_source),
+        (r.poles_count, r.poles_source),
         (Some(POLES), PolesSource::Parameter)
     );
     assert_eq!(r.windows[0].flights.len(), 1);
-    // An argument wins over the parameter.
-    i.poles = Some(POLES + 2.0);
+    i.poles_count = Some(POLES + 2.0);
     assert_eq!(report(&o, &i).poles_source, PolesSource::Argument);
 }
 
-/// A NAV and then the MOT of the same step, as the firmware writes them (the other records of a step are
-/// left out).
 fn step(f: &mut Vec<u8>, t: i64, armed: bool) {
     let mut nav = vec![int(t)];
     nav.extend((0..7).map(|_| V::Float(0.0)));
@@ -559,7 +533,6 @@ fn step(f: &mut Vec<u8>, t: i64, armed: bool) {
 #[test]
 fn the_nav_spacing_across_an_arm_or_disarm_edge_is_not_counted() {
     let mut f = header(&full());
-    // Disarmed: every 8th step, 10 ms; armed: every step, 1.25 ms; two windows.
     let mut t = 0;
     while t < 90_000 {
         step(&mut f, t, false);
@@ -590,7 +563,6 @@ fn a_position_record_is_never_read() {
         &inputs(),
     );
     let without = report(&full(), &inputs());
-    // Not even its time: the log's end is the same.
     assert_eq!(with.last_time_us, without.last_time_us);
     let mut with_file = with.clone();
     with_file.bytes = without.bytes;
@@ -618,7 +590,7 @@ fn a_log_without_esc_reports_what_it_can() {
     assert_eq!(r.windows.len(), 2);
     assert!(r.windows.iter().all(|w| w.flights.is_empty()));
     assert!(r.identification.motors.is_none() && r.identification.thrust.is_none());
-    assert_eq!(r.health.esc_temp_max, [None; 4]);
+    assert_eq!(r.health.esc_temp_max_c, [None; 4]);
     assert_eq!(r.health.battery_min_v, Some(14.5));
     assert_eq!(r.health.dropped_fds, Some(7));
 }
@@ -659,15 +631,15 @@ fn an_empty_log_and_bad_inputs() {
     assert_eq!(r.present, Default::default());
     for bad in [
         ReportInputs {
-            mass_kg: 0.0,
+            mass_kg_meas: 0.0,
             ..inputs()
         },
         ReportInputs {
-            kf: f64::NAN,
+            kf_n_per_rads2: f64::NAN,
             ..inputs()
         },
         ReportInputs {
-            poles: Some(-1.0),
+            poles_count: Some(-1.0),
             ..inputs()
         },
     ] {
@@ -678,7 +650,6 @@ fn an_empty_log_and_bad_inputs() {
 
 #[test]
 fn a_pass_can_be_cancelled() {
-    // Progress is reported every 256 KiB: pad the log past one report.
     let mut file = synth(&full());
     let filler = record(
         130,
@@ -705,8 +676,6 @@ fn a_pass_can_be_cancelled() {
     assert!(r.is_none());
 }
 
-/// A log armed from its first record whose bin `i` holds every motor at `levels[i]`, with the IMU every
-/// `imu_us`: `gyro_x` and `acc_z` (functions of the time in s) plus a little noise on every axis.
 fn plain_log(
     levels: &[i64],
     imu_us: i64,
@@ -760,16 +729,14 @@ fn plain_log(
     f
 }
 
-/// A tiny kf: no bin is ever a flight, so every interval is a ground run.
 fn ground_inputs(lpf: &[f64]) -> ReportInputs {
     ReportInputs {
-        kf: 1e-9,
+        kf_n_per_rads2: 1e-9,
         accel_lpf_hz: lpf.to_vec(),
         ..inputs()
     }
 }
 
-/// The lowest and highest rotor frequency (Hz) of the four motors at `level`.
 fn rotor_hz(level: f64) -> (f64, f64) {
     let hz: Vec<f64> = (0..4)
         .map(|m| {
@@ -783,7 +750,6 @@ fn rotor_hz(level: f64) -> (f64, f64) {
     )
 }
 
-/// Two idle bins, then 22 bins at `level`.
 fn run_levels(level: i64) -> Vec<i64> {
     let mut v = vec![100, 100];
     v.extend(std::iter::repeat_n(level, 22));
@@ -807,28 +773,31 @@ fn a_sine_on_gyro_x_is_the_top_peak_with_its_frequency_and_amplitude() {
         &run_levels(300),
         1000,
         |t| amp * (std::f64::consts::TAU * f0 * t).sin(),
-        |_| GRAVITY,
+        |_| GRAVITY_MPS2,
     );
     let v = ground_run(log, &ground_inputs(&[]));
     let rate = v.rate_hz.unwrap();
     within(rate, 1000.0, 1e-9);
     assert!(!v.too_slow);
-    within(v.gyro_std[0], amp / 2f64.sqrt(), 0.02);
-    assert!(v.gyro_std[1] < 0.05 && v.accel_std[2] < 0.05 && v.accel_mag_std < 0.05);
+    within(v.gyro_std_rads[0], amp / 2f64.sqrt(), 0.02);
+    assert!(v.gyro_std_rads[1] < 0.05 && v.accel_std_mps2[2] < 0.05 && v.accel_mag_std_mps2 < 0.05);
     let sp = v.spectra.as_ref().expect("spectra");
     assert!(sp.segments > 15);
     let peak = &sp.axes[0].peaks[0];
-    assert!((peak.hz - f0).abs() <= rate / 1024.0, "{}", peak.hz);
-    within(peak.rms, amp / 2f64.sqrt(), 0.05);
+    assert!(
+        (peak.freq_hz - f0).abs() <= rate / 1024.0,
+        "{}",
+        peak.freq_hz
+    );
+    within(peak.rms_meas, amp / 2f64.sqrt(), 0.05);
     assert_eq!(sp.axes[0].peaks.len(), 3);
-    // The rotor band is far from the sine: little of the variance of gyro X is in it.
-    let (lo, hi) = v.rotor_hz.unwrap();
+    let [lo, hi] = v.rotor_hz.unwrap();
     let (elo, ehi) = rotor_hz(300.0);
     within(lo, elo, 1e-3);
     within(hi, ehi, 1e-3);
     let band = sp.bands.as_ref().unwrap();
     assert!(!band[0].folded && !band[1].folded);
-    assert!(sp.axes[0].band_share.unwrap()[0] < 0.1);
+    assert!(sp.axes[0].band_share_frac.unwrap()[0] < 0.1);
 }
 
 #[test]
@@ -839,28 +808,26 @@ fn a_sine_at_the_rotor_frequency_is_in_the_rotor_band() {
         &run_levels(300),
         1000,
         |t| 1.5 * (std::f64::consts::TAU * f0 * t).sin(),
-        |_| GRAVITY,
+        |_| GRAVITY_MPS2,
     );
     let v = ground_run(log, &ground_inputs(&[]));
     let sp = v.spectra.unwrap();
-    let share = sp.axes[0].band_share.unwrap();
+    let share = sp.axes[0].band_share_frac.unwrap();
     assert!(share[0] > 0.9, "{share:?}");
     assert!(share[1] < 0.1, "{share:?}");
-    // Gyro Y is noise: not concentrated in the band.
-    assert!(sp.axes[1].band_share.unwrap()[0] < 0.5);
+    assert!(sp.axes[1].band_share_frac.unwrap()[0] < 0.5);
 }
 
 #[test]
 fn a_doubled_band_above_half_the_rate_is_folded() {
-    // Rotors near 130 Hz sampled at 400 Hz: twice the band is above 200 Hz and is seen folded.
     let level = 1180.0;
     let (elo, ehi) = rotor_hz(level);
-    let f_true = elo + ehi; // twice the middle of the band
+    let f_true = elo + ehi;
     let log = plain_log(
         &run_levels(level as i64),
         2500,
         |t| 1.5 * (std::f64::consts::TAU * f_true * t).sin(),
-        |_| GRAVITY,
+        |_| GRAVITY_MPS2,
     );
     let v = ground_run(log, &ground_inputs(&[]));
     within(v.rate_hz.unwrap(), 400.0, 1e-9);
@@ -868,37 +835,38 @@ fn a_doubled_band_above_half_the_rate_is_folded() {
     let sp = v.spectra.unwrap();
     let bands = sp.bands.as_ref().unwrap();
     assert!(bands[1].folded && bands[1].hi_hz > 200.0);
-    // |f - fs x round(f / fs)| of the ends of the doubled band.
     let fold = |f: f64| (f - 400.0 * (f / 400.0).round()).abs();
     within(bands[1].shown_lo_hz, fold(bands[1].lo_hz), 1e-9);
     within(bands[1].shown_hi_hz, fold(bands[1].hi_hz), 1e-9);
-    assert!(sp.axes[0].band_share.unwrap()[1] > 0.9);
-    // The sine shows at its alias.
+    assert!(sp.axes[0].band_share_frac.unwrap()[1] > 0.9);
     let alias = fold(f_true);
-    assert!((sp.axes[0].peaks[0].hz - alias).abs() <= 400.0 / 1024.0);
+    assert!((sp.axes[0].peaks[0].freq_hz - alias).abs() <= 400.0 / 1024.0);
 }
 
 #[test]
 fn the_one_g_window_before_and_after_a_low_pass() {
     let tau = std::f64::consts::TAU;
-    // 1 g plus a sine of half a g at 30 Hz: the magnitude leaves 0.9..1.1 g most of the time.
     let log = plain_log(
         &run_levels(300),
         1000,
         |_| 0.0,
-        |t| GRAVITY * (1.0 + 0.5 * (tau * 30.0 * t).sin()),
+        |t| GRAVITY_MPS2 * (1.0 + 0.5 * (tau * 30.0 * t).sin()),
     );
     let v = ground_run(log.clone(), &ground_inputs(&[1.0, 200.0]));
     let g = v.one_g.unwrap();
-    assert!(g.raw > 0.05 && g.raw < 0.3, "{}", g.raw);
+    assert!(g.raw_frac > 0.05 && g.raw_frac < 0.3, "{}", g.raw_frac);
     assert_eq!(g.filtered.len(), 2);
-    assert_eq!(g.filtered[0], (1.0, 1.0));
-    // A cut-off far above the sine lets it through: nearly the raw share.
-    assert!((g.filtered[1].1 - g.raw).abs() < 0.1, "{g:?}");
-    // No cut-off given: only the raw share.
+    assert_eq!(
+        g.filtered[0],
+        crate::FilteredShare {
+            cutoff_hz: 1.0,
+            share_frac: 1.0
+        }
+    );
+    assert!((g.filtered[1].share_frac - g.raw_frac).abs() < 0.1, "{g:?}");
     let none = ground_run(log, &ground_inputs(&[])).one_g.unwrap();
     assert!(none.filtered.is_empty());
-    assert_eq!(none.raw, g.raw);
+    assert_eq!(none.raw_frac, g.raw_frac);
 }
 
 #[test]
@@ -910,9 +878,8 @@ fn an_imu_at_100_hz_is_too_slow_for_spectra_and_the_rest_is_reported() {
     assert_eq!((v[0].window, v[0].number), (0, 1));
     within(v[0].rate_hz.unwrap(), 100.0, 1e-9);
     assert!(v[0].too_slow && v[0].spectra.is_none());
-    // The second IMU (50 m/s^2) is ignored; the first is a constant 1 g.
-    assert_eq!(v[0].one_g.as_ref().unwrap().raw, 1.0);
-    assert!(v[0].accel_mag_std < 1e-6);
+    assert_eq!(v[0].one_g.as_ref().unwrap().raw_frac, 1.0);
+    assert!(v[0].accel_mag_std_mps2 < 1e-6);
     assert_eq!(v[0].samples, 500);
 }
 
@@ -920,7 +887,7 @@ fn an_imu_at_100_hz_is_too_slow_for_spectra_and_the_rest_is_reported() {
 fn a_narrow_level_range_is_marked_ill_conditioned() {
     let levels = [100, 100, 500, 502, 504, 506, 508, 510, 512, 514];
     let r = flight_report_of(
-        Cursor::new(plain_log(&levels, 10_000, |_| 0.0, |_| GRAVITY)),
+        Cursor::new(plain_log(&levels, 10_000, |_| 0.0, |_| GRAVITY_MPS2)),
         None,
         &ground_inputs(&[]),
     )
@@ -942,7 +909,6 @@ fn a_narrow_level_range_is_marked_ill_conditioned() {
 
 #[test]
 fn a_hover_a_few_per_cent_under_the_given_kf_is_one_flight_from_its_first_bin() {
-    // Every hover bin lies between 0.90 and 0.99 by the given kf (which is about 6 % high).
     let rs = [
         0.92, 0.90, 0.95, 0.99, 0.93, 0.96, 0.91, 0.97, 0.94, 0.98, 0.95,
     ];
@@ -950,21 +916,20 @@ fn a_hover_a_few_per_cent_under_the_given_kf_is_one_flight_from_its_first_bin() 
     levels.extend(rs.iter().map(|r| level_for_r(*r)));
     levels.extend([100, 100]);
     let r = flight_report_of(
-        Cursor::new(plain_log(&levels, 10_000, |_| 0.0, |_| GRAVITY)),
+        Cursor::new(plain_log(&levels, 10_000, |_| 0.0, |_| GRAVITY_MPS2)),
         None,
         &inputs(),
     )
     .unwrap();
     assert_eq!(r.windows[0].flights.len(), 1, "{:?}", r.windows[0].flights);
     let f = &r.windows[0].flights[0];
-    // From the first hover bin (bin 3); the last bin is dropped.
     assert_eq!(f.start_us, (3 * BIN) as u64);
     assert_eq!(f.end_us, (3 * BIN + 10 * BIN) as u64);
-    let mg = MASS * GRAVITY;
+    let mg = MASS * GRAVITY_MPS2;
     let truth = mg / (levels[3..13].iter().map(|l| sum_sq(*l as f64)).sum::<f64>() / 10.0);
     let t = r.identification.thrust.as_ref().unwrap();
-    within(t.k2.unwrap(), truth, 0.01);
-    assert!(r.largest_r.unwrap() > 0.98);
+    within(t.k2_n_per_rads2.unwrap(), truth, 0.01);
+    assert!(r.largest_r_ratio.unwrap() > 0.98);
 }
 
 #[test]
@@ -986,20 +951,17 @@ fn a_run_up_that_peaks_at_80_per_cent_is_not_a_flight() {
         100,
     ];
     let r = flight_report_of(
-        Cursor::new(plain_log(&levels, 10_000, |_| 0.0, |_| GRAVITY)),
+        Cursor::new(plain_log(&levels, 10_000, |_| 0.0, |_| GRAVITY_MPS2)),
         None,
         &inputs(),
     )
     .unwrap();
     assert!(r.windows[0].flights.is_empty());
     assert!(r.identification.thrust.is_none());
-    let largest = r.largest_r.unwrap();
+    let largest = r.largest_r_ratio.unwrap();
     assert!((largest - 0.8).abs() < 0.01, "{largest}");
 }
 
-// ---- tracking ----
-
-/// The attitude quaternion [w, x, y, z] of roll, pitch, yaw in degrees (ZYX, body to NED).
 fn quat(roll: f64, pitch: f64, yaw: f64) -> [f64; 4] {
     let [r, p, y] = [roll, pitch, yaw].map(|d| d.to_radians() / 2.0);
     [
@@ -1010,8 +972,6 @@ fn quat(roll: f64, pitch: f64, yaw: f64) -> [f64; 4] {
     ]
 }
 
-/// What the log holds at one 10 ms step: the setpoint kind, setpoint and estimate (roll, pitch, yaw in degrees)
-/// and the body rates GX, GY (rad/s).
 #[derive(Clone, Copy)]
 struct Track {
     kind: i64,
@@ -1029,7 +989,6 @@ fn on_track(sp: [f64; 3], est: [f64; 3]) -> Track {
     }
 }
 
-/// The flight of `track_levels`: from 1.5 s to 6.5 s.
 const FL_START: i64 = 3 * BIN;
 const FL_END: i64 = 13 * BIN;
 
@@ -1040,7 +999,6 @@ fn track_levels() -> Vec<i64> {
     levels
 }
 
-/// The steps (every 10 ms) of a log with one flight, and what it holds at each, `None`: no NAV and SETP.
 fn track_steps(f: impl Fn(i64) -> Option<Track>) -> Vec<(i64, Track)> {
     let end = track_levels().len() as i64 * BIN;
     (0..=end)
@@ -1049,8 +1007,6 @@ fn track_steps(f: impl Fn(i64) -> Option<Track>) -> Vec<(i64, Track)> {
         .collect()
 }
 
-/// A log armed from its first record with the flight of `track_levels`; `NAV` and `SETP` at the given steps
-/// (every 10 ms), written in the firmware's order, `NAV`, `SETP`, `MOT`; without `SETP` when `setp` is false.
 fn track_log(steps: &[(i64, Track)], setp: bool) -> Vec<u8> {
     let levels = track_levels();
     let mut f = Vec::new();
@@ -1166,16 +1122,16 @@ fn a_constant_offset_gives_that_mean_rms_and_largest_error_on_every_axis() {
             .map(|(_, s)| s.sp[a])
             .collect();
         near_deg(
-            axes[a].setpoint_min,
+            axes[a].setpoint_min_deg,
             vals.iter().copied().fold(f64::INFINITY, f64::min),
         );
         near_deg(
-            axes[a].setpoint_max,
+            axes[a].setpoint_max_deg,
             vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         );
-        near_deg(axes[a].mean_error, offset[a]);
-        near_deg(axes[a].rms_error, offset[a].abs());
-        near_deg(axes[a].max_abs_error, offset[a]);
+        near_deg(axes[a].mean_error_deg, offset[a]);
+        near_deg(axes[a].rms_error_deg, offset[a].abs());
+        near_deg(axes[a].max_abs_error_deg, offset[a]);
         assert!(inside(axes[a].max_abs_error_at_us as i64));
     }
 }
@@ -1195,10 +1151,10 @@ fn the_largest_error_is_found_at_its_time_and_only_inside_the_flight() {
     });
     let f = &tracked(&steps).flights[0];
     let a = &f.axes.as_ref().unwrap()[0];
-    near_deg(a.max_abs_error, -7.0);
+    near_deg(a.max_abs_error_deg, -7.0);
     assert_eq!(a.max_abs_error_at_us, spike as u64);
     let n = f.records as f64;
-    near_deg(a.mean_error, (n - 1.0 + -7.0) / n);
+    near_deg(a.mean_error_deg, (n - 1.0 + -7.0) / n);
 }
 
 #[test]
@@ -1209,11 +1165,8 @@ fn an_estimate_past_the_recent_setpoint_range_is_an_excursion_and_a_lag_inside_i
     let t_small = 5_500_000;
     let t_near = t_small + 400_000;
     let steps = track_steps(|t| {
-        // Roll: a setpoint alternating between lo and hi, the estimate between them, with three
-        // single-record overshoots.
         let wob = if (t / STEP) % 2 == 0 { -1.0 } else { 1.0 };
         let mut est = [(lo + hi) / 2.0, 0.0, 0.0];
-        // The first records of the flight are exactly on target: the range of the window is then one record.
         let mut sp = if t < FL_START + 100_000 {
             est
         } else {
@@ -1230,8 +1183,6 @@ fn an_estimate_past_the_recent_setpoint_range_is_an_excursion_and_a_lag_inside_i
         if t == t_near {
             est[0] = hi + near_small;
         }
-        // Pitch: a pulse of the setpoint from 4.5 s for 0.4 s that the estimate follows with a lag of 0.3 s,
-        // up and down, always inside the range of the last 0.5 s.
         let s = t - 4_500_000;
         if (0..700_000).contains(&s) {
             sp[1] = if s < 400_000 { 20.0 } else { wob };
@@ -1254,19 +1205,18 @@ fn an_estimate_past_the_recent_setpoint_range_is_an_excursion_and_a_lag_inside_i
     let tr = tracked(&steps);
     let f = &tr.flights[0];
     let roll = f.excursions[0].as_ref().expect("a roll excursion");
-    near_deg(roll.value, over);
+    near_deg(roll.value_deg, over);
     assert_eq!(roll.at_us, t_over as u64);
-    near_deg(roll.estimate, hi + over);
-    near_deg(roll.bound, hi);
-    near_deg(roll.rate_dps, rate.to_degrees());
+    near_deg(roll.estimate_deg, hi + over);
+    near_deg(roll.bound_deg, hi);
+    near_deg(roll.rate_deg_per_s, rate.to_degrees());
     assert!(f.excursions[1].is_none(), "{:?}", f.excursions[1]);
-    // Events: 4 at 3.5 s, then 3 at 5.9 s; the 2 at 5.5 s lies within the separation of the 3.
     let ev = &tr.events[0];
     assert_eq!(ev.len(), 2, "{ev:?}");
     assert_eq!(ev[0].excursion.at_us, t_over as u64);
-    near_deg(ev[0].excursion.value, over);
+    near_deg(ev[0].excursion.value_deg, over);
     assert_eq!(ev[1].excursion.at_us, t_near as u64);
-    near_deg(ev[1].excursion.value, near_small);
+    near_deg(ev[1].excursion.value_deg, near_small);
     assert!(
         (t_near - t_small) < (crate::EXCURSION_SEPARATION_S * 1e6) as i64,
         "the test needs the two close"
@@ -1276,8 +1226,6 @@ fn an_estimate_past_the_recent_setpoint_range_is_an_excursion_and_a_lag_inside_i
 
 #[test]
 fn an_overshoot_of_a_setpoint_that_moved_is_measured_against_the_last_half_second_only() {
-    // The setpoint steps from 0 to 20 at 4 s; the estimate overshoots to 25 right after the step (5 over
-    // the new top) and, later, when the window holds only 20, stays 1 over it.
     let step_at = 4_000_000;
     let steps = track_steps(|t| {
         let s = t - step_at;
@@ -1294,10 +1242,10 @@ fn an_overshoot_of_a_setpoint_that_moved_is_measured_against_the_last_half_secon
     });
     let tr = tracked(&steps);
     let roll = tr.flights[0].excursions[0].as_ref().unwrap();
-    near_deg(roll.value, 5.0);
-    near_deg(roll.bound, 20.0);
+    near_deg(roll.value_deg, 5.0);
+    near_deg(roll.bound_deg, 20.0);
     assert_eq!(tr.events[0].len(), 2, "{:?}", tr.events[0]);
-    near_deg(tr.events[0][1].excursion.value, 1.0);
+    near_deg(tr.events[0][1].excursion.value_deg, 1.0);
 }
 
 #[test]
@@ -1306,15 +1254,12 @@ fn a_hold_is_found_with_its_start_duration_and_settled_error_and_short_or_small_
     let min_hold = (crate::HOLD_MIN_S * 1e6) as i64;
     let (roll_sp, roll_err) = (20.0, 2.0);
     let (roll_start, roll_len) = (2_000_000, 1_500_000);
-    // Pitch: a hold at a negative angle (error -1), a run just under the minimum length, a run just under the
-    // minimum angle.
     let (pitch_sp, pitch_err) = (-(crate::HOLD_MIN_DEG + 10.0), -1.0);
     let (pitch_start, pitch_len) = (5_000_000, 1_000_000);
     let (short_start, short_len) = (3_700_000, min_hold - 100_000);
     let (low_start, low_len) = (4_000_000, 900_000);
     let low_sp = crate::HOLD_MIN_DEG - 2.0;
     let steps = track_steps(|t| {
-        // A drift of the setpoint within the tolerance, so that the mean is not the first value.
         let wob = if (t / STEP) % 2 == 0 {
             0.4 * crate::HOLD_TOL_DEG
         } else {
@@ -1353,28 +1298,26 @@ fn a_hold_is_found_with_its_start_duration_and_settled_error_and_short_or_small_
     assert_eq!(tr.holds[1].len(), 1, "{:?}", tr.holds[1]);
     let h = &tr.holds[0][0];
     assert_eq!(h.start_us, roll_start as u64);
-    // The last record of the run is the one before the setpoint leaves.
     assert_eq!(h.duration_us, (roll_len - STEP) as u64);
-    near_deg(h.settled_error, roll_err);
-    // The mean setpoint of the settled part, from the data.
+    near_deg(h.settled_error_deg, roll_err);
     let settled: Vec<f64> = steps
         .iter()
         .filter(|(t, _)| (roll_start + settle..roll_start + roll_len).contains(t))
         .map(|(_, s)| s.sp[0])
         .collect();
     near_deg(
-        h.mean_setpoint,
+        h.mean_setpoint_deg,
         settled.iter().sum::<f64>() / settled.len() as f64,
     );
-    near_deg(h.mean_estimate, h.mean_setpoint - roll_err);
+    near_deg(h.mean_estimate_deg, h.mean_setpoint_deg - roll_err);
     let p = &tr.holds[1][0];
     assert_eq!(p.start_us, pitch_start as u64);
     assert_eq!(p.duration_us, (pitch_len - STEP) as u64);
-    near_deg(p.settled_error, pitch_err);
+    near_deg(p.settled_error_deg, pitch_err);
     assert_eq!(tr.hold_stats[0].count, 1);
-    near_deg(tr.hold_stats[0].max_abs_error.unwrap(), roll_err);
-    near_deg(tr.hold_stats[0].median_abs_error.unwrap(), roll_err);
-    near_deg(tr.hold_stats[1].max_abs_error.unwrap(), pitch_err.abs());
+    near_deg(tr.hold_stats[0].max_abs_error_deg.unwrap(), roll_err);
+    near_deg(tr.hold_stats[0].median_abs_error_deg.unwrap(), roll_err);
+    near_deg(tr.hold_stats[1].max_abs_error_deg.unwrap(), pitch_err.abs());
 }
 
 #[test]
@@ -1394,20 +1337,18 @@ fn the_median_of_the_holds_is_taken_over_the_magnitudes() {
     });
     let tr = tracked(&steps);
     assert_eq!(tr.hold_stats[0].count, errs.len());
-    near_deg(tr.hold_stats[0].median_abs_error.unwrap(), 2.5);
-    near_deg(tr.hold_stats[0].max_abs_error.unwrap(), 6.0);
+    near_deg(tr.hold_stats[0].median_abs_error_deg.unwrap(), 2.5);
+    near_deg(tr.hold_stats[0].max_abs_error_deg.unwrap(), 6.0);
 }
 
 #[test]
 fn records_of_another_setpoint_kind_are_left_out_and_counted() {
     let (t0, t1) = (3_000_000, 3_400_000);
-    // Before the flight too: not counted.
     let early = 100_000..300_000;
     let steps = track_steps(|t| {
         let other = (t0..t1).contains(&t) || early.contains(&t);
         Some(Track {
             kind: if other { 2 } else { 1 },
-            // Garbage in the other kind: it would show if it were used.
             sp: if other { [80.0, 80.0, 80.0] } else { [5.0; 3] },
             est: [4.0; 3],
             rate: [0.0; 2],
@@ -1419,8 +1360,8 @@ fn records_of_another_setpoint_kind_are_left_out_and_counted() {
     let in_flight = steps.iter().filter(|(t, _)| inside(*t)).count() as u64;
     assert_eq!(tr.flights[0].records, in_flight - others);
     let a = &tr.flights[0].axes.as_ref().unwrap()[0];
-    near_deg(a.setpoint_max, 5.0);
-    near_deg(a.mean_error, 1.0);
+    near_deg(a.setpoint_max_deg, 5.0);
+    near_deg(a.mean_error_deg, 1.0);
 }
 
 #[test]
@@ -1441,9 +1382,9 @@ fn the_yaw_error_wraps_across_180_degrees() {
     ] {
         let steps = track_steps(|_| Some(on_track([0.0, 0.0, sp], [0.0, 0.0, est])));
         let a = &tracked(&steps).flights[0].axes.as_ref().unwrap()[2].clone();
-        near_deg(a.mean_error, want);
-        near_deg(a.rms_error, 10.0);
-        near_deg(a.max_abs_error, want);
+        near_deg(a.mean_error_deg, want);
+        near_deg(a.rms_error_deg, 10.0);
+        near_deg(a.max_abs_error_deg, want);
     }
 }
 
@@ -1455,12 +1396,8 @@ fn a_flight_without_setpoint_records_has_no_figures() {
     assert!(tr.flights[0].axes.is_none());
 }
 
-// ---- ground check and the closing block ----
-
 const G_NAV: &str = NAV;
 
-/// What the log holds at one 10 ms step of a ground run: estimated roll and pitch (degrees), gyro X and Y
-/// (rad/s) and the acceleration (m/s^2).
 #[derive(Clone, Copy)]
 struct GStep {
     est: [f64; 2],
@@ -1468,13 +1405,12 @@ struct GStep {
     acc: [f64; 3],
 }
 
-/// The acceleration at rest of a vehicle with this roll and pitch (degrees), the level one being -g on z.
 fn rest_acc(roll: f64, pitch: f64) -> [f64; 3] {
     let [r, p] = [roll, pitch].map(f64::to_radians);
     [
-        GRAVITY * p.sin(),
-        -GRAVITY * r.sin() * p.cos(),
-        -GRAVITY * r.cos() * p.cos(),
+        GRAVITY_MPS2 * p.sin(),
+        -GRAVITY_MPS2 * r.sin() * p.cos(),
+        -GRAVITY_MPS2 * r.cos() * p.cos(),
     ]
 }
 
@@ -1486,8 +1422,6 @@ fn level_step(est: [f64; 2], gyro: [f64; 2]) -> GStep {
     }
 }
 
-/// A log of `run_levels(level)`: the ground run is 1 s to 12 s. `NAV` where `nav(t)` and `IMU` (instance 0
-/// and a second one that must be ignored) where `imu(t)`, every 10 ms.
 fn ground_track_log(
     step: impl Fn(i64) -> GStep,
     nav: impl Fn(i64) -> bool,
@@ -1582,7 +1516,6 @@ fn ground_report(log: Vec<u8>) -> crate::GroundCheck {
     r.ground
 }
 
-/// The mean of `f` over the steps in `from..to`.
 fn mean_over(from: i64, to: i64, f: impl Fn(i64) -> f64) -> f64 {
     let v: Vec<f64> = (from..to).step_by(STEP as usize).map(f).collect();
     v.iter().sum::<f64>() / v.len() as f64
@@ -1605,22 +1538,23 @@ fn an_estimate_that_drifts_while_the_gyro_reads_only_its_bias_is_an_unexplained_
         |_| true,
     ));
     let f = g.runs[0].figures.as_ref().expect("figures");
-    near_deg(f.reference[0], 0.0);
-    near_deg(f.gyro_bias_dps[0], bias[0].to_degrees());
-    near_deg(f.gyro_bias_dps[1], bias[1].to_degrees());
+    near_deg(f.reference_deg[0], 0.0);
+    near_deg(f.gyro_bias_deg_per_s[0], bias[0].to_degrees());
+    near_deg(f.gyro_bias_deg_per_s[1], bias[1].to_degrees());
     let last = RUN_END - BIN;
     let want = mean_over(last, RUN_END, est);
     let roll = f.max_shift[0].as_ref().unwrap();
-    near_deg(roll.value, want);
+    near_deg(roll.value_deg, want);
     assert_eq!(roll.at_us, last as u64);
-    near_deg(f.max_shift[1].as_ref().unwrap().value, -0.5 * want);
-    // The gyro reads only its bias: nothing is integrated, so nothing explains the shift.
-    near_deg(f.gyro_end[0], 0.0);
-    near_deg(f.gyro_end[1], 0.0);
-    near_deg(f.max_unexplained[0].as_ref().unwrap().value, want);
-    near_deg(f.max_unexplained[1].as_ref().unwrap().value, -0.5 * want);
-    // The accelerometer follows the estimate here (level step): its tilt shift is the same.
-    assert!((f.max_accel_shift[0].as_ref().unwrap().value - want).abs() < 0.05);
+    near_deg(f.max_shift[1].as_ref().unwrap().value_deg, -0.5 * want);
+    near_deg(f.gyro_end_deg[0], 0.0);
+    near_deg(f.gyro_end_deg[1], 0.0);
+    near_deg(f.max_unexplained[0].as_ref().unwrap().value_deg, want);
+    near_deg(
+        f.max_unexplained[1].as_ref().unwrap().value_deg,
+        -0.5 * want,
+    );
+    assert!((f.max_accel_shift[0].as_ref().unwrap().value_deg - want).abs() < 0.05);
     assert_eq!(f.bins, 22);
 }
 
@@ -1653,20 +1587,21 @@ fn a_vehicle_that_really_rotates_is_explained_by_the_gyro() {
     for (a, rate_a) in rate.iter().enumerate() {
         let shift = mean_over(last, RUN_END, |t| rot(t, a));
         let s = f.max_shift[a].as_ref().unwrap();
-        near_deg(s.value, shift);
-        // The integral at the last sample of the run.
+        near_deg(s.value_deg, shift);
         let end = rot(RUN_END - STEP, a);
-        near_deg(f.gyro_end[a], end);
+        near_deg(f.gyro_end_deg[a], end);
         let u = f.max_unexplained[a].as_ref().unwrap();
-        // Like with like: the bin mean of the integral is that of the estimate, to within a sample of rotation.
         let one_sample = rate_a.abs().to_degrees() * STEP as f64 / 1e6;
-        assert!(u.value.abs() < one_sample, "{} vs {one_sample}", u.value);
-        // The accelerometer agrees with the estimate within the tilt of a mean.
+        assert!(
+            u.value_deg.abs() < one_sample,
+            "{} vs {one_sample}",
+            u.value_deg
+        );
         let acc = f.max_accel_shift[a].as_ref().unwrap();
         assert!(
-            (acc.value - shift).abs() < 0.1,
+            (acc.value_deg - shift).abs() < 0.1,
             "{} vs {}",
-            acc.value,
+            acc.value_deg,
             shift
         );
     }
@@ -1674,7 +1609,6 @@ fn a_vehicle_that_really_rotates_is_explained_by_the_gyro() {
 
 #[test]
 fn too_few_reference_records_give_no_figures() {
-    // NAV every 100 ms inside the reference second: fewer than GROUND_REF_MIN_RECORDS.
     let g = ground_report(ground_track_log(
         |_| level_step([0.0; 2], [0.0; 2]),
         |t| t >= RUN_START || (t / STEP) % 10 == 0,
@@ -1684,7 +1618,6 @@ fn too_few_reference_records_give_no_figures() {
     assert!(run.figures.is_none());
     assert!(run.ref_nav_records < crate::GROUND_REF_MIN_RECORDS);
     assert!(run.ref_imu_records >= crate::GROUND_REF_MIN_RECORDS);
-    // No IMU in the reference: the same.
     let g = ground_report(ground_track_log(
         |_| level_step([0.0; 2], [0.0; 2]),
         |_| true,
@@ -1699,10 +1632,9 @@ fn a_log_without_nav_or_imu_has_no_ground_check_and_a_log_without_a_ground_run_h
     let mut i = ground_inputs(&[]);
     let r = flight_report_of(Cursor::new(synth(&full())), None, &i).unwrap();
     assert_eq!(r.ground.state, crate::GroundState::Done);
-    i.poles = None;
+    i.poles_count = None;
     let r = flight_report_of(Cursor::new(synth(&full())), None, &i).unwrap();
     assert_eq!(r.ground.state, crate::GroundState::NeedsPoles);
-    // A log with MOT and ESC only.
     let mut f = Vec::new();
     f.extend(fmt_record(
         130,
@@ -1726,54 +1658,58 @@ fn the_closing_block_holds_the_figures_of_the_sections_it_comes_from() {
     assert!(!flights.is_empty());
     let t = r.identification.thrust.as_ref().unwrap();
     let tv = s.thrust.as_ref().unwrap();
-    assert_eq!(tv.k2, t.k2.unwrap());
+    assert_eq!(tv.k2_n_per_rads2, t.k2_n_per_rads2.unwrap());
     assert_eq!(
-        (tv.flights_min, tv.flights_max),
-        (t.flights_min, t.flights_max)
+        (tv.flights_min_n_per_rads2, tv.flights_max_n_per_rads2),
+        (t.flights_min_n_per_rads2, t.flights_max_n_per_rads2)
     );
     assert_eq!(tv.flights, flights.len());
     assert_eq!(s.line, r.identification.pooled);
-    // Hover: weighted by duration, from the flights' own figures.
     let dur = |f: &&crate::Flight| (f.end_us - f.start_us) as f64;
     let total: f64 = flights.iter().map(dur).sum();
     let stick = s.hover.stick.as_ref().unwrap();
     within(
-        stick.mean,
+        stick.mean_meas,
         flights
             .iter()
-            .map(|f| f.stick_mean.unwrap() * dur(f))
+            .map(|f| f.stick_mean_norm.unwrap() * dur(f))
             .sum::<f64>()
             / total,
         1e-9,
     );
-    let sticks: Vec<f64> = flights.iter().map(|f| f.stick_mean.unwrap()).collect();
+    let sticks: Vec<f64> = flights.iter().map(|f| f.stick_mean_norm.unwrap()).collect();
     assert_eq!(
-        stick.min,
+        stick.min_meas,
         sticks.iter().copied().fold(f64::INFINITY, f64::min)
     );
     assert_eq!(
-        stick.max,
+        stick.max_meas,
         sticks.iter().copied().fold(f64::NEG_INFINITY, f64::max)
     );
     let col = s.hover.collective_fraction.as_ref().unwrap();
     within(
-        col.mean,
+        col.mean_meas,
         flights
             .iter()
-            .map(|f| f.collective_fraction.unwrap() * dur(f))
+            .map(|f| f.collective_frac.unwrap() * dur(f))
             .sum::<f64>()
             / total,
         1e-9,
     );
     assert_eq!(
-        s.hover.volts_min_lowest,
-        flights.iter().filter_map(|f| f.volts_min).reduce(f64::min)
+        s.hover.volts_min_lowest_v,
+        flights
+            .iter()
+            .filter_map(|f| f.volts_min_v)
+            .reduce(f64::min)
     );
     assert_eq!(
-        s.hover.volts_min_highest,
-        flights.iter().filter_map(|f| f.volts_min).reduce(f64::max)
+        s.hover.volts_min_highest_v,
+        flights
+            .iter()
+            .filter_map(|f| f.volts_min_v)
+            .reduce(f64::max)
     );
-    // The 1 g shares: weighted by samples over the flight intervals.
     let ivs: Vec<_> = r
         .vibration
         .intervals
@@ -1783,38 +1719,40 @@ fn the_closing_block_holds_the_figures_of_the_sections_it_comes_from() {
     let n: f64 = ivs.iter().map(|v| v.samples as f64).sum();
     let g = s.one_g.as_ref().unwrap();
     within(
-        g.raw,
+        g.raw_frac,
         ivs.iter()
-            .map(|v| v.samples as f64 * v.one_g.as_ref().unwrap().raw)
+            .map(|v| v.samples as f64 * v.one_g.as_ref().unwrap().raw_frac)
             .sum::<f64>()
             / n,
         1e-9,
     );
     assert_eq!(g.filtered.len(), 1);
-    assert_eq!(g.filtered[0].0, 5.0);
+    assert_eq!(g.filtered[0].cutoff_hz, 5.0);
     within(
-        g.filtered[0].1,
+        g.filtered[0].share_frac,
         ivs.iter()
-            .map(|v| v.samples as f64 * v.one_g.as_ref().unwrap().filtered[0].1)
+            .map(|v| v.samples as f64 * v.one_g.as_ref().unwrap().filtered[0].share_frac)
             .sum::<f64>()
             / n,
         1e-9,
     );
-    // The line's speeds: marked only outside the fitted range.
     let Some(MotorFitResult::Fit(fit)) = &s.line else {
         panic!("{:?}", s.line)
     };
-    let inside_level = (fit.level_min + fit.level_max) / 2.0;
-    let (v, extra) = crate::line_speed(fit, inside_level);
-    assert!(!extra);
-    within(v, fit.a + fit.b * inside_level, 1e-12);
-    assert!(!crate::line_speed(fit, fit.level_min).1);
-    assert!(!crate::line_speed(fit, fit.level_max).1);
-    assert!(crate::line_speed(fit, fit.level_min - 1.0).1);
-    assert!(crate::line_speed(fit, fit.level_max + 1.0).1);
-    // Without a pole count nothing of it is there.
+    let inside_level = (fit.level_min_meas + fit.level_max_meas) / 2.0;
+    let inside = crate::line_speed(fit, inside_level);
+    assert!(!inside.extrapolated);
+    within(
+        inside.speed_rads,
+        fit.a_rads + fit.b_rads_per_meas * inside_level,
+        1e-12,
+    );
+    assert!(!crate::line_speed(fit, fit.level_min_meas).extrapolated);
+    assert!(!crate::line_speed(fit, fit.level_max_meas).extrapolated);
+    assert!(crate::line_speed(fit, fit.level_min_meas - 1.0).extrapolated);
+    assert!(crate::line_speed(fit, fit.level_max_meas + 1.0).extrapolated);
     let none = ReportInputs {
-        poles: None,
+        poles_count: None,
         ..inputs()
     };
     let r = flight_report_of(Cursor::new(synth(&full())), None, &none).unwrap();
@@ -1835,17 +1773,20 @@ fn a_fast_rotation_inside_the_first_bin_is_explained_by_the_gyro_of_that_bin() {
         |_| true,
     ));
     let f = g.runs[0].figures.as_ref().expect("figures");
-    near_deg(f.gyro_end[0], turn);
+    near_deg(f.gyro_end_deg[0], turn);
     let first = mean_over(RUN_START, RUN_START + BIN, est);
     let s = f.max_shift[0].as_ref().unwrap();
-    near_deg(s.value, turn);
-    // The first bin's shift against the end of the run's rotation would read as a fault; against its own
-    // mean integral it is explained.
+    near_deg(s.value_deg, turn);
     assert!(
         (first - turn).abs() > 1.0,
         "the test needs the first bin to lag the end: {first}"
     );
     let u = f.max_unexplained[0].as_ref().unwrap();
     let one_sample = rate.to_degrees() * STEP as f64 / 1e6;
-    assert!(u.value.abs() < one_sample, "{} at {}", u.value, u.at_us);
+    assert!(
+        u.value_deg.abs() < one_sample,
+        "{} at {}",
+        u.value_deg,
+        u.at_us
+    );
 }

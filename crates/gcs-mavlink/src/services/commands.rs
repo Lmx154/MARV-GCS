@@ -1,23 +1,16 @@
-//! Command service: sends one MAVLink command at a time and follows its COMMAND_ACKs
-//! (docs/link-contract.md, section 10). Sans-IO: the time comes from `cx.now`.
-
 use std::time::Duration;
 
 use super::{Ctx, Service};
 use crate::dialect::{COMMAND_ACK_DATA, COMMAND_LONG_DATA, MavCmd, MavResult};
-use crate::flight::{FlightCommand, FlightOutcome, FlightResult, outcome_of};
+use crate::flight::{FlightCommand, FlightOutcome, FlightResult, WireCommand, outcome_of};
 use crate::session::SessionConfig;
 use crate::state::{
     CancelStatus, CommandRecord, CommandStatus, RefusedCommand, UnsavedCalibration,
 };
 use crate::{Body, Command, Frame, LinkStatus, Message};
 
-/// Without any ACK, a command is sent again after this long.
 pub const RESEND: Duration = Duration::from_millis(1500);
-/// Sends in all, the first included.
 pub const SENDS: u8 = 3;
-/// Sends in all for this command: a motor test spin (209 with param3 above 0) is sent once, because a
-/// second copy would replace the running spin on the vehicle and restart its time limit.
 fn max_sends(command: MavCmd, params: &[f32; 7]) -> u8 {
     if command == MavCmd::MAV_CMD_DO_MOTOR_TEST && params[2] > 0.0 {
         1
@@ -26,18 +19,13 @@ fn max_sends(command: MavCmd, params: &[f32; 7]) -> u8 {
     }
 }
 
-/// After IN_PROGRESS, this long without a further ACK ends the command as "no result".
 pub const SILENCE: Duration = Duration::from_secs(20);
 
-/// With a cancel answered and nothing more heard for this long, the calibration ends with what is known.
 pub const CANCEL_HOLD: Duration = Duration::from_secs(3);
 
-/// The calibration command, the only one a cancel belongs to.
 const CALIBRATION: MavCmd = MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION;
-/// `progress` of an ACK that gives no percentage.
 const PROGRESS_UNKNOWN: u8 = 255;
 
-/// The result in words, one text per MAV_RESULT. Lower case: the status line puts it after a colon.
 pub fn result_text(result: MavResult) -> &'static str {
     match result {
         MavResult::MAV_RESULT_ACCEPTED => "accepted",
@@ -54,10 +42,8 @@ pub fn result_text(result: MavResult) -> &'static str {
     }
 }
 
-/// A time on the vehicle's clock that goes back by more than this is a restart, not a reordered frame.
 const REBOOT_BACK_MS: u32 = 1000;
 
-/// An accepted final ACK: a calibration is now in use and unsaved; a storage save or reload ends that.
 fn note_accepted(command: MavCmd, params: [f32; 7], calibration: &mut UnsavedCalibration) {
     if command == CALIBRATION {
         let (gyro, accel, compass) = (params[0] == 1.0, params[4] == 4.0, params[1] == 1.0);
@@ -73,22 +59,18 @@ fn note_accepted(command: MavCmd, params: [f32; 7], calibration: &mut UnsavedCal
     }
 }
 
-/// The send timers of one command (a command or its cancel).
 #[derive(Debug)]
 struct Sending {
     sends: u8,
     last_send: Duration,
 }
 
-/// A cancel in play (docs/link-contract.md section 10).
 #[derive(Debug)]
 struct Cancel {
     sending: Sending,
-    /// The first result other than IN_PROGRESS and CANCELLED, held as "the answer so far", and when.
     first: Option<(MavResult, Duration)>,
 }
 
-/// What a calibration that finished by itself before the cancel reached the vehicle says.
 fn before_cancel_text(result: MavResult) -> &'static str {
     match result {
         MavResult::MAV_RESULT_ACCEPTED => "accepted (finished before the cancel)",
@@ -113,7 +95,6 @@ fn before_cancel_text(result: MavResult) -> &'static str {
     }
 }
 
-/// How a calibration ends when only the cancel's answer `first` was heard for [`CANCEL_HOLD`].
 fn held_text(first: MavResult) -> &'static str {
     match first {
         MavResult::MAV_RESULT_ACCEPTED => "cancel accepted, no final result",
@@ -122,17 +103,13 @@ fn held_text(first: MavResult) -> &'static str {
     }
 }
 
-/// The outstanding command's timers; its state is in `VehicleState.command`.
 #[derive(Debug)]
 struct Track {
-    /// The vehicle's system and component id, as when it was sent.
     target: (u8, u8),
     command: MavCmd,
     params: [f32; 7],
     sending: Sending,
-    /// Session time of the last ACK, once there was one: from then on nothing is resent.
     last_ack: Option<Duration>,
-    /// The cancel of a calibration, from its send until the calibration ends or the cancel is given up.
     cancel: Option<Cancel>,
 }
 
@@ -141,7 +118,6 @@ pub struct Commands {
     system_id: u8,
     component_id: u8,
     track: Option<Track>,
-    /// The last `time_boot_ms` of the vehicle's device status, to see a restart.
     last_boot_ms: Option<u32>,
 }
 
@@ -186,7 +162,7 @@ impl Commands {
         let mut record = CommandRecord {
             command: command as u32,
             name: Some(format!("{command:?}")),
-            params,
+            params_meas: params,
             status: CommandStatus::Waiting,
             sends: 0,
             started: cx.now,
@@ -231,7 +207,6 @@ impl Commands {
         });
     }
 
-    /// Another command while one is outstanding: refused, except the cancel of a calibration.
     fn send_while_outstanding(&mut self, command: MavCmd, params: [f32; 7], cx: &mut Ctx) {
         let target = Self::target(cx);
         if let (Some(track), Some(target)) = (self.track.as_mut(), target)
@@ -249,7 +224,6 @@ impl Commands {
                 },
                 first: None,
             });
-            // From now on the calibration is never sent again: its silence rule starts here.
             track.last_ack.get_or_insert(cx.now);
             if let Some(record) = cx.state.command.as_mut() {
                 record.cancel = Some(CancelStatus::Waiting);
@@ -330,7 +304,6 @@ impl Commands {
         self.end(cx);
     }
 
-    /// The outstanding command ended: record the time, drop its timers and a cancel still waiting.
     fn end(&mut self, cx: &mut Ctx) {
         self.track = None;
         if let Some(record) = cx.state.command.as_mut() {
@@ -471,10 +444,16 @@ impl Service for Commands {
 
     fn on_command(&mut self, command: &Command, cx: &mut Ctx) {
         match command {
-            Command::SendCommand { command, params } => self.send_command(*command, *params, cx),
+            Command::SendCommand {
+                command,
+                params_meas: params,
+            } => self.send_command(*command, *params, cx),
             Command::Flight(flight) => {
-                let (command, params) = flight.wire();
-                self.send_command(command, params, cx);
+                let WireCommand {
+                    command,
+                    params_meas,
+                } = flight.wire();
+                self.send_command(command, params_meas, cx);
             }
             _ => {}
         }

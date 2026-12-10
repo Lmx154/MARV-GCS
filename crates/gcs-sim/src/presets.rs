@@ -1,11 +1,3 @@
-//! The sensor parameters of `docs/link-contract.md` section 2 as the simulated vehicle keeps them: the
-//! six IMU parameters and the BARO and MAG fields, with the firmware's defaults. The vehicle knows no
-//! preset: a preset is the station writing several of these parameters (section 13). Every write is
-//! checked against the parameter's range only.
-//!
-//! The simulator does not reboot and does not use the values to shape its sensors. An IMU parameter is
-//! Reboot-class: a change is answered with the notice "<NAME>: applies after reboot".
-
 use crate::params::{ParamValue, SimParam};
 
 #[derive(Clone, Copy)]
@@ -14,14 +6,12 @@ enum Kind {
     F32,
 }
 
-/// One IMU parameter, or one field of BARO or MAG that a station preset sets.
 struct Spec {
     name: &'static str,
     kind: Kind,
     default: f32,
     low: f32,
     high: f32,
-    /// Reboot-class: a change takes effect after save and reboot.
     reboot: bool,
 }
 
@@ -43,9 +33,6 @@ const fn spec(
     }
 }
 
-/// The six IMU parameters in the contract's order (indices 70 to 75 there), then the seven BARO and MAG
-/// fields that already exist on the vehicle. Types, defaults and ranges are those of the firmware's
-/// README (`MAG_ODR_HZ` is a REAL32 there); the defaults are the Flight / Balanced presets' values.
 const SPECS: [Spec; 13] = [
     spec("IMU1_ACC_FS", Kind::I32, 16.0, 2.0, 32.0, true),
     spec("IMU1_GYR_FS", Kind::I32, 2000.0, 125.0, 4000.0, true),
@@ -69,11 +56,10 @@ fn spec_of(name: &str) -> Option<&'static Spec> {
 fn value_of(spec: &Spec, number: f32) -> ParamValue {
     match spec.kind {
         Kind::I32 => ParamValue::Int32(number as i32),
-        Kind::F32 => ParamValue::Real32(number),
+        Kind::F32 => ParamValue::Real32 { value_meas: number },
     }
 }
 
-/// The parameters of this block at their defaults.
 pub(crate) fn preset_params() -> Vec<SimParam> {
     SPECS
         .iter()
@@ -88,23 +74,18 @@ pub(crate) fn preset_params() -> Vec<SimParam> {
 fn number(value: ParamValue) -> Option<f64> {
     match value {
         ParamValue::Int32(v) => Some(f64::from(v)),
-        ParamValue::Real32(v) => Some(f64::from(v)),
+        ParamValue::Real32 { value_meas: v } => Some(f64::from(v)),
         _ => None,
     }
 }
 
-/// What the rules make of a PARAM_SET that passed the read-only and type checks.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Verdict {
-    /// Not a parameter of this block: the ordinary rules apply.
     Plain,
-    /// Refused: the whole STATUSTEXT; the stored value stays and the echo is the old value.
     Refuse(String),
-    /// Accepted: store the value; the notice to send after the echo, if any.
     Accept { notice: Option<String> },
 }
 
-/// The rules for a write of `new` to the parameter `index` of `params`.
 pub(crate) fn judge(params: &[SimParam], index: usize, new: ParamValue) -> Verdict {
     let name = params[index].name.as_str();
     let Some(spec) = spec_of(name) else {
@@ -133,11 +114,12 @@ mod tests {
         params[at(params, name)].value
     }
 
-    /// Applies an accepted verdict as the vehicle does.
     fn write(params: &mut [SimParam], name: &str, v: i32) -> Verdict {
         let i = at(params, name);
         let new = match params[i].value {
-            ParamValue::Real32(_) => ParamValue::Real32(v as f32),
+            ParamValue::Real32 { .. } => ParamValue::Real32 {
+                value_meas: v as f32,
+            },
             _ => ParamValue::Int32(v),
         };
         let verdict = judge(params, i, new);
@@ -171,7 +153,10 @@ mod tests {
             assert_eq!((s.low, s.high), (low as f32, high as f32), "{name}");
             assert_eq!(s.reboot, name.starts_with("IMU"), "{name}");
         }
-        assert_eq!(get(&p, "MAG_ODR_HZ"), ParamValue::Real32(100.0));
+        assert_eq!(
+            get(&p, "MAG_ODR_HZ"),
+            ParamValue::Real32 { value_meas: 100.0 }
+        );
         assert!(!p.iter().any(|q| q.name.ends_with("_PRESET")));
     }
 
@@ -196,7 +181,10 @@ mod tests {
     fn the_mag_odr_field_is_real32_and_takes_a_number() {
         let mut p = preset_params();
         write(&mut p, "MAG_ODR_HZ", 50);
-        assert_eq!(get(&p, "MAG_ODR_HZ"), ParamValue::Real32(50.0));
+        assert_eq!(
+            get(&p, "MAG_ODR_HZ"),
+            ParamValue::Real32 { value_meas: 50.0 }
+        );
     }
 
     #[test]

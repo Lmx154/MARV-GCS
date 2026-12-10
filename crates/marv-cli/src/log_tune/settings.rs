@@ -1,37 +1,30 @@
-//! Every threshold and window of `log tune`, as a named constant with its default, its unit, where the value comes
-//! from, and the flag that overrides it. The table drives the argument parser, the header of the text output and
-//! the `constants` list of the JSON document, so the three cannot differ.
-
 use std::fmt::Write as _;
 
 macro_rules! settings {
     ($( $id:ident, $name:literal, $flag:literal, $unit:literal, $default:expr, $lo:expr, $hi:expr, $kind:ident, $source:literal; )*) => {
-        /// The index of a setting in [`Settings`].
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[allow(clippy::enum_variant_names, reason = "the variants are the settings' own names, generated from the table")]
         pub enum Id { $( $id, )* }
 
-        /// What a setting is: a number, a whole number, or a power of two (a Welch segment length).
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Kind { Real, Whole, Odd, PowerOfTwo }
 
-        /// One row of the table.
-        pub struct Def {
-            pub id: Id,
-            pub name: &'static str,
-            pub flag: &'static str,
-            pub unit: &'static str,
-            pub default: f64,
-            pub lo: f64,
-            pub hi: f64,
-            pub kind: Kind,
-            pub source: &'static str,
-        }
-
         pub const DEFS: &[Def] = &[
-            $( Def { id: Id::$id, name: $name, flag: $flag, unit: $unit, default: $default, lo: $lo, hi: $hi, kind: Kind::$kind, source: $source }, )*
+            $( Def { id: Id::$id, name: $name, flag: $flag, unit: $unit, default_meas: $default, lo_meas: $lo, hi_meas: $hi, kind: Kind::$kind, source: $source }, )*
         ];
     };
+}
+
+pub struct Def {
+    pub id: Id,
+    pub name: &'static str,
+    pub flag: &'static str,
+    pub unit: &'static str,
+    pub default_meas: f64,
+    pub lo_meas: f64,
+    pub hi_meas: f64,
+    pub kind: Kind,
+    pub source: &'static str,
 }
 
 settings! {
@@ -105,24 +98,21 @@ settings! {
         "this tool's choice (= EVENT_TAIL_S): hover-like = all three rate targets in the quiet band for this long, so outside every event and its tail";
 }
 
-/// Welch overlap of every spectrum, a fixed fraction of the segment (the earlier scripts use scipy's default).
-pub const WELCH_OVERLAP: f64 = 0.5;
+pub const WELCH_OVERLAP_FRAC: f64 = 0.5;
 
-/// Frequencies of the frequency-response table, Hz: the list of t292-loops2.py (0.5 to 5 Hz) with 8 and 10 Hz added.
 pub const FRF_FREQS_HZ: [f64; 9] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0];
 
-/// The current values; indexed by [`Id`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings(Vec<f64>);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings(DEFS.iter().map(|d| d.default).collect())
+        Settings(DEFS.iter().map(|d| d.default_meas).collect())
     }
 }
 
 impl Settings {
-    pub fn get(&self, id: Id) -> f64 {
+    pub fn get_meas(&self, id: Id) -> f64 {
         self.0[id as usize]
     }
 
@@ -130,7 +120,6 @@ impl Settings {
         self.0[id as usize] as usize
     }
 
-    /// Sets the setting called by `flag` (without the dashes) from `text`; the error is the whole message.
     pub fn set_flag(&mut self, flag: &str, text: &str) -> Result<(), String> {
         let def = DEFS
             .iter()
@@ -141,10 +130,10 @@ impl Settings {
             .ok()
             .filter(|v: &f64| v.is_finite())
             .ok_or_else(|| format!("--{flag} needs a number, not {text:?}"))?;
-        if v < def.lo || v > def.hi {
+        if v < def.lo_meas || v > def.hi_meas {
             return Err(format!(
                 "--{flag} needs a number from {} to {}, not {text}",
-                def.lo, def.hi
+                def.lo_meas, def.hi_meas
             ));
         }
         match def.kind {
@@ -160,20 +149,18 @@ impl Settings {
         Ok(())
     }
 
-    /// Whether a flag names a setting.
     pub fn is_flag(flag: &str) -> bool {
         DEFS.iter().any(|d| d.flag == flag)
     }
 
-    /// One line per setting for the header: `NAME = value unit (--flag; source)`; a changed value says so.
     pub fn header(&self) -> String {
         let mut s = String::new();
         for d in DEFS {
-            let v = self.get(d.id);
-            let changed = if v == d.default {
+            let v = self.get_meas(d.id);
+            let changed = if v == d.default_meas {
                 String::new()
             } else {
-                format!(" [CHANGED by flag; default {}]", d.default)
+                format!(" [CHANGED by flag; default {}]", d.default_meas)
             };
             let unit = if d.unit.is_empty() {
                 String::new()
@@ -189,7 +176,7 @@ impl Settings {
         let _ = writeln!(
             s,
             "    WELCH_OVERLAP = {} of the segment (fixed; scipy's default, as the earlier scripts)",
-            WELCH_OVERLAP
+            WELCH_OVERLAP_FRAC
         );
         let _ = writeln!(
             s,
@@ -208,12 +195,12 @@ impl Settings {
             .iter()
             .map(|d| {
                 serde_json::json!({
-                    "name": d.name, "flag": format!("--{}", d.flag), "value": self.get(d.id),
-                    "default": d.default, "unit": d.unit, "source": d.source,
+                    "name": d.name, "flag": format!("--{}", d.flag), "value": self.get_meas(d.id),
+                    "default": d.default_meas, "unit": d.unit, "source": d.source,
                 })
             })
             .collect();
-        list.push(serde_json::json!({"name": "WELCH_OVERLAP", "flag": null, "value": WELCH_OVERLAP, "default": WELCH_OVERLAP, "unit": "", "source": "fixed; scipy's default, as the earlier scripts"}));
+        list.push(serde_json::json!({"name": "WELCH_OVERLAP", "flag": null, "value": WELCH_OVERLAP_FRAC, "default": WELCH_OVERLAP_FRAC, "unit": "", "source": "fixed; scipy's default, as the earlier scripts"}));
         serde_json::Value::Array(list)
     }
 }

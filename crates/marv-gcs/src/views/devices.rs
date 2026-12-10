@@ -1,7 +1,3 @@
-//! Devices view: the health of every device of the flight controller, one row per `device_id`
-//! (`MARV_DEVICE_STATUS`, `docs/link-contract.md` section 8). Read only. The logic is in plain
-//! functions that know the message's field names; the store they read from knows no device.
-
 use std::time::Duration;
 
 use eframe::egui::{self, Color32};
@@ -19,9 +15,7 @@ use crate::theme;
 
 const ROW_HEIGHT: f32 = 20.0;
 const MESSAGE: &str = "MARV_DEVICE_STATUS";
-/// `last_sample_age_ms` of a device that has delivered no sample yet.
 const NEVER: u16 = u16::MAX;
-/// A row received more than this long ago is stale (a row received exactly this long ago is not).
 pub const STALE_AFTER: Duration = Duration::from_secs(15);
 
 const TITLES: [&str; 15] = [
@@ -48,7 +42,6 @@ pub struct Devices {
 }
 
 impl Devices {
-    /// With the station's debug switch, the one the Parameters tab reads too.
     pub fn new(debug: super::presets::DebugFlag) -> Self {
         Self {
             presets: super::presets::SensorPresets::new(debug),
@@ -78,17 +71,17 @@ impl View for Devices {
             calibration_buttons(ui, cx, gate);
             unsaved_bar(ui, cx, gate, self.compass.unsaved());
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.compass.ui(ui, cx, gate);
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.presets.ui(ui, cx);
         });
-        ui.add_space(theme::GAP);
+        ui.add_space(theme::GAP_MEAS);
         let rows = rows(&cx.state.messages, cx.now);
         if rows.is_empty() {
             ui.label("No device status yet");
@@ -181,32 +174,27 @@ impl Devices {
     }
 }
 
-/// The devices that can be restarted (`MARV_DEVICE`: IMU1, IMU2, BARO, MAG, GNSS, BATT and SD).
 pub fn can_restart(device: u8) -> bool {
     matches!(device, 1..=6 | SD)
 }
 
-/// `MARV_DEVICE_SD`: the SD card, whose restart the Log view offers too.
 pub const SD: u8 = 9;
 
-/// The devices that have a self-test (IMU1, IMU2, MAG).
 pub fn can_self_test(device: u8) -> bool {
     matches!(device, 1 | 2 | 4)
 }
 
-/// `MAV_CMD_MARV_DEVICE`: param1 the device, param2 the action (1 restart, 2 self-test).
-pub(super) fn device_command(device: u8, action: f32) -> Command {
+pub(super) fn device_command(device: u8, action_meas: f32) -> Command {
     Command::SendCommand {
         command: MavCmd::MAV_CMD_MARV_DEVICE,
-        params: [f32::from(device), action, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [f32::from(device), action_meas, 0.0, 0.0, 0.0, 0.0, 0.0],
     }
 }
 
-/// Above the table: the calibrations, the cancel and the status line of the last command.
 fn calibration_buttons(ui: &mut egui::Ui, cx: &mut ViewCtx, gate: Option<&'static str>) {
     let calibrate = |params: [f32; 7]| Command::SendCommand {
         command: MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
-        params,
+        params_meas: params,
     };
     let cancel_gate = status::cancel_gate(cx.access, cx.state, cx.now.is_some());
     ui.horizontal(|ui| {
@@ -235,8 +223,6 @@ fn calibration_buttons(ui: &mut egui::Ui, cx: &mut ViewCtx, gate: Option<&'stati
     });
 }
 
-/// What the bar says of the calibrations in use and not saved, e.g. "Gyro, accel calibrated: in use now, not
-/// saved to flash"; `None` when there are none.
 pub fn unsaved_text(calibration: &UnsavedCalibration) -> Option<String> {
     let kinds: Vec<&str> = [
         (calibration.gyro, "gyro"),
@@ -259,8 +245,6 @@ pub fn unsaved_text(calibration: &UnsavedCalibration) -> Option<String> {
 pub const LOST_AT_REBOOT_TEXT: &str = "unsaved calibration lost at reboot";
 pub const DISCARD_TEXT: &str = "Discard returns to the saved settings and drops every unsaved change, not only the calibrations";
 
-/// After a calibration ended accepted: what is in use and not saved, with Save to flash and Discard
-/// (the Parameters tab's storage commands), until a save or a reload is accepted or the vehicle restarts.
 fn unsaved_bar(ui: &mut egui::Ui, cx: &mut ViewCtx, gate: Option<&'static str>, guided: bool) {
     if cx.state.calibration.lost_at_reboot {
         ui.colored_label(YELLOW, LOST_AT_REBOOT_TEXT);
@@ -271,7 +255,7 @@ fn unsaved_bar(ui: &mut egui::Ui, cx: &mut ViewCtx, gate: Option<&'static str>, 
     }
     let storage = |action: f32| Command::SendCommand {
         command: MavCmd::MAV_CMD_PREFLIGHT_STORAGE,
-        params: [action, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        params_meas: [action, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     };
     ui.horizontal(|ui| {
         if let Some(text) = text {
@@ -290,10 +274,8 @@ fn unsaved_bar(ui: &mut egui::Ui, cx: &mut ViewCtx, gate: Option<&'static str>, 
     });
 }
 
-/// One row of the table, every cell as the text shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRow {
-    /// `device_id`; the rows are in this order.
     pub device: u8,
     pub name: String,
     pub state: String,
@@ -308,7 +290,6 @@ pub struct DeviceRow {
     pub overflows: String,
     pub config_restored: String,
     pub flags: String,
-    /// How long ago the row was received, with `(stale)` when it is.
     pub received: String,
     pub sender: String,
     pub stale: bool,
@@ -336,8 +317,6 @@ impl DeviceRow {
     }
 }
 
-/// The rows of the table: every decoded `MARV_DEVICE_STATUS` of the store, in `device_id` order
-/// (then sender). `now` is the session time; without it no row is stale and none has an age.
 pub fn rows(store: &MessageStore, now: Option<Duration>) -> Vec<DeviceRow> {
     let mut rows: Vec<DeviceRow> = store
         .entries
@@ -355,7 +334,7 @@ fn row(
     entry: &MessageEntry,
     now: Option<Duration>,
 ) -> DeviceRow {
-    let count = |field: &str| entry.number(field).map_or_else(String::new, counter);
+    let count = |field: &str| entry.number_meas(field).map_or_else(String::new, counter);
     let word = |field: &str, prefix: &str| {
         entry
             .text(field)
@@ -371,7 +350,7 @@ fn row(
         samples_per_second: rate_of(store, key)
             .map_or_else(String::new, |rate| format!("{rate:.1}")),
         last_sample: entry
-            .number("last_sample_age_ms")
+            .number_meas("last_sample_age_ms")
             .map_or_else(String::new, |ms| last_sample_text(ms as u16)),
         errors: count("errors"),
         timeouts: count("timeouts"),
@@ -380,7 +359,7 @@ fn row(
         overflows: count("overflows"),
         config_restored: count("config_restored"),
         flags: entry
-            .number("flags")
+            .number_meas("flags")
             .map_or_else(String::new, |flags| flags_text(flags as u8)),
         received: age.map_or_else(|| "—".to_string(), received_text),
         sender: format!("{}/{}", key.system_id, key.component_id),
@@ -388,17 +367,14 @@ fn row(
     }
 }
 
-/// A counter as it is shown: a whole number.
 fn counter(n: f64) -> String {
     format!("{}", n as u64)
 }
 
-/// The enum entry without its prefix: `MARV_DEVICE_STATE_OK` is `OK`. Anything else stays as it is.
 pub fn variant(text: &str, prefix: &str) -> String {
     text.strip_prefix(prefix).unwrap_or(text).to_string()
 }
 
-/// `last_sample_age_ms`: 65535 means no sample yet.
 pub fn last_sample_text(ms: u16) -> String {
     if ms == NEVER {
         "never".to_string()
@@ -407,17 +383,12 @@ pub fn last_sample_text(ms: u16) -> String {
     }
 }
 
-/// Samples per second from two successive rows of one device, each `(time_boot_ms, samples)`: the
-/// difference of `samples` over the difference of `time_boot_ms`. `None` when either went backwards
-/// (the vehicle restarted) or the time did not advance.
-pub fn samples_per_second(previous: (u32, u32), now: (u32, u32)) -> Option<f64> {
+pub fn samples_per_second_hz(previous: (u32, u32), now: (u32, u32)) -> Option<f64> {
     let milliseconds = now.0.checked_sub(previous.0).filter(|&ms| ms > 0)?;
     let samples = now.1.checked_sub(previous.1)?;
     Some(f64::from(samples) * 1000.0 / f64::from(milliseconds))
 }
 
-/// The rate of one device from the last two points of its `time_boot_ms` and `samples` series (they
-/// are appended together, so they pair up by their session time).
 fn rate_of(store: &MessageStore, key: &MessageKey) -> Option<f64> {
     let last_two = |field: &str| {
         let series = store.series.get(&SeriesKey {
@@ -427,7 +398,7 @@ fn rate_of(store: &MessageStore, key: &MessageKey) -> Option<f64> {
             instance: key.instance,
             field: field.to_string(),
         })?;
-        let mut points = series.points.iter().rev();
+        let mut points = series.points_meas.iter().rev();
         let (latest, before) = (points.next()?, points.next()?);
         Some((*before, *latest))
     };
@@ -436,18 +407,16 @@ fn rate_of(store: &MessageStore, key: &MessageKey) -> Option<f64> {
     if time_before[0] != samples_before[0] || time_now[0] != samples_now[0] {
         return None;
     }
-    samples_per_second(
+    samples_per_second_hz(
         (time_before[1] as u32, samples_before[1] as u32),
         (time_now[1] as u32, samples_now[1] as u32),
     )
 }
 
-/// Whether a row received `age` ago is stale: more than [`STALE_AFTER`], not exactly that.
 pub fn is_stale(age: Duration) -> bool {
     age > STALE_AFTER
 }
 
-/// How long ago a row was received; a stale row says so.
 pub fn received_text(age: Duration) -> String {
     let text = format!("{:.1} s", age.as_secs_f64());
     if is_stale(age) {
@@ -457,7 +426,6 @@ pub fn received_text(age: Duration) -> String {
     }
 }
 
-/// The colour of a state's text, in the application's status colours.
 pub fn state_colour(state: &str) -> Color32 {
     match state {
         "OK" => GREEN,
@@ -475,7 +443,7 @@ mod tests {
     fn number(name: &str, value: f64) -> Field {
         Field {
             name: name.into(),
-            value: FieldValue::Number(value),
+            value: FieldValue::Number { value_meas: value },
         }
     }
 
@@ -505,8 +473,6 @@ mod tests {
         }
     }
 
-    /// One device row as the message store would hold it, with the rows of `history` (session
-    /// second, `time_boot_ms`, `samples`) behind it in the series.
     fn put(
         store: &mut MessageStore,
         device: u8,
@@ -545,9 +511,12 @@ mod tests {
                 .iter()
                 .map(|&(at, time, samples)| [at, f64::from([time, samples][pick])])
                 .collect();
-            store
-                .series
-                .insert(series_key(device, field), Series { points });
+            store.series.insert(
+                series_key(device, field),
+                Series {
+                    points_meas: points,
+                },
+            );
         }
     }
 
@@ -558,18 +527,21 @@ mod tests {
     #[test]
     fn rate_is_the_difference_of_samples_over_the_difference_of_boot_time() {
         assert_eq!(
-            samples_per_second((10_000, 1_000), (11_000, 1_640)),
+            samples_per_second_hz((10_000, 1_000), (11_000, 1_640)),
             Some(640.0)
         );
-        assert_eq!(samples_per_second((10_000, 0), (12_000, 100)), Some(50.0));
-        assert_eq!(samples_per_second((10_000, 5), (10_500, 5)), Some(0.0));
+        assert_eq!(
+            samples_per_second_hz((10_000, 0), (12_000, 100)),
+            Some(50.0)
+        );
+        assert_eq!(samples_per_second_hz((10_000, 5), (10_500, 5)), Some(0.0));
     }
 
     #[test]
     fn rate_is_blank_when_the_time_does_not_advance_or_a_counter_goes_backwards() {
-        assert_eq!(samples_per_second((10_000, 1), (10_000, 2)), None);
-        assert_eq!(samples_per_second((10_000, 100), (11_000, 99)), None);
-        assert_eq!(samples_per_second((10_000, 100), (9_000, 200)), None);
+        assert_eq!(samples_per_second_hz((10_000, 1), (10_000, 2)), None);
+        assert_eq!(samples_per_second_hz((10_000, 100), (11_000, 99)), None);
+        assert_eq!(samples_per_second_hz((10_000, 100), (9_000, 200)), None);
     }
 
     #[test]
@@ -630,7 +602,7 @@ mod tests {
             .series
             .get_mut(&series_key(1, "samples"))
             .unwrap()
-            .points[1][0] = 2.5;
+            .points_meas[1][0] = 2.5;
         assert_eq!(rows(&store, Some(secs(2.0)))[0].samples_per_second, "");
     }
 
@@ -656,9 +628,7 @@ mod tests {
         assert_eq!(at(25.0).received, "15.0 s");
         assert!(at(25.001).stale);
         assert_eq!(at(26.0).received, "16.0 s (stale)");
-        // A stale row stays in the table.
         assert_eq!(rows(&store, Some(secs(600.0))).len(), 1);
-        // No session: no age, never stale.
         assert!(!rows(&store, None)[0].stale);
         assert_eq!(rows(&store, None)[0].received, "—");
     }
@@ -747,7 +717,6 @@ mod tests {
         for (device, name) in [(12, "ESC"), (3, "BARO"), (1, "IMU1"), (9, "SD")] {
             put(&mut store, device, name, secs(1.0), &[(1.0, 1, 1)]);
         }
-        // The row of a frame the dialect refused: no fields.
         store.entries.insert(
             key(0),
             MessageEntry {

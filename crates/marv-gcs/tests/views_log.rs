@@ -1,5 +1,3 @@
-//! Headless tests of the Log view: states built by hand, drawn by egui_kittest, no window.
-
 use std::time::Duration;
 
 use egui_kittest::Harness;
@@ -333,8 +331,6 @@ fn start_is_disabled_with_a_reason_while_a_log_is_replayed() {
     h.get_by_label_contains("Nothing is recorded while a log file is replayed");
 }
 
-// ---- the on-board logs (SD card) section ----
-
 use gcs_mavlink::Access;
 use gcs_mavlink::services::logs::{
     DownloadError, DownloadState, DownloadStatus, ListStatus, LogInfo, LogList,
@@ -365,7 +361,7 @@ fn sd_row(state: &str) -> (MessageKey, MessageEntry) {
                 text("last_error", "MARV_DEVICE_ERROR_NONE"),
                 Field {
                     name: "samples".into(),
-                    value: FieldValue::Number(4321.0),
+                    value: FieldValue::Number { value_meas: 4321.0 },
                 },
             ],
         },
@@ -449,7 +445,11 @@ fn restart_sd_sends_the_device_restart_for_id_9() {
         h.get_by_label("Restart SD").click();
     });
     assert_eq!(commands.len(), 1, "{commands:?}");
-    let Command::SendCommand { command, params } = &commands[0] else {
+    let Command::SendCommand {
+        command,
+        params_meas: params,
+    } = &commands[0]
+    else {
         panic!("{:?}", commands[0])
     };
     assert_eq!(*command as u32, 42_430);

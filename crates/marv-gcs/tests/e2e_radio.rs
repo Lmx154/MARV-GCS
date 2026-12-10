@@ -1,7 +1,3 @@
-//! End to end: the Radio tab's calibration against the simulated vehicle over a real TCP socket, in real
-//! time (docs/link-contract.md section 12). The sticks are fed by the test (the simulator's own
-//! RC_CHANNELS are a sine wave); everything else is the real session and the real simulator.
-
 use std::cell::{Cell, RefCell};
 use std::net::TcpListener;
 use std::rc::Rc;
@@ -67,7 +63,6 @@ impl Rig {
         rig
     }
 
-    /// Polls until `condition` holds, for at most `seconds`.
     fn wait(&self, seconds: f64, mut condition: impl FnMut(&VehicleState) -> bool) -> Option<()> {
         let deadline = Instant::now() + Duration::from_secs_f64(seconds);
         while Instant::now() < deadline {
@@ -96,8 +91,6 @@ impl Drop for Rig {
     }
 }
 
-/// The Radio view drawn over the real session's state, with the sticks the test sets in place of the
-/// RC_CHANNELS the simulator sent. Its commands go to the session.
 struct Window {
     harness: Harness<'static>,
     sticks: Rc<Cell<[u16; 16]>>,
@@ -129,7 +122,9 @@ impl Window {
                 for (i, v) in s.get().iter().enumerate() {
                     let name = format!("chan{}_raw", i + 1);
                     if let Some(field) = entry.fields.iter_mut().find(|f| f.name == name) {
-                        field.value = FieldValue::Number(f64::from(*v));
+                        field.value = FieldValue::Number {
+                            value_meas: f64::from(*v),
+                        };
                     }
                 }
                 let mut commands: Vec<Command> = Vec::new();
@@ -189,7 +184,6 @@ fn apply_writes_twelve_values_the_vehicle_follows_them_and_save_to_flash_is_one_
     assert!(window.forwarded.borrow().is_empty());
     window.click("Apply");
 
-    // Twelve values in the simulator, and nothing else was set.
     let at_least = |n: &str, v: i32| rig.param(n) == Some(ParamValue::Int32(v));
     assert!(
         rig.wait(5.0, |s| s.params.writes.is_empty()
@@ -216,15 +210,11 @@ fn apply_writes_twelve_values_the_vehicle_follows_them_and_save_to_flash_is_one_
     );
     assert!(window.shows("Applied in RAM; not saved to flash"));
 
-    // The vehicle's MANUAL_CONTROL follows the contract's formulas for the new values. The formulas
-    // on a few values of the written parameters first (MIN 988, TRIM 1520, MAX 2012).
     assert_eq!(angle(2012, 988, 1520, 2012, false, 0), 1000);
     assert_eq!(angle(988, 988, 1520, 2012, false, 0), -1000);
     assert_eq!(angle(1520, 988, 1520, 2012, false, 0), 0);
     assert_eq!(angle(1766, 988, 1520, 2012, false, 0), 500);
     assert_eq!(throttle(1500, 988, 2012, false, 0), 500);
-    // Then the stream: a RC_CHANNELS and the MANUAL_CONTROL of the same instant (the same count, 5 Hz
-    // both), read after the new values were in effect.
     let count = |s: &VehicleState, name: &str| s.messages.entry(name, 0).map(|e| e.count);
     let baseline = count(&rig.session.state(), "MANUAL_CONTROL").expect("MANUAL_CONTROL arrives");
     let mut checked = false;
@@ -242,11 +232,11 @@ fn apply_writes_twelve_values_the_vehicle_follows_them_and_save_to_flash_is_one_
             continue;
         }
         let raw: Vec<u16> = (1..=16)
-            .map(|i| rc.number(&format!("chan{i}_raw")).expect("channel") as u16)
+            .map(|i| rc.number_meas(&format!("chan{i}_raw")).expect("channel") as u16)
             .collect();
         let channels: [u16; 16] = raw.try_into().expect("16 channels");
         let want = manual_control(1, &channels, |name| rig.param(name)).expect("RC parameters");
-        let got = |name: &str| mc.number(name).expect("field") as i16;
+        let got = |name: &str| mc.number_meas(name).expect("field") as i16;
         assert_eq!(
             (got("x"), got("y"), got("z"), got("r")),
             (want.x, want.y, want.z, want.r),
@@ -256,7 +246,6 @@ fn apply_writes_twelve_values_the_vehicle_follows_them_and_save_to_flash_is_one_
     }
     assert!(checked, "no matching RC_CHANNELS and MANUAL_CONTROL pair");
 
-    // Save to flash: one command 245 with param1 = 1; the line goes only after the vehicle accepts.
     window.click("Save to flash");
     let saves: Vec<String> = window
         .forwarded
@@ -320,7 +309,6 @@ fn applying_rcmap_roll_2_makes_the_simulator_report_channel_2_as_roll() {
     let rig = Rig::start();
     let mut window = Window::open(rig.session.clone());
 
-    // Roll is the first drop-down; pick channel 2 and apply.
     window
         .harness
         .get_all_by_role(Role::ComboBox)
@@ -343,7 +331,6 @@ fn applying_rcmap_roll_2_makes_the_simulator_report_channel_2_as_roll() {
     assert_eq!(window.forwarded.borrow().len(), 1);
     assert!(window.forwarded.borrow()[0].contains("RCMAP_ROLL"));
 
-    // The simulator holds it, and the write is confirmed.
     assert!(
         rig.wait(5.0, |s| s.params.writes.is_empty()
             && rig.param("RCMAP_ROLL") == Some(ParamValue::Int32(2)))
@@ -360,7 +347,6 @@ fn applying_rcmap_roll_2_makes_the_simulator_report_channel_2_as_roll() {
     window.harness.run();
     assert!(window.shows("Applied in RAM; not saved to flash"));
 
-    // The tag moved to channel 2 (rows 1 and 2 are the first two with the default MIN 1100).
     let rows: Vec<String> = window
         .harness
         .get_all_by_label_contains("MIN 1100")
@@ -372,8 +358,6 @@ fn applying_rcmap_roll_2_makes_the_simulator_report_channel_2_as_roll() {
         "{rows:?}"
     );
 
-    // MANUAL_CONTROL `y` is the angle of channel 2 for the contract's formula (defaults: MIN 1100, TRIM 1500,
-    // MAX 1900), taken from a RC_CHANNELS and the MANUAL_CONTROL of the same instant after the write.
     let count = |s: &VehicleState, name: &str| s.messages.entry(name, 0).map(|e| e.count);
     let baseline = count(&rig.session.state(), "MANUAL_CONTROL").expect("MANUAL_CONTROL arrives");
     let mut checked = false;
@@ -390,10 +374,10 @@ fn applying_rcmap_roll_2_makes_the_simulator_report_channel_2_as_roll() {
         if mc.count <= baseline + 1 || rc.count != mc.count {
             continue;
         }
-        let channel2 = rc.number("chan2_raw").expect("channel 2") as u16;
+        let channel2 = rc.number_meas("chan2_raw").expect("channel 2") as u16;
         let want = i32::from(angle(channel2, 1100, 1500, 1900, false, 0));
         assert_eq!(
-            mc.number("y").expect("y") as i32,
+            mc.number_meas("y").expect("y") as i32,
             want,
             "channel 2 = {channel2}"
         );

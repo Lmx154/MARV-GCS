@@ -1,5 +1,3 @@
-//! Headless test of the Devices view with a hand-built message store.
-
 use std::time::Duration;
 
 use egui_kittest::Harness;
@@ -32,7 +30,9 @@ fn device(instance: u8, name: &str, state: &str) -> (MessageKey, MessageEntry) {
                 text("last_error", "MARV_DEVICE_ERROR_NONE".into()),
                 Field {
                     name: "samples".into(),
-                    value: FieldValue::Number(12_345.0),
+                    value: FieldValue::Number {
+                        value_meas: 12_345.0,
+                    },
                 },
             ],
         },
@@ -64,7 +64,6 @@ fn the_devices_view_shows_a_row_per_device_and_says_when_there_is_none() {
     for (key, entry) in [device(2, "IMU2", "DEGRADED"), device(1, "IMU1", "OK")] {
         state.messages.entries.insert(key, entry);
     }
-    // Tall enough for the preset cards above the table: only the rows in view are drawn.
     let mut harness = Harness::builder()
         .with_size(eframe::egui::vec2(800.0, 1400.0))
         .build_ui(|ui| {
@@ -87,7 +86,6 @@ fn the_devices_view_shows_a_row_per_device_and_says_when_there_is_none() {
 
 #[test]
 fn a_tall_view_in_a_short_window_is_reached_by_scrolling_the_page() {
-    // The app wraps every view that scrolls() in one vertical page scroll (Map excepted).
     for view in views::all() {
         assert_eq!(view.scrolls(), view.name() != "Map", "{}", view.name());
     }

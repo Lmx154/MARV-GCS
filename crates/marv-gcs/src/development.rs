@@ -1,19 +1,14 @@
-//! The Development tab without a window: the folders it works in, which image the board on USB runs, the vehicle and
-//! environment the simulator plays, the commands it starts (the HIL flash, Gazebo, `marv-hil`), the virtual
-//! transmitter's console lines, and what the running processes have printed.
-
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 mod parse;
 mod process;
 
 pub use parse::{
-    EnvReport, Health, Line, Status, Summary, card_mass_kg, classify, delay_health,
+    EnvReport, Health, Line, Status, Summary, card_mass_kg_meas, classify, delay_health,
     hover_learned_n, hover_notice, ms, rate_health,
 };
 pub use process::{Polled, Proc, STOP_GRACE, Spec, Wake};
@@ -23,20 +18,23 @@ pub const FLASH_TIMEOUT_S: u32 = 70;
 pub const FLASH_TYPICAL_S: f64 = 35.0;
 pub const SEND_EVERY: Duration = Duration::from_millis(50);
 pub const BY_ID: &str = "/dev/serial/by-id";
-pub const GRAVITY: f64 = 9.80665;
-pub const MIN_MASS_KG: f64 = 0.5;
-pub const PAYLOAD_KG: (f64, f64) = (-0.3, 0.8);
-pub const THRUST_GAIN: (f64, f64) = (0.5, 1.5);
-pub const WIND_MPS: (f64, f64) = (0.0, 15.0);
-pub const GUST_MPS: (f64, f64) = (0.0, 5.0);
-pub const MAX_LEVEL: f64 = 2000.0;
+pub const GRAVITY_MPS2: f64 = 9.80665;
+pub const PAYLOAD_MIN_KG_MEAS: f64 = -0.3;
+pub const PAYLOAD_MAX_KG_MEAS: f64 = 0.8;
+pub const THRUST_GAIN_MIN_RATIO: f64 = 0.5;
+pub const THRUST_GAIN_MAX_RATIO: f64 = 1.5;
+pub const WIND_MIN_MPS: f64 = 0.0;
+pub const WIND_MAX_MPS: f64 = 15.0;
+pub const GUST_MIN_MPS: f64 = 0.0;
+pub const GUST_MAX_MPS: f64 = 5.0;
+pub const MAX_LEVEL_COUNT: f64 = 2000.0;
 const BOARD_NAME: &str = "MARV_V2";
 const SCAN_EVERY: Duration = Duration::from_secs(1);
 const LINK_RETRY: Duration = Duration::from_secs(3);
 const FLASH_LOG_CHECK: Duration = Duration::from_secs(1);
 const FLASH_LOG_READ: u64 = 1 << 20;
 const GZ_VERSION: &str = "8.15.0";
-pub const CENTER_THROTTLE: f32 = 0.5;
+pub const CENTER_THROTTLE_NORM: f32 = 0.5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -182,8 +180,8 @@ impl Board {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Env {
-    pub payload_kg: f64,
-    pub thrust_gain: f64,
+    pub payload_kg_meas: f64,
+    pub thrust_gain_ratio: f64,
     pub wind_mps: f64,
     pub wind_from_deg: f64,
     pub gust_mps: f64,
@@ -192,8 +190,8 @@ pub struct Env {
 impl Default for Env {
     fn default() -> Self {
         Env {
-            payload_kg: 0.0,
-            thrust_gain: 1.0,
+            payload_kg_meas: 0.0,
+            thrust_gain_ratio: 1.0,
             wind_mps: 0.0,
             wind_from_deg: 0.0,
             gust_mps: 0.0,
@@ -212,11 +210,19 @@ fn within(value: f64, (low, high): (f64, f64), fallback: f64) -> f64 {
 impl Env {
     pub fn clamped(self) -> Env {
         Env {
-            payload_kg: within(self.payload_kg, PAYLOAD_KG, 0.0),
-            thrust_gain: within(self.thrust_gain, THRUST_GAIN, 1.0),
-            wind_mps: within(self.wind_mps, WIND_MPS, 0.0),
+            payload_kg_meas: within(
+                self.payload_kg_meas,
+                (PAYLOAD_MIN_KG_MEAS, PAYLOAD_MAX_KG_MEAS),
+                0.0,
+            ),
+            thrust_gain_ratio: within(
+                self.thrust_gain_ratio,
+                (THRUST_GAIN_MIN_RATIO, THRUST_GAIN_MAX_RATIO),
+                1.0,
+            ),
+            wind_mps: within(self.wind_mps, (WIND_MIN_MPS, WIND_MAX_MPS), 0.0),
             wind_from_deg: within(self.wind_from_deg, (0.0, 360.0), 0.0),
-            gust_mps: within(self.gust_mps, GUST_MPS, 0.0),
+            gust_mps: within(self.gust_mps, (GUST_MIN_MPS, GUST_MAX_MPS), 0.0),
         }
     }
 
@@ -224,9 +230,9 @@ impl Env {
         let env = self.clamped();
         vec![
             "--payload-kg".to_string(),
-            format!("{:.3}", env.payload_kg),
+            format!("{:.3}", env.payload_kg_meas),
             "--thrust-gain".to_string(),
-            format!("{:.2}", env.thrust_gain),
+            format!("{:.2}", env.thrust_gain_ratio),
             "--wind-mps".to_string(),
             format!("{:.1}", env.wind_mps),
             "--wind-from-deg".to_string(),
@@ -239,8 +245,8 @@ impl Env {
     pub fn lines(&self) -> [String; 3] {
         let env = self.clamped();
         [
-            format!("payload {:.3}", env.payload_kg),
-            format!("thrust {:.2}", env.thrust_gain),
+            format!("payload {:.3}", env.payload_kg_meas),
+            format!("thrust {:.2}", env.thrust_gain_ratio),
             format!(
                 "wind {:.1} {:.0} {:.1}",
                 env.wind_mps, env.wind_from_deg, env.gust_mps
@@ -248,14 +254,14 @@ impl Env {
         ]
     }
 
-    pub fn total_kg(&self, card_kg: f64) -> f64 {
-        card_kg + self.clamped().payload_kg
+    pub fn total_kg_meas(&self, card_kg_meas: f64) -> f64 {
+        card_kg_meas + self.clamped().payload_kg_meas
     }
 
     pub fn matches(&self, report: &EnvReport) -> bool {
         let env = self.clamped();
-        (env.payload_kg - report.payload_kg).abs() < 0.0006
-            && (env.thrust_gain - report.thrust_gain).abs() < 0.006
+        (env.payload_kg_meas - report.payload_kg_meas).abs() < 0.0006
+            && (env.thrust_gain_ratio - report.thrust_gain_ratio).abs() < 0.006
             && (env.wind_mps - report.wind_mps).abs() < 0.06
             && (env.wind_from_deg.round() - report.wind_from_deg).abs() < 0.6
             && (env.gust_mps - report.gust_mps).abs() < 0.06
@@ -281,51 +287,55 @@ pub fn compass_word(from_deg: f64) -> &'static str {
 pub struct Preset {
     pub name: &'static str,
     pub tip: &'static str,
-    pub total_kg: Option<f64>,
-    pub thrust_gain: f64,
+    pub total_kg_meas: Option<f64>,
+    pub thrust_gain_ratio: f64,
 }
 
 pub const PRESETS: [Preset; 4] = [
     Preset {
         name: "Stock",
         tip: "The vehicle exactly as the card describes it: no payload, new propellers.",
-        total_kg: None,
-        thrust_gain: 1.0,
+        total_kg_meas: None,
+        thrust_gain_ratio: 1.0,
     },
     Preset {
         name: "Light 992 g",
         tip: "The light rig that flies today: 992 g in all, 78 g over the card.",
-        total_kg: Some(0.992),
-        thrust_gain: 1.0,
+        total_kg_meas: Some(0.992),
+        thrust_gain_ratio: 1.0,
     },
     Preset {
         name: "Heavy rig 1518 g",
         tip: "The planned heavy rig: lidar deck, Raspberry Pi 5 and the 5000 mAh pack, 1518 g in all.",
-        total_kg: Some(1.518),
-        thrust_gain: 1.0,
+        total_kg_meas: Some(1.518),
+        thrust_gain_ratio: 1.0,
     },
     Preset {
         name: "Props worn 0.85",
         tip: "Stock mass with worn or chipped propellers: every motor gives 85 % of its new thrust.",
-        total_kg: None,
-        thrust_gain: 0.85,
+        total_kg_meas: None,
+        thrust_gain_ratio: 0.85,
     },
 ];
 
 impl Preset {
-    pub fn apply(&self, env: &mut Env, card_kg: Option<f64>) {
-        env.payload_kg = match (self.total_kg, card_kg) {
-            (Some(total), Some(card)) => within(total - card, PAYLOAD_KG, 0.0),
+    pub fn apply(&self, env: &mut Env, card_kg_meas: Option<f64>) {
+        env.payload_kg_meas = match (self.total_kg_meas, card_kg_meas) {
+            (Some(total), Some(card)) => within(
+                total - card,
+                (PAYLOAD_MIN_KG_MEAS, PAYLOAD_MAX_KG_MEAS),
+                0.0,
+            ),
             _ => 0.0,
         };
-        env.thrust_gain = self.thrust_gain;
+        env.thrust_gain_ratio = self.thrust_gain_ratio;
     }
 
-    pub fn selected(&self, env: &Env, card_kg: Option<f64>) -> bool {
+    pub fn selected(&self, env: &Env, card_kg_meas: Option<f64>) -> bool {
         let mut preset = *env;
-        self.apply(&mut preset, card_kg);
-        (preset.payload_kg - env.payload_kg).abs() < 0.0006
-            && (preset.thrust_gain - env.thrust_gain).abs() < 0.006
+        self.apply(&mut preset, card_kg_meas);
+        (preset.payload_kg_meas - env.payload_kg_meas).abs() < 0.0006
+            && (preset.thrust_gain_ratio - env.thrust_gain_ratio).abs() < 0.006
     }
 }
 
@@ -434,12 +444,12 @@ pub struct ScriptInfo {
     pub name: String,
     pub title: String,
     pub about: String,
-    pub seconds: f64,
+    pub duration_s: f64,
 }
 
 pub fn describe_script(name: &str, text: &str) -> ScriptInfo {
     let stem = name.strip_suffix(".txt").unwrap_or(name);
-    let seconds = text
+    let duration_s = text
         .lines()
         .filter_map(|line| line.trim().strip_prefix("sleep "))
         .filter_map(|value| value.trim().parse::<f64>().ok())
@@ -472,7 +482,7 @@ pub fn describe_script(name: &str, text: &str) -> ScriptInfo {
         name: name.to_string(),
         title,
         about,
-        seconds,
+        duration_s,
     }
 }
 
@@ -533,10 +543,10 @@ impl Button {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Virtual {
-    pub throttle: f32,
-    pub roll: f32,
-    pub pitch: f32,
-    pub yaw: f32,
+    pub throttle_norm: f32,
+    pub roll_norm: f32,
+    pub pitch_norm: f32,
+    pub yaw_norm: f32,
     pub mode: Option<FlightMode>,
     pub mission: bool,
     sent_throttle: String,
@@ -547,10 +557,10 @@ pub struct Virtual {
 impl Default for Virtual {
     fn default() -> Self {
         Virtual {
-            throttle: 0.0,
-            roll: 0.0,
-            pitch: 0.0,
-            yaw: 0.0,
+            throttle_norm: 0.0,
+            roll_norm: 0.0,
+            pitch_norm: 0.0,
+            yaw_norm: 0.0,
             mode: Some(FlightMode::Pos),
             mission: false,
             sent_throttle: String::new(),
@@ -587,12 +597,12 @@ impl Virtual {
             Button::Mode(mode) => self.mode = Some(mode),
             Button::Mission(on) => self.mission = on,
             Button::Center => {
-                self.roll = 0.0;
-                self.pitch = 0.0;
-                self.yaw = 0.0;
-                self.throttle = CENTER_THROTTLE;
+                self.roll_norm = 0.0;
+                self.pitch_norm = 0.0;
+                self.yaw_norm = 0.0;
+                self.throttle_norm = CENTER_THROTTLE_NORM;
                 self.sent_sticks = sticks_line(0.0, 0.0, 0.0);
-                self.sent_throttle = throttle_line(CENTER_THROTTLE);
+                self.sent_throttle = throttle_line(CENTER_THROTTLE_NORM);
             }
             Button::Arm | Button::Disarm => {}
         }
@@ -600,8 +610,8 @@ impl Virtual {
     }
 
     pub fn pending(&self) -> bool {
-        throttle_line(self.throttle) != self.sent_throttle
-            || sticks_line(self.roll, self.pitch, self.yaw) != self.sent_sticks
+        throttle_line(self.throttle_norm) != self.sent_throttle
+            || sticks_line(self.roll_norm, self.pitch_norm, self.yaw_norm) != self.sent_sticks
     }
 
     pub fn next_line(&mut self, now: Instant) -> Option<String> {
@@ -611,13 +621,13 @@ impl Virtual {
         {
             return None;
         }
-        let throttle = throttle_line(self.throttle);
+        let throttle = throttle_line(self.throttle_norm);
         if throttle != self.sent_throttle {
             self.sent_throttle.clone_from(&throttle);
             self.last_send = Some(now);
             return Some(throttle);
         }
-        let sticks = sticks_line(self.roll, self.pitch, self.yaw);
+        let sticks = sticks_line(self.roll_norm, self.pitch_norm, self.yaw_norm);
         if sticks != self.sent_sticks {
             self.sent_sticks.clone_from(&sticks);
             self.last_send = Some(now);
@@ -717,7 +727,7 @@ impl Slot {
 pub enum Phase {
     Idle,
     Starting,
-    Settling(f64),
+    Settling { before_rc_s: f64 },
     Ready,
     Ended(Option<i32>),
 }
@@ -769,8 +779,8 @@ impl HilState {
     pub fn apply(&mut self, line: &str, now: Instant) {
         match classify(line) {
             Line::Status(status) => self.status = Some(status),
-            Line::Settling(seconds) => {
-                self.phase = Phase::Settling(seconds);
+            Line::Settling { before_rc_s } => {
+                self.phase = Phase::Settling { before_rc_s };
                 self.settle_at = Some(now);
                 self.log.push(line.to_string());
             }
@@ -799,14 +809,14 @@ impl HilState {
         }
     }
 
-    pub fn settle_left(&self, now: Instant) -> Option<f64> {
-        let Phase::Settling(seconds) = self.phase else {
+    pub fn settle_left_s(&self, now: Instant) -> Option<f64> {
+        let Phase::Settling { before_rc_s } = self.phase else {
             return None;
         };
         let since = self
             .settle_at
             .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f64());
-        Some((seconds - since).max(0.0))
+        Some((before_rc_s - since).max(0.0))
     }
 }
 
@@ -901,7 +911,7 @@ impl Flash {
         })
     }
 
-    pub fn progress(&self, now: Instant) -> f32 {
+    pub fn progress_frac(&self, now: Instant) -> f32 {
         match self.result {
             FlashResult::Flashed => 1.0,
             _ => (self.elapsed(now).as_secs_f64() / FLASH_TYPICAL_S).min(0.95) as f32,
@@ -961,7 +971,7 @@ pub struct Development {
     pub hil: Hil,
     pub env: Env,
     pub sent_env: Option<Env>,
-    pub card_kg: Option<f64>,
+    pub card_kg_meas: Option<f64>,
     pub board: Board,
     pub notice: Option<String>,
     pub queued: Option<Run>,
@@ -992,7 +1002,7 @@ impl Development {
             hil: Hil::default(),
             env: Env::default(),
             sent_env: None,
-            card_kg: None,
+            card_kg_meas: None,
             board: Board {
                 image: Image::Absent,
                 mavlink: None,
@@ -1013,10 +1023,6 @@ impl Development {
 
     pub fn environment(wake: Wake) -> Development {
         Development::new(Store::environment(), std::env::var("HOME").ok(), wake)
-    }
-
-    pub fn without_wake() -> Development {
-        Development::environment(Arc::new(|| {}))
     }
 
     pub fn set_board_dir(&mut self, dir: PathBuf) {
@@ -1049,9 +1055,9 @@ impl Development {
         let sim = self.sim_dir();
         self.scripts = list_scripts(&sim);
         self.script_infos = script_infos(&sim, &self.scripts);
-        self.card_kg = fs::read_to_string(self.card_file())
+        self.card_kg_meas = fs::read_to_string(self.card_file())
             .ok()
-            .and_then(|text| card_mass_kg(&text));
+            .and_then(|text| card_mass_kg_meas(&text));
     }
 
     pub fn busy(&self) -> bool {

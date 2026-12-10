@@ -8,15 +8,12 @@ fn tile(zoom: u8, x: u32, y: u32) -> TileId {
     TileId { x, y, zoom }
 }
 
-/// A scratch folder of this test.
 fn folder(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("marv-tilestore-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
 
-/// A server on this computer: `/ok/..` answers 200 with `body`, `/gone/..` 404, anything else 500. It counts the
-/// requests.
 fn serve(body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -127,7 +124,6 @@ fn a_fetched_tile_is_kept_and_then_read_from_disk_without_the_network_even_when_
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     let file = dir.join("imagery/3/1/2");
     assert_eq!(std::fs::read(&file).unwrap(), b"tile bytes");
-    // A file from long ago is as good as a new one.
     let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
     std::fs::File::options()
         .write(true)
@@ -143,7 +139,6 @@ fn a_fetched_tile_is_kept_and_then_read_from_disk_without_the_network_even_when_
         );
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "no second request");
-    // The other layer's folder is separate.
     assert_eq!(
         fetcher(Some(dir.clone()), &base, true, "ok").get(Layer::Streets, tile(3, 1, 2)),
         Fetched::Offline
@@ -229,7 +224,6 @@ fn the_map_draws_a_stored_tile_offline_and_over_zoomed_from_the_last_zoom() {
         closer.uv,
         Rect::from_min_max(pos2(5.0 / 16.0, 15.0 / 16.0), pos2(6.0 / 16.0, 1.0))
     );
-    // A tile off the grid is nothing.
     assert!(tiles.at(tile(3, 8, 0)).is_none());
     drop(tiles);
     let _ = std::fs::remove_dir_all(dir);
@@ -254,7 +248,6 @@ fn a_tile_that_is_not_an_image_is_discarded_so_it_is_fetched_again() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Needs a network: `cargo test -p marv-gcs -- --ignored live`.
 #[test]
 #[ignore = "needs a network"]
 fn live_the_real_servers_answer_over_https_and_the_tiles_decode() {

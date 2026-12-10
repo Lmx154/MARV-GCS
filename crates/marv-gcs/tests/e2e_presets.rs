@@ -1,8 +1,3 @@
-//! End to end: the Devices tab's BARO and IMU preset cards against the simulated vehicle over a real
-//! TCP socket, in real time (docs/link-contract.md section 13). A preset is the station writing the
-//! fields one by one; the card judges the echoes against the table (`gcs_mavlink::presets`), and this
-//! file compares what the simulator holds with the same table.
-
 use std::cell::RefCell;
 use std::net::TcpListener;
 use std::rc::Rc;
@@ -97,7 +92,6 @@ impl Drop for Rig {
     }
 }
 
-/// The Devices view drawn over the real session's state; its commands go to the session.
 struct Window {
     harness: Harness<'static>,
     forwarded: Rc<RefCell<Vec<String>>>,
@@ -164,7 +158,7 @@ fn the_simulators_defaults_are_the_default_preset_of_every_sensor() {
 fn stored(rig: &Rig, field: &str) -> Value {
     match rig.param(field).unwrap_or_else(|| panic!("{field}")) {
         ParamValue::Int32(v) => Value::I32(v),
-        ParamValue::Real32(v) => Value::F32(v),
+        ParamValue::Real32 { value_meas: v } => Value::F32 { value_meas: v },
         other => panic!("{field}: {other:?}"),
     }
 }
@@ -196,7 +190,6 @@ fn baro_smooth_is_applied_by_three_writes_and_saved_only_when_asked() {
     assert_eq!(rig.param("BARO_OSR_P"), Some(ParamValue::Int32(16)));
 
     window.click_nth("Apply", 2);
-    // The three changed fields left the window, the one that goes down first.
     let forwarded = window.forwarded.borrow().clone();
     assert_eq!(forwarded.len(), 3, "{forwarded:?}");
     for (sent, field) in forwarded
@@ -325,8 +318,6 @@ fn imu1_smooth_is_pending_until_save_and_reboot_which_sends_245_then_246() {
     );
     window.click_nth(&format!("Confirm: {SAVE_AND_REBOOT}"), 0);
 
-    // The card sends 246 in the frame in which it sees 245 accepted, so only the last record is
-    // reliably seen: 246 finished and accepted. That 246 left at all proves the vehicle's ACCEPTED of 245.
     let mut finished: Vec<u32> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(12);
     while !finished.contains(&246) {
@@ -358,13 +349,9 @@ fn imu1_smooth_is_pending_until_save_and_reboot_which_sends_245_then_246() {
     assert!(commands[0].contains("MAV_CMD_PREFLIGHT_STORAGE"));
     assert!(commands[1].contains("MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN"));
     assert!(commands[1].contains("[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"));
-    // The simulator does not reboot: the stored values are as they were.
     assert_eq!(rig.param("IMU1_ODR_HZ"), Some(ParamValue::Int32(400)));
 }
 
-/// GNSS Fast and back: the simulator enforces the firmware's rule that 100 ms needs GPS_GNSS 1, so the
-/// writes only succeed in the order the card sends them (the constellation set first for the faster
-/// rate, the rate first for the slower one).
 #[test]
 fn gnss_fast_and_flight_are_applied_in_an_order_the_cross_rule_accepts() {
     let rig = Rig::start();

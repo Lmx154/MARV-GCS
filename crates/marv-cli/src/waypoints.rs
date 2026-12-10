@@ -1,7 +1,3 @@
-//! The waypoint file the window's map tab keeps: QGC WPL 110 text (`crates/marv-gcs/src/missions.rs`, which this
-//! reads and writes the same way: that crate is the window's and depends on a GUI, so the format is repeated here).
-//! Row 0 is a home placeholder and is never sent; the waypoints are rows 1 to n, frame 3, command 16.
-
 use std::fmt::Write as _;
 
 use gcs_mavlink::services::missions::{MissionPoint, degrees_to_e7};
@@ -12,10 +8,13 @@ const CMD_NAV_WAYPOINT: u32 = 16;
 
 const CMD_NAV_RETURN: u32 = 20;
 
-/// The waypoints and the return height of a QGC WPL 110 text, ready to send: row 0 is skipped; every other row
-/// must be a `MAV_CMD_NAV_WAYPOINT` in `MAV_FRAME_GLOBAL_RELATIVE_ALT` on the globe, except a last row with command
-/// 20 (the return item), whose altitude is the return height (`None` when the file has no such row).
-pub fn parse(text: &str) -> Result<(Vec<MissionPoint>, Option<f32>), String> {
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaypointFile {
+    pub points: Vec<MissionPoint>,
+    pub return_height_m: Option<f32>,
+}
+
+pub fn parse(text: &str) -> Result<WaypointFile, String> {
     let mut lines = text.lines().enumerate();
     match lines.next() {
         Some((_, first)) if first.trim() == HEADER => {}
@@ -102,20 +101,20 @@ pub fn parse(text: &str) -> Result<(Vec<MissionPoint>, Option<f32>), String> {
         points.push(MissionPoint {
             lat_e7,
             lon_e7,
-            z: alt,
+            z_m: alt,
         });
     }
-    Ok((points, return_height))
+    Ok(WaypointFile {
+        points,
+        return_height_m: return_height,
+    })
 }
 
-/// Degrees of a wire value of degrees x 10^7, to 7 decimals.
 pub fn degrees(e7: i32) -> String {
     format!("{:.7}", f64::from(e7) / 1e7)
 }
 
-/// The text of a list in QGC WPL 110, as the map tab writes it: row 0 is a home placeholder at the first
-/// waypoint's position (0, 0 for an empty list), row i the waypoint `seq` i - 1.
-pub fn to_wpl(points: &[MissionPoint], return_height: Option<f32>) -> String {
+pub fn to_wpl(points: &[MissionPoint], return_height_m: Option<f32>) -> String {
     let mut text = format!("{HEADER}\n");
     let (home_lat, home_lon) = points.first().map_or((0.0, 0.0), |p| {
         (f64::from(p.lat_e7) / 1e7, f64::from(p.lon_e7) / 1e7)
@@ -131,10 +130,10 @@ pub fn to_wpl(points: &[MissionPoint], return_height: Option<f32>) -> String {
             i + 1,
             f64::from(p.lat_e7) / 1e7,
             f64::from(p.lon_e7) / 1e7,
-            p.z
+            p.z_m
         );
     }
-    if let Some(height) = return_height {
+    if let Some(height) = return_height_m {
         let _ = writeln!(
             text,
             "{}\t0\t{FRAME_GLOBAL_RELATIVE_ALT}\t{CMD_NAV_RETURN}\t0\t0\t0\t0\t0\t0\t{height}\t1",

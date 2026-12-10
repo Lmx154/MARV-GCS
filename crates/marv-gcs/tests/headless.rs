@@ -1,5 +1,3 @@
-//! Headless tests: the views and the connection bar drawn by egui_kittest, no window.
-
 use std::time::Duration;
 
 use egui_kittest::Harness;
@@ -177,7 +175,6 @@ fn the_longest_status_stays_on_the_line_of_the_buttons_in_a_1100_pixel_window() 
     }
 }
 
-/// Draws the bar, lets `interact` click on it, and returns the action the bar produced.
 fn bar_action(mut bar: Bar, interact: impl FnOnce(&mut Harness<'_>)) -> Option<Action> {
     let produced = std::cell::RefCell::new(None);
     {

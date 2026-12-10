@@ -1,12 +1,3 @@
-//! `marv-cli log survey`: the survey presses of a DataFlash log of the MARV firmware as a saved waypoint list.
-//!
-//! A press is an RC channel (default 9) going from low to high in `RCIN` and staying high for at least
-//! `MIN_HIGH_SAMPLES` samples. Its point is the median latitude and longitude of the receiver's own fixes (`GPS`
-//! records with a 3D fix or better) within the press, widened by `WIDEN_US` each side. The list goes into the
-//! window's store (`$XDG_DATA_HOME/marv-gcs/missions`, else `$HOME/.local/share/marv-gcs/missions`) as
-//! `<name>.waypoints`, in the format `crates/marv-gcs/src/missions.rs` writes (`waypoints::to_wpl`).
-//! Nothing printed contains a coordinate; the coordinates go only into the file.
-
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,17 +9,11 @@ use crate::args::SurveyCommand;
 use crate::exit;
 use crate::waypoints;
 
-/// A press needs the channel high for this many consecutive RCIN samples (a one-sample blip is not a press).
 pub const MIN_HIGH_SAMPLES: usize = 2;
-/// The channel's own range over the log must be at least this many raw units, else it never moved.
-pub const MIN_RANGE: f64 = 400.0;
-/// The fixes of a press are those within this long before the first and after the last high sample.
+pub const MIN_RANGE_MEAS: f64 = 400.0;
 pub const WIDEN_US: u64 = 300_000;
-/// A mission holds this many waypoints.
 pub const MAX_POINTS: usize = 16;
-/// `GPS.Status` of a 3D fix; higher is better.
-pub const FIX_3D: f64 = 3.0;
-/// The longest list name, in characters (the window's `NAME_MAX`).
+pub const FIX_3D_MEAS: f64 = 3.0;
 const NAME_MAX: usize = 64;
 
 struct Fix {
@@ -49,15 +34,12 @@ struct Point {
     lon: f64,
 }
 
-/// What the log gave: the channel's samples, the fixes with a 3D fix or better, and a GPS date.
 struct Data {
     rcin: Vec<(u64, f64)>,
     fixes: Vec<Fix>,
-    /// Unix seconds of the first 3D fix that has a GPS week.
     gps_unix_s: Option<i64>,
 }
 
-/// The GPS record's HDop column (0.01 units) at its largest value, 327.67: the receiver gave none.
 const HDOP_NOT_AVAILABLE: f64 = 327.0;
 
 fn read(path: &Path, channel: u8) -> Result<Data, String> {
@@ -79,14 +61,14 @@ fn read(path: &Path, channel: u8) -> Result<Data, String> {
         match rec.type_name() {
             "RCIN" => {
                 rcin_seen = true;
-                let Some(v) = rec.number_of(&column) else {
+                let Some(v) = rec.number_of_meas(&column) else {
                     return Err(format!("the RCIN record has no column {column}"));
                 };
                 data.rcin.push((t, v));
             }
-            "GPS" if rec.number_of("I").is_none_or(|i| i == 0.0) => {
-                let num = |name: &str| rec.number_of(name).unwrap_or(f64::NAN);
-                if num("Status") < FIX_3D {
+            "GPS" if rec.number_of_meas("I").is_none_or(|i| i == 0.0) => {
+                let num = |name: &str| rec.number_of_meas(name).unwrap_or(f64::NAN);
+                if num("Status") < FIX_3D_MEAS {
                     continue;
                 }
                 let (lat, lon) = (num("Lat"), num("Lng"));
@@ -117,14 +99,13 @@ fn read(path: &Path, channel: u8) -> Result<Data, String> {
     Ok(data)
 }
 
-/// The presses of the samples, or `None` when the channel's range is under `MIN_RANGE`.
 fn presses(samples: &[(u64, f64)]) -> Option<Vec<Press>> {
     let min = samples.iter().map(|s| s.1).fold(f64::INFINITY, f64::min);
     let max = samples
         .iter()
         .map(|s| s.1)
         .fold(f64::NEG_INFINITY, f64::max);
-    if samples.is_empty() || max - min < MIN_RANGE {
+    if samples.is_empty() || max - min < MIN_RANGE_MEAS {
         return None;
     }
     let mid = (min + max) / 2.0;
@@ -160,7 +141,6 @@ fn median(mut values: Vec<f64>) -> f64 {
     }
 }
 
-/// Great-circle distance in metres (haversine, mean Earth radius), as the window's `distance_m`.
 fn distance_m(a: &Point, b: &Point) -> f64 {
     const EARTH_RADIUS_M: f64 = 6_371_008.8;
     let (lat1, lat2) = (a.lat.to_radians(), b.lat.to_radians());
@@ -170,7 +150,6 @@ fn distance_m(a: &Point, b: &Point) -> f64 {
     2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
 }
 
-/// The window's rules for a list name (`missions::name_problem`).
 fn name_problem(name: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
         Some("the name is empty")
@@ -190,7 +169,6 @@ fn name_problem(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The window's folder of lists (`missions::data_dir` of the environment).
 fn store_dir() -> Option<PathBuf> {
     let absolute = |name: &str| {
         std::env::var(name)
@@ -203,7 +181,6 @@ fn store_dir() -> Option<PathBuf> {
     Some(base.join("marv-gcs").join("missions"))
 }
 
-/// YYYYMMDD of a Unix time (civil date from days, proleptic Gregorian).
 fn yyyymmdd(unix_s: i64) -> String {
     let z = unix_s.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -300,7 +277,7 @@ pub fn run(command: &SurveyCommand, out: &mut dyn Write, err: &mut dyn Write) ->
             MissionPoint {
                 lat_e7,
                 lon_e7,
-                z: command.alt_m as f32,
+                z_m: command.alt_m as f32,
             },
             point,
         ));

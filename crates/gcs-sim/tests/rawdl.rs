@@ -1,5 +1,3 @@
-//! The simulated vehicle's fast log download (the firmware's raw download mode), in virtual time.
-
 use gcs_sim::{SimConfig, SimVehicle, log_bytes};
 use mavlink::dialects::common::{COMMAND_LONG_DATA, MavCmd, MavMessage, MavResult};
 use mavlink::{MAVLinkV2MessageRaw, MavHeader, MavlinkReader};
@@ -58,7 +56,6 @@ fn decode(bytes: &[u8]) -> Vec<MavMessage> {
     out
 }
 
-/// (op, status, id, offset, payload) of each reply, checking magic and CRC.
 fn replies(mut bytes: &[u8]) -> Vec<(u8, u8, u16, u32, Vec<u8>)> {
     let mut out = Vec::new();
     while !bytes.is_empty() {
@@ -93,7 +90,6 @@ fn accepted_then_only_replies_a_read_past_the_end_marks_eof_and_exit_returns_to_
     assert_eq!(ack_result(&out), Some(MavResult::MAV_RESULT_ACCEPTED));
     assert_eq!(decode(&out).len(), 1, "nothing after the ACK");
     assert!(v.raw_active());
-    // Log 2 is 12 345 bytes: a READ for 20 000 is the whole log in 7680-byte replies, then EOF at 12 345.
     let mut raw = v.step(20, &request(2, 2, 0, 20_000));
     for t in 21..40 {
         raw.extend(v.step(t, &[]));
@@ -105,7 +101,6 @@ fn accepted_then_only_replies_a_read_past_the_end_marks_eof_and_exit_returns_to_
         got.iter().map(|r| (r.3, r.4.len())).collect::<Vec<_>>(),
         vec![(0, 7680), (7680, 4665), (12_345, 0)]
     );
-    // LIST, a missing log, a bad CRC.
     let mut bad = request(2, 5, 0, 10);
     bad[18] ^= 1;
     let mut input = request(1, 0, 0, 0);
@@ -172,6 +167,5 @@ fn refusals_follow_the_firmware_and_five_quiet_seconds_leave() {
     assert!(v.raw_active());
     let _ = v.step(5_020, &[]);
     assert!(!v.raw_active(), "idle for 5 s");
-    // The last three stray bytes were held as a possible start of a request.
     assert_eq!(v.raw_stats(), (1, 2));
 }

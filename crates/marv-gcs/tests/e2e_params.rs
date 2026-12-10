@@ -1,7 +1,3 @@
-//! End-to-end tests of the parameter feature: the ground station's MAVLink layer against the
-//! simulated vehicle, over a real TCP socket (docs/link-contract.md, "Parameters"). Nothing is
-//! mocked: `gcs_transport::open` -> `gcs_mavlink::Session` <-> `gcs_sim::serve_tcp`.
-
 use std::io::Write;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -19,7 +15,6 @@ use gcs_transport::Endpoint;
 
 const POLL: Duration = Duration::from_millis(20);
 
-/// Counts the PARAM_REQUEST_LIST frames that leave the station, as the simulator receives them.
 struct CountingWriter {
     inner: Box<dyn Write + Send>,
     deframer: Deframer,
@@ -44,7 +39,6 @@ impl Write for CountingWriter {
     }
 }
 
-/// A simulator behind a TCP listener, and a ground-station session connected to it.
 struct Rig {
     vehicle: Arc<Mutex<SimVehicle>>,
     names: Vec<String>,
@@ -126,8 +120,6 @@ impl Rig {
             .collect()
     }
 
-    /// Polls the session state every 20 ms until `condition` holds; the time it took, or `None`
-    /// when `seconds` passed first. The state lock is never held while sleeping.
     fn wait(
         &self,
         seconds: f64,
@@ -146,7 +138,6 @@ impl Rig {
         }
     }
 
-    /// Waits for `fetch == Complete`; panics with the state it found otherwise.
     fn wait_complete(&self, seconds: f64) -> Duration {
         self.wait(seconds, |s| {
             matches!(
@@ -192,7 +183,7 @@ fn from_sim(value: gcs_sim::ParamValue) -> ParamValue {
         gcs_sim::ParamValue::Int16(v) => ParamValue::I16(v),
         gcs_sim::ParamValue::Uint32(v) => ParamValue::U32(v),
         gcs_sim::ParamValue::Int32(v) => ParamValue::I32(v),
-        gcs_sim::ParamValue::Real32(v) => ParamValue::F32(v),
+        gcs_sim::ParamValue::Real32 { value_meas: v } => ParamValue::F32 { value_meas: v },
     }
 }
 
@@ -204,12 +195,10 @@ fn to_sim(value: ParamValue) -> gcs_sim::ParamValue {
         ParamValue::I16(v) => gcs_sim::ParamValue::Int16(v),
         ParamValue::U32(v) => gcs_sim::ParamValue::Uint32(v),
         ParamValue::I32(v) => gcs_sim::ParamValue::Int32(v),
-        ParamValue::F32(v) => gcs_sim::ParamValue::Real32(v),
+        ParamValue::F32 { value_meas: v } => gcs_sim::ParamValue::Real32 { value_meas: v },
     }
 }
 
-/// What a 32-bit float can carry of `value`. A C-cast vehicle puts the number into a float, so an
-/// integer above 2^24 arrives rounded to the nearest float; every other type is exact.
 fn through_f32(value: ParamValue) -> ParamValue {
     match value {
         ParamValue::U32(v) => ParamValue::U32(v as f32 as u32),
@@ -218,7 +207,6 @@ fn through_f32(value: ParamValue) -> ParamValue {
     }
 }
 
-/// Every difference between the table and the simulator's parameters, as text; empty when equal.
 fn mismatches(
     table: &ParamTable,
     sim: &[(String, gcs_sim::ParamValue)],
@@ -296,7 +284,7 @@ fn writes_are_confirmed_and_reach_the_vehicle() {
     rig.wait_complete(4.0);
     let cases = [
         ("IMU_RATE_HZ", ParamValue::I32(400)),
-        ("BAT_LOW_V", ParamValue::F32(13.5)),
+        ("BAT_LOW_V", ParamValue::F32 { value_meas: 13.5 }),
     ];
     for (name, value) in cases {
         let old = rig.sim_param(name).expect("param exists");
@@ -389,7 +377,6 @@ fn a_refused_write_is_one_param_set_one_text_and_refused_within_one_echo() {
         elapsed < Duration::from_millis(400),
         "the refusal took {elapsed:?}"
     );
-    // Wait past the old retry interval: nothing more is sent.
     std::thread::sleep(Duration::from_millis(1700));
     assert_eq!(rig.sim().param_sets_received(), 1);
     let state = rig.state();
@@ -519,9 +506,6 @@ fn every_type_ccast() {
     let state = rig.state();
     assert!(known.is_some(), "encoding_known still false");
     assert_eq!(state.params.encoding, ParamEncoding::CCast);
-    // A C-cast vehicle sends the number as a 32-bit float, which holds an integer exactly only up
-    // to 2^24: TYPE_U32 and SYS_UID arrive as the nearest float, so the expectation goes through
-    // an `as f32` round trip. The simulator's own value stays exact.
     let problems = mismatches(&state.params, &sim, through_f32);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(
@@ -628,7 +612,7 @@ fn parameter_file_round_trips_on_real_data() {
     };
     for (name, number, expected) in [
         ("IMU_RATE_HZ", "801", ParamValue::I32(801)),
-        ("BAT_LOW_V", "13.5", ParamValue::F32(13.5)),
+        ("BAT_LOW_V", "13.5", ParamValue::F32 { value_meas: 13.5 }),
     ] {
         let edited = edit(name, number);
         assert_ne!(edited, text, "the line for {name} was not found");

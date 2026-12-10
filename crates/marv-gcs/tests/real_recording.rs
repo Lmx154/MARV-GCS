@@ -1,9 +1,3 @@
-//! The headless check against a recording of the real vehicle: `MARV_TLOG=<file.tlog> cargo test -p
-//! marv-gcs --test real_recording -- --ignored --nocapture`. The recording is replayed through the
-//! session, and every Sensors preset and the Radio tab's sources must find their message and fields in
-//! it. RC_CHANNELS may be absent (transmitter off): it is reported, not failed. Prints message names and
-//! counts only, never values.
-
 use std::fs::File;
 use std::time::{Duration, Instant};
 

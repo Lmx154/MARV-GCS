@@ -1,6 +1,3 @@
-//! Headless test of the Map tab with a hand-built message store. The tab comes from `views::all()`, which
-//! gives the Map no tiles: nothing here touches the network.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -30,7 +27,7 @@ fn view() -> Box<dyn View> {
 fn number(name: &str, v: f64) -> Field {
     Field {
         name: name.into(),
-        value: FieldValue::Number(v),
+        value: FieldValue::Number { value_meas: v },
     }
 }
 
@@ -204,13 +201,16 @@ fn store_with_example(tag: &str) -> Store {
     )));
     let list: Vec<Waypoint> = [(10.0, -30.0, 10.0), (10.001, -30.0, 12.5)]
         .into_iter()
-        .map(|(lat, lon, alt_m)| Waypoint { lat, lon, alt_m })
+        .map(|(lat, lon, alt_m)| Waypoint {
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_m,
+        })
         .collect();
     store.save("mission", &list, None).unwrap();
     store
 }
 
-/// The Map over a state that the test can change between frames; the commands it sends are collected.
 struct Window {
     harness: Harness<'static>,
     state: Rc<RefCell<VehicleState>>,
@@ -267,7 +267,6 @@ fn without_a_vehicle_upload_read_and_clear_are_disabled_and_send_nothing() {
         window.harness.run();
     }
     assert!(window.sent.borrow().is_empty());
-    // A link that is up but has heard no vehicle is not a vehicle either.
     let mut state = connected();
     state.link.vehicle = None;
     let window = self::window(&store, state, Some(5.0), Access::Configure);
@@ -311,7 +310,6 @@ fn with_a_vehicle_the_three_are_enabled_also_on_an_operate_only_link_and_the_upl
 #[test]
 fn a_press_sends_one_command_and_waits_for_the_service_before_believing_its_status() {
     let store = store_with_example("press");
-    // The previous operation ended verified.
     let mut state = connected();
     state.missions = MissionsState {
         status: MissionStatus::Verified,
@@ -320,7 +318,7 @@ fn a_press_sends_one_command_and_waits_for_the_service_before_believing_its_stat
         vehicle: Some(VehicleList {
             plan_id: 5,
             items: Vec::new(),
-            return_height: Some(30.0),
+            return_height_m: Some(30.0),
         }),
         ..MissionsState::default()
     };
@@ -330,7 +328,6 @@ fn a_press_sends_one_command_and_waits_for_the_service_before_believing_its_stat
     window.harness.run();
     assert_eq!(window.sent.borrow().len(), 1);
     assert!(matches!(window.sent.borrow()[0], Command::DownloadMission));
-    // The service has not started it: the old verdict is not shown as this one's, and no button is live.
     window
         .harness
         .get_by_label("Request sent, waiting for the vehicle");
@@ -347,7 +344,6 @@ fn a_press_sends_one_command_and_waits_for_the_service_before_believing_its_stat
     window.harness.run();
     assert_eq!(window.sent.borrow().len(), 1, "no second command");
 
-    // The service starts it: the progress shows and the buttons stay off.
     {
         let mut state = window.state.borrow_mut();
         state.missions.runs = 2;
@@ -365,7 +361,6 @@ fn a_press_sends_one_command_and_waits_for_the_service_before_believing_its_stat
     }
     assert!(!window.shows("Request sent, waiting for the vehicle"));
 
-    // The service ends it: the list is drawn as the vehicle's and compared.
     {
         let mut state = window.state.borrow_mut();
         state.missions.status = MissionStatus::Complete;
@@ -374,9 +369,9 @@ fn a_press_sends_one_command_and_waits_for_the_service_before_believing_its_stat
             items: vec![MissionPoint {
                 lat_e7: 100_000_000,
                 lon_e7: -300_000_000,
-                z: 10.0,
+                z_m: 10.0,
             }],
-            return_height: Some(30.0),
+            return_height_m: Some(30.0),
         });
     }
     window.harness.run();
@@ -406,7 +401,6 @@ fn a_command_the_service_refused_does_not_leave_the_buttons_off() {
     window.harness.get_by_label("Confirm").click();
     window.harness.run();
     assert!(window.disabled(READ));
-    // The service counted a refusal and started nothing.
     window.state.borrow_mut().missions.refused = 1;
     window.harness.run();
     assert!(!window.disabled(READ));
@@ -416,7 +410,6 @@ fn a_command_the_service_refused_does_not_leave_the_buttons_off() {
 
 #[test]
 fn the_panel_has_a_return_height_field_and_upload_sends_it_with_the_list() {
-    // The example list is saved without a return height: the field starts at the default altitude (30 m).
     let store = store_with_example("return-height");
     let mut window = window(&store, connected(), Some(5.0), Access::Configure);
     window.harness.get_by_label("Return height (m)");
@@ -428,7 +421,7 @@ fn the_panel_has_a_return_height_field_and_upload_sends_it_with_the_list() {
     let [
         Command::UploadMission {
             items,
-            return_height,
+            return_height_m: return_height,
         },
     ] = &sent[..]
     else {

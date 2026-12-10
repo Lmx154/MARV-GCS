@@ -1,4 +1,3 @@
-//! A simulated vehicle on a real TCP socket, and the CLI run against it. Every wait is bounded.
 #![allow(
     dead_code,
     reason = "shared by several test binaries, each using a part of it"
@@ -15,7 +14,6 @@ use gcs_sim::{SimConfig, SimVehicle};
 
 pub struct Rig {
     pub addr: String,
-    /// The simulated vehicle, for a test that arms it.
     pub vehicle: Arc<Mutex<SimVehicle>>,
     stop: Arc<AtomicBool>,
     server: Option<JoinHandle<()>>,
@@ -44,7 +42,6 @@ impl Rig {
         }
     }
 
-    /// Runs `marv-cli --connect tcp:<addr> <words>`; returns the status, stdout and stderr.
     pub fn cli(&self, words: &str) -> Output {
         run(&format!("--connect tcp:{} {words}", self.addr))
     }
@@ -83,7 +80,6 @@ pub fn run(words: &str) -> Output {
     }
 }
 
-/// A writer whose bytes another thread can read while the command still runs.
 #[derive(Clone, Default)]
 pub struct Shared(pub Arc<Mutex<Vec<u8>>>);
 
@@ -107,7 +103,6 @@ impl Write for Shared {
     }
 }
 
-/// A directory of its own under the system's temporary directory, removed when dropped.
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {

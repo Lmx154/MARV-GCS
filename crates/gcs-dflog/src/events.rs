@@ -1,5 +1,3 @@
-//! The event timeline: see [`events_with`].
-
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;
@@ -7,10 +5,8 @@ use std::path::Path;
 use crate::format::Value;
 use crate::reader::{Control, Progress, Reader, Record, scan};
 
-/// A gap between two `RCIN` records longer than this ends the presence of the sticks (microseconds).
 const RCIN_GAP_US: u64 = 1_000_000;
 
-/// Where an event comes from: the record type, usable as a filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EventSource {
     Dev,
@@ -31,7 +27,6 @@ impl EventSource {
         EventSource::Dsf,
     ];
 
-    /// The name of the record type: `DEV`, `MSG`, `PARM`, `GPS`, `RCIN`, `DSF`.
     pub fn name(self) -> &'static str {
         match self {
             EventSource::Dev => "DEV",
@@ -42,20 +37,13 @@ impl EventSource {
             EventSource::Dsf => "DSF",
         }
     }
-
-    /// The source called `name` (as [`EventSource::name`] gives it).
-    pub fn from_name(name: &str) -> Option<EventSource> {
-        EventSource::ALL.into_iter().find(|s| s.name() == name)
-    }
 }
 
-/// One thing that happened.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub time_us: u64,
     pub source: EventSource,
     pub text: String,
-    /// The first record of a source (or of a `DEV` row): the state the log starts in, not a change.
     pub initial: bool,
 }
 
@@ -111,7 +99,6 @@ fn gps_status_name(s: u32) -> String {
     }
 }
 
-/// A parameter value for the eye: the shortest text of its single-precision value (the log stores `f32`).
 fn param_text(v: f64) -> String {
     format!("{}", v as f32)
 }
@@ -123,14 +110,11 @@ fn differs(a: f64, b: f64) -> bool {
 #[derive(Default)]
 struct Tracker {
     events: Vec<Event>,
-    /// Per device id: its last State and Err.
     dev: HashMap<u32, (u32, u32)>,
     params: HashMap<String, f64>,
     gps: Option<u32>,
-    /// `TimeUS` of the last `RCIN` record, once there was one.
     rcin_last: Option<u64>,
     dsf: Option<f64>,
-    /// `TimeUS` of the last record that has one.
     last_time: Option<u64>,
 }
 
@@ -163,9 +147,11 @@ impl Tracker {
     }
 
     fn dev(&mut self, r: &Record<'_>, t: u64) {
-        let (Some(id), Some(state), Some(err)) =
-            (r.number_of("Id"), r.number_of("State"), r.number_of("Err"))
-        else {
+        let (Some(id), Some(state), Some(err)) = (
+            r.number_of_meas("Id"),
+            r.number_of_meas("State"),
+            r.number_of_meas("Err"),
+        ) else {
             return;
         };
         let (id, state, err) = (id as u32, state as u32, err as u32);
@@ -200,7 +186,8 @@ impl Tracker {
     }
 
     fn parm(&mut self, r: &Record<'_>, t: u64) {
-        let (Some(Value::Text(name)), Some(value)) = (r.get("Name"), r.number_of("Value")) else {
+        let (Some(Value::Text(name)), Some(value)) = (r.get("Name"), r.number_of_meas("Value"))
+        else {
             return;
         };
         match self.params.get_mut(name.as_ref()) {
@@ -218,7 +205,7 @@ impl Tracker {
     }
 
     fn gps(&mut self, r: &Record<'_>, t: u64) {
-        let Some(status) = r.number_of("Status") else {
+        let Some(status) = r.number_of_meas("Status") else {
             return;
         };
         let status = status as u32;
@@ -255,7 +242,9 @@ impl Tracker {
     }
 
     fn dsf(&mut self, r: &Record<'_>, t: u64) {
-        let Some(dp) = r.number_of("Dp") else { return };
+        let Some(dp) = r.number_of_meas("Dp") else {
+            return;
+        };
         match self.dsf.replace(dp) {
             None => self.push(
                 t,
@@ -288,29 +277,6 @@ impl Tracker {
     }
 }
 
-/// The event timeline of a log of the MARV firmware: what changed in the records of its fixed table
-/// (`fw-core/src/dflog.rs`; the meanings of the numbers are in `marv.xml`).
-///
-/// The rules, each on the record type of that name (a log without the type, or of another firmware whose
-/// type of that name lacks the columns, simply gives no events of that source):
-///
-/// - `DEV`: per row (`Id`), a `State` or `Err` that differs from that row's previous record. Counters
-///   growing is not an event. The row's first record gives one "initial" event (`IMU1 OK`).
-/// - `MSG`: every text.
-/// - `PARM`: a `Value` that differs from the last one seen for that `Name`. A name's first record is its
-///   starting value, not an event (there is no initial event per parameter).
-/// - `GPS`: `Status` differs from the previous `GPS` record (0 none, 1 no fix, 2 2D, 3 3D). The first
-///   record gives an initial event (`GPS no fix`).
-/// - `RCIN`: "sticks present" at the first record, or at the first after a gap of more than 1 s (the
-///   firmware's freshness limit; a gap of exactly 1 s is none); "sticks absent" at the last record before such
-///   a gap, or at the last record before the log's end when the log goes on for more than 1 s after it.
-/// - `DSF`: `Dp` greater than in the previous record: "N records dropped (M in all)". The first record gives an
-///   initial event with the count so far.
-///
-/// No coordinate or any other `GPS` field but `Status` appears in an event. Events are in order of `TimeUS`
-/// (a stable sort: equal times keep the order of the file).
-///
-/// One pass over `reader` with progress and cancellation; `None` if `on_progress` answered `Stop`.
 pub fn events_with<R: Read>(
     reader: &mut Reader<R>,
     on_progress: impl FnMut(Progress) -> Control,
@@ -320,14 +286,12 @@ pub fn events_with<R: Read>(
     Ok(done.then(|| tracker.finish()))
 }
 
-/// The events of any stream; `total` is its size when known.
 pub fn events_of<R: Read>(source: R, total: Option<u64>) -> io::Result<Vec<Event>> {
     let mut reader = Reader::new(source, total);
     Ok(events_with(&mut reader, |_| Control::Continue)?
         .expect("a pass that is never stopped completes"))
 }
 
-/// The events of a `.BIN` file.
 pub fn events(path: impl AsRef<Path>) -> io::Result<Vec<Event>> {
     let mut reader = Reader::open(path)?;
     Ok(events_with(&mut reader, |_| Control::Continue)?

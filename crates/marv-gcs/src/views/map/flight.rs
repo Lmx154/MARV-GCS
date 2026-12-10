@@ -1,8 +1,3 @@
-//! The Map tab's flight commands (docs/link-contract.md, section 10: Amendments A and C): the buttons Start, Pause,
-//! Abort, Land and Return, the vehicle's mode in words, the error of a refused command and the take-over panel.
-//! What to show is decided by the pure functions below, tested without a display; `Controls::ui` only draws it.
-//! There is no button here that arms, disarms or stops the motors.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, RichText};
@@ -16,20 +11,14 @@ use super::mission::CONFIRM_BEFORE_SENDING;
 use crate::theme;
 use crate::views::actions;
 
-/// The take-over wording of the contract (section 10, Amendment N19), verbatim.
 pub const TAKEOVER: &str = "MISSION SWITCH ON: the laptop flies. TO TAKE CONTROL: mode switch POSITION, ARM ON, throttle in the middle (advice), then MISSION SWITCH OFF: you fly in Position at once. Not in Position: control stays locked until it is. TO LAND NOW: ARM OFF with the mission switch ON. TO STOP THE MOTORS: ARM OFF and the mission switch OFF (they stop at once, in the air too). Do NOT change the transmitter model in the air: the vehicle ignores it for the rest of the flight.";
-/// Added in TAKEOVER.
 pub const LOCKED: &str = "Control locked: mode switch to POSITION, ARM ON";
-/// The conditional line shown with it. The station does not learn whether home was set (open point 14), so it
-/// names both halves instead of choosing one.
 pub const LINK_LOST: &str = "If the link is lost: the vehicle holds and, after 10 s without the link, returns to take-off (if home was set) / lands where it is (if no home)";
-/// Added to the link-loss line.
 pub const LINK_RETURNS: &str =
     "When the link returns with the mission switch ON the vehicle carries on.";
 pub const WAITING: &str = "a command is waiting for the vehicle";
 pub const START_QUESTION: &str = "Start the stored mission?";
 
-/// Why the buttons are disabled; `None` when the link is up and no command waits for the vehicle.
 pub fn gate(link: &LinkState, has_session: bool, outstanding: bool) -> Option<&'static str> {
     if !has_session || link.status != LinkStatus::Connected || link.vehicle.is_none() {
         return Some(crate::status::NOT_CONNECTED);
@@ -37,7 +26,6 @@ pub fn gate(link: &LinkState, has_session: bool, outstanding: bool) -> Option<&'
     outstanding.then_some(WAITING)
 }
 
-/// The mode line: the vehicle's effective mode in plain words.
 pub fn mode_line(flight: &FlightState, link_up: bool) -> String {
     match (link_up, flight.mode_code) {
         (true, Some(code)) => format!("Mode: {}", FlightMode::from_code(code).text()),
@@ -45,14 +33,12 @@ pub fn mode_line(flight: &FlightState, link_up: bool) -> String {
     }
 }
 
-/// The badge beside the mode line: `HOME SET` while the vehicle reports a home and the link is up; nothing else.
 pub const HOME_SET: &str = "HOME SET";
 
 pub fn home_badge(flight: &FlightState, link_up: bool) -> Option<&'static str> {
     (link_up && flight.home.is_some()).then_some(HOME_SET)
 }
 
-/// How the result line is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Waiting,
@@ -60,9 +46,6 @@ pub enum Tone {
     Failed,
 }
 
-/// The result line under the buttons: what the vehicle answered to the last flight command and when, or that it has
-/// not answered yet. `clock` turns a session time into the laptop's local time of day. `dismissed` is the `sent` time
-/// of the result the user dismissed (or that a new press cleared); that result is not shown.
 pub fn result_line(
     flight: &FlightState,
     dismissed: Option<Option<Duration>>,
@@ -104,7 +87,6 @@ pub fn result_line(
     })
 }
 
-/// The laptop's local time of day, HH:MM:SS, at `unix_secs` seconds after the Unix epoch.
 pub fn local_clock(unix_secs: u64) -> String {
     let t = libc::time_t::try_from(unix_secs).unwrap_or(0);
     // SAFETY: MARV-S-004
@@ -119,13 +101,10 @@ pub fn local_clock(unix_secs: u64) -> String {
     format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
-/// The take-over panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     Hidden,
-    /// The vehicle's latest HEARTBEAT reports a hands-off mode.
     Standing(FlightMode),
-    /// The heartbeat stopped while the last reported mode was hands-off; the age of that last report.
     FullWidth(FlightMode, Option<Duration>),
 }
 
@@ -147,7 +126,6 @@ pub fn panel(state: &VehicleState, now: Option<Duration>) -> Panel {
     }
 }
 
-/// The last reported mode behind a shown panel.
 pub fn panel_mode(panel: Panel) -> Option<FlightMode> {
     match panel {
         Panel::Hidden => None,
@@ -155,7 +133,6 @@ pub fn panel_mode(panel: Panel) -> Option<FlightMode> {
     }
 }
 
-/// The line above the instruction: what the station last heard, nothing it cannot know.
 pub fn panel_header(panel: Panel) -> Option<String> {
     match panel {
         Panel::Hidden => None,
@@ -174,12 +151,10 @@ pub fn panel_header(panel: Panel) -> Option<String> {
     }
 }
 
-/// What the buttons wait for: the Start confirmation and the dismissed (or cleared) result, by its send time.
 #[derive(Default)]
 pub struct Controls {
     pending_start: bool,
     dismissed: Option<Option<Duration>>,
-    /// Unix seconds at session time 0, fixed at the first frame of the session so the shown times do not wobble.
     epoch: Option<u64>,
 }
 

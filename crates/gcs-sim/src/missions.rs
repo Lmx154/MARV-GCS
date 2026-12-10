@@ -1,38 +1,10 @@
-//! The vehicle's side of the mission service (`docs/link-contract.md`, section 17), written from that text
-//! alone: the stored list, the staging copy, the refusals and their order, the plan id, the timers and the reply
-//! slot. Sans-IO: virtual time and decoded messages in, messages to hand to the slot out.
-//!
-//! The six messages are read and written by hand from their bytes (fields in wire order, with the extension
-//! fields last, trailing zero bytes cut): a station may send a `frame`, `command` or `mission_type` that is no
-//! value of the dialect's enums, and the contract refuses it with a result instead of dropping the frame.
-//!
-//! The list is n items: the waypoints, then the return item (command 20, `z` the return height), as the firmware
-//! stores it. The height limits are the firmware's defaults (5 m and 50 m), fixed.
-//!
-//! Readings where the text is open (all in the test file `tests/missions.rs` too):
-//! - The slot sends on a fixed 5 ms grid of the simulator's clock, at the first multiple of 5 ms after the time
-//!   the message was handed to it (example 1: handed at t 0, sent at t 40).
-//! - A retry's 1500 ms run from the time the message was handed to the slot (rule of the slot, example 1 steps 4
-//!   to 6), not from its send.
-//! - A re-request because of a wrong item restarts the 1500 ms timer and keeps the retry count.
-//! - The 9000 ms of a download run from the last mission message of the owner (the MISSION_REQUEST_LIST first).
-//! - There is one link, so an owner is (system id, component id).
-
-/// Waypoints the vehicle holds.
 pub(crate) const CAPACITY: u16 = 16;
-/// Items the vehicle holds: the waypoints and the return item (link contract, section 17, Amendment A5).
 const MAX_ITEMS: u16 = CAPACITY + 1;
-/// The firmware's default `GDN_ALT_MIN`, m: a fixed limit here (the simulator has no such parameter).
 const ALT_MIN: f32 = 5.0;
-/// The firmware's default `GDN_ALT_MAX`, m.
 const ALT_MAX: f32 = 50.0;
-/// A retry of the vehicle's MISSION_REQUEST_INT, and the wait after the last send.
 const RETRY_MS: u64 = 1500;
-/// Retries after the first send (6 sends in all).
 const RETRIES: u32 = 5;
-/// A download ends after this long without a mission message from its owner.
 const DOWNLOAD_IDLE_MS: u64 = 9000;
-/// One mission message per this many milliseconds.
 pub(crate) const SLOT_MS: u64 = 5;
 
 pub(crate) const ID_REQUEST_LIST: u32 = 43;
@@ -49,7 +21,6 @@ const FRAME_GLOBAL_RELATIVE_ALT_INT: u8 = 6;
 const MAX_LAT: i32 = 900_000_000;
 const MAX_LON: i32 = 1_800_000_000;
 
-/// `MAV_MISSION_RESULT` values the vehicle sends.
 pub(crate) mod result {
     pub const ACCEPTED: u8 = 0;
     pub const ERROR: u8 = 1;
@@ -65,7 +36,6 @@ pub(crate) mod result {
     pub const OPERATION_CANCELLED: u8 = 15;
 }
 
-/// (id, CRC_EXTRA, payload length with extensions) of the six messages.
 const MESSAGES: [(u32, u8, usize); 6] = [
     (ID_REQUEST_LIST, 132, 3),
     (ID_COUNT, 221, 9),
@@ -75,15 +45,12 @@ const MESSAGES: [(u32, u8, usize); 6] = [
     (ID_ITEM_INT, 38, 38),
 ];
 
-/// CRC_EXTRA of a mission message.
 pub(crate) fn crc_extra(id: u32) -> Option<u8> {
     MESSAGES.iter().find(|m| m.0 == id).map(|m| m.1)
 }
 
-/// (system, component) of a sender or a destination.
 pub(crate) type Id = (u8, u8);
 
-/// A waypoint item as the station sends it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ItemIn {
     pub seq: u16,
@@ -95,25 +62,13 @@ pub(crate) struct ItemIn {
     pub mission_type: u8,
 }
 
-/// A mission message from the station, as far as the vehicle looks at it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum In {
-    RequestList {
-        mission_type: u8,
-    },
-    Count {
-        count: u16,
-        mission_type: u8,
-    },
-    ClearAll {
-        mission_type: u8,
-    },
-    /// Every `type` is treated alike.
+    RequestList { mission_type: u8 },
+    Count { count: u16, mission_type: u8 },
+    ClearAll { mission_type: u8 },
     Ack,
-    RequestInt {
-        seq: u16,
-        mission_type: u8,
-    },
+    RequestInt { seq: u16, mission_type: u8 },
     Item(ItemIn),
 }
 
@@ -125,8 +80,6 @@ fn u32_at(p: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]])
 }
 
-/// Reads a mission message of id `id` from its (possibly truncated) payload: the target system and component
-/// and the message. `None` for any other id. A missing byte reads as 0.
 pub(crate) fn parse(id: u32, payload: &[u8]) -> Option<(Id, In)> {
     let len = MESSAGES.iter().find(|m| m.0 == id)?.2;
     let mut p = vec![0u8; len];
@@ -165,7 +118,6 @@ pub(crate) fn parse(id: u32, payload: &[u8]) -> Option<(Id, In)> {
     })
 }
 
-/// A message the vehicle sends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Out {
     Count {
@@ -186,7 +138,6 @@ pub(crate) enum Out {
         y: i32,
         z_bits: u32,
     },
-    /// The return item (the last one): command 20, frame 3, `x` = `y` = 0.
     ReturnItem {
         seq: u16,
         z_bits: u32,
@@ -194,7 +145,6 @@ pub(crate) enum Out {
 }
 
 impl Out {
-    /// (message id, payload) of this message addressed to `to`; the payload is not yet cut.
     pub fn encode(&self, to: Id) -> (u32, Vec<u8>) {
         match *self {
             Self::Count { count, opaque_id } => {
@@ -231,7 +181,6 @@ impl Out {
     }
 }
 
-/// The payload of a MISSION_ITEM_INT of a download: frame 3, `current` 0, `autocontinue` 1, `param1` to `param4` 0.0.
 fn item_payload(to: Id, seq: u16, command: u16, x: i32, y: i32, z_bits: u32) -> Vec<u8> {
     let mut p = Vec::with_capacity(38);
     p.extend_from_slice(&[0u8; 16]);
@@ -244,10 +193,8 @@ fn item_payload(to: Id, seq: u16, command: u16, x: i32, y: i32, z_bits: u32) -> 
     p
 }
 
-/// A message and where it goes.
 pub(crate) type Reply = (Id, Out);
 
-/// What the vehicle keeps of one waypoint: `x`, `y` and the 4 bytes of `z`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Waypoint {
     x: i32,
@@ -255,7 +202,6 @@ struct Waypoint {
     z_bits: u32,
 }
 
-/// IEEE CRC-32: reflected polynomial 0xEDB88320, initial value and final XOR 0xFFFFFFFF.
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
@@ -271,8 +217,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// The plan id of a list of items (the waypoints and the return item): the CRC-32 of 12 bytes per item (`x`, `y`, `z`
-/// bits, little-endian); 0 for the empty list; 1 when a non-empty list comes out 0.
 fn plan_id(list: &[Waypoint]) -> u32 {
     if list.is_empty() {
         return 0;
@@ -293,30 +237,24 @@ enum Kind {
     Upload {
         count: u16,
         staging: Vec<Waypoint>,
-        /// The `seq` asked for and expected.
         expecting: u16,
     },
     Download,
 }
 
-/// The one transaction that runs.
 struct Txn {
     owner: Id,
     kind: Kind,
-    /// When its timer runs out.
     deadline_ms: u64,
-    /// Retries made of the request of an upload.
     retries: u32,
 }
 
-/// The last upload that ended at an item: it lets a lost final ACK be answered again.
 struct LastUpload {
     owner: Id,
     seq: u16,
     ack: Out,
 }
 
-/// The stored list, the transaction and the memory of the last upload.
 #[derive(Default)]
 pub(crate) struct Missions {
     list: Vec<Waypoint>,
@@ -342,13 +280,10 @@ impl Missions {
         self.plan_id = 0;
     }
 
-    /// The time the running transaction's timer runs out.
     pub fn due_ms(&self) -> Option<u64> {
         self.txn.as_ref().map(|t| t.deadline_ms)
     }
 
-    /// The timer ran out: a retry of the request, or giving up (an upload after the sixth send, a download
-    /// after 9000 ms of silence): MISSION_ACK OPERATION_CANCELLED to the owner, the list unchanged.
     pub fn fire(&mut self) -> Vec<Reply> {
         let Some(txn) = self.txn.as_mut() else {
             return Vec::new();
@@ -365,14 +300,11 @@ impl Missions {
         vec![ack(owner, result::OPERATION_CANCELLED, 0, 0)]
     }
 
-    /// The owner's link went down: the transaction ends silently, staging discarded, and the last upload is
-    /// forgotten. The stored list stays.
     pub fn link_down(&mut self) {
         self.txn = None;
         self.last = None;
     }
 
-    /// A mission message from `from`, addressed to the vehicle, at time `now_ms`.
     pub fn handle(&mut self, now_ms: u64, from: Id, msg: In, armed: bool) -> Vec<Reply> {
         let starts = matches!(
             msg,
@@ -404,7 +336,6 @@ impl Missions {
         }
     }
 
-    /// Rule 3: no transaction runs.
     fn idle(&mut self, now_ms: u64, from: Id, msg: In, armed: bool) -> Vec<Reply> {
         match msg {
             In::Count {
@@ -477,7 +408,6 @@ impl Missions {
         }
     }
 
-    /// Rules 4 and 5: the owner's upload or download, for a message that is not a start message.
     fn in_transaction(&mut self, now_ms: u64, from: Id, msg: In, armed: bool) -> Vec<Reply> {
         let Some(txn) = self.txn.as_mut() else {
             return Vec::new();
@@ -576,8 +506,6 @@ impl Missions {
     }
 }
 
-/// The checks of an item of the expected `seq`, in the firmware's order: the result that refuses it, if any. `last`:
-/// it is item n - 1, which must be the return item (command 20, `x` = `y` = 0); command 20 is refused anywhere else.
 fn refuse_item(item: &ItemIn, armed: bool, last: bool) -> Option<u8> {
     let z = f32::from_bits(item.z_bits);
     if item.mission_type != 0 {
@@ -602,16 +530,12 @@ fn refuse_item(item: &ItemIn, armed: bool, last: bool) -> Option<u8> {
     }
 }
 
-/// The reply slot of the link: one waiting message, sent at the next multiple of [`SLOT_MS`] after it was handed
-/// over.
 #[derive(Default)]
 pub(crate) struct Slot {
     waiting: Option<(Id, Out, u64)>,
 }
 
 impl Slot {
-    /// Hands a message to the slot at `now_ms`. It replaces the waiting message to the same destination and is
-    /// dropped while a message to another destination waits.
     pub fn hand_over(&mut self, now_ms: u64, to: Id, msg: Out) {
         match &mut self.waiting {
             None => self.waiting = Some((to, msg, (now_ms / SLOT_MS + 1) * SLOT_MS)),
@@ -620,7 +544,6 @@ impl Slot {
         }
     }
 
-    /// The waiting message when its slot has come by `now_ms`.
     pub fn take_due(&mut self, now_ms: u64) -> Option<Reply> {
         match self.waiting {
             Some((to, msg, at_ms)) if at_ms <= now_ms => {

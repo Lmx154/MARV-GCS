@@ -13,7 +13,6 @@ use serde_json::Value;
 
 use super::*;
 
-/// 2023-11-14 22:13:20 UTC.
 const T0: u64 = 1_700_000_000_000_000;
 
 struct TempDir(PathBuf);
@@ -41,7 +40,6 @@ impl Drop for TempDir {
     }
 }
 
-/// A recording built frame by frame: the vehicle is system 1, the station 255.
 struct Recording {
     bytes: Vec<u8>,
     vehicle: Encoder,
@@ -119,7 +117,6 @@ fn gps() -> Message {
     })
 }
 
-/// 9 s: calibration at 2 s, a user mark at 2.5 s, 5.5 s of silence after 3.5 s.
 fn calibration_recording() -> Recording {
     let mut rec = Recording::new();
     rec.vehicle(0.0, heartbeat());
@@ -412,8 +409,14 @@ fn a_snapshot_is_the_start_and_the_first_value_is_compared_to_it() {
     let rec = calibration_recording();
     let with = SessionOptions {
         parameters: Some(vec![
-            ("GYRO_GAIN".to_owned(), 0.5),
-            ("ONLY_HERE".to_owned(), 7.0),
+            ParamEntry {
+                name: "GYRO_GAIN".to_owned(),
+                value_meas: 0.5,
+            },
+            ParamEntry {
+                name: "ONLY_HERE".to_owned(),
+                value_meas: 7.0,
+            },
         ]),
         ..options()
     };

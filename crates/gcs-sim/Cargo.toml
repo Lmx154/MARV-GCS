@@ -14,5 +14,9 @@ path = "src/main.rs"
 mavlink.workspace = true
 gcs-magcal = { path = "../gcs-magcal" }
 
+[package.metadata.marv]
+comment-free = true
+unit-names = true
+
 [lints]
 workspace = true

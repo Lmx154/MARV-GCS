@@ -1,9 +1,3 @@
-//! MAVLink layer of the ground station.
-//!
-//! Layer rule: this crate speaks MAVLink over any `std::io::Read` / `std::io::Write` pair. It must
-//! never depend on `gcs-transport`, `serialport` or a GUI crate. The application joins a transport
-//! to this layer.
-
 pub mod flight;
 mod frame;
 pub mod param_file;

@@ -1,6 +1,3 @@
-//! `MARV_DEVICE_STATUS` of the simulated vehicle, read back with a hand-written frame reader (the
-//! message is defined in the `marv-dialect` README; this crate does not use that crate).
-
 use gcs_sim::{SimConfig, SimVehicle};
 
 const ID: u32 = 42_421;
@@ -9,7 +6,6 @@ const CRC_EXTRA: u8 = 231;
 struct Frame {
     id: u32,
     sequence: u8,
-    /// The payload, padded with zeros to 30 bytes when the id is `ID`.
     payload: Vec<u8>,
     trimmed: usize,
     crc_ok: bool,
@@ -68,7 +64,6 @@ fn the_default_configuration_sends_no_device_status() {
 fn nine_devices_once_a_second_with_advancing_counters() {
     let frames = run(SimConfig::default().with_device_status(1.0), 3);
     let rows: Vec<_> = frames.iter().filter(|f| f.id == ID).collect();
-    // Seconds 0, 1, 2 and 3: nine devices each (the SD card is id 9, the ESCs id 12).
     assert_eq!(rows.len(), 36);
     assert!(rows.iter().all(|f| f.crc_ok));
     let device = |f: &Frame| f.payload[26];
@@ -82,7 +77,6 @@ fn nine_devices_once_a_second_with_advancing_counters() {
         assert_eq!(f.payload[29], 0, "no flags");
         assert!(f.trimmed <= 30);
     }
-    // IMU1: 1000 samples per second, IMU2: 640, read from time_boot_ms and samples.
     for (device_id, rate) in [(1u8, 1000u32), (2, 640), (3, 50), (7, 100)] {
         let own: Vec<_> = rows.iter().filter(|f| device(f) == device_id).collect();
         assert_eq!(own.len(), 4);
@@ -95,7 +89,6 @@ fn nine_devices_once_a_second_with_advancing_counters() {
             );
         }
     }
-    // Sequence numbers run on across the messages of the vehicle.
     let sequences: Vec<u8> = frames.iter().map(|f| f.sequence).collect();
     assert!(sequences.windows(2).all(|w| w[1] == w[0].wrapping_add(1)));
 }
@@ -123,11 +116,8 @@ fn the_default_streams_carry_esc_status_at_10_hz_and_esc_info_at_1_hz() {
     let frames = run(SimConfig::default(), 3);
     let status: Vec<_> = frames.iter().filter(|f| f.id == ESC_STATUS).collect();
     let info: Vec<_> = frames.iter().filter(|f| f.id == ESC_INFO).collect();
-    // 0 to 3 s inclusive.
     assert_eq!(status.len(), 31);
     assert_eq!(info.len(), 4);
-    // ESC_INFO, wire order: time_usec u64, error_count u32 x4, counter u16, failure_flags u16 x4,
-    // temperature i16 x4, index, count, connection_type, info.
     let last = payload_of(info[3]);
     assert_eq!(last.len(), 8 + 16 + 2 + 8 + 8 + 4);
     assert_eq!(
@@ -149,7 +139,6 @@ fn the_default_streams_carry_esc_status_at_10_hz_and_esc_info_at_1_hz() {
         &[0, 4, 5, 0b1111],
         "index, count, DShot, all online"
     );
-    // ESC_STATUS, wire order: time_usec u64, rpm i32 x4, voltage f32 x4, current f32 x4, index.
     let status = payload_of(status[30]);
     for i in 0..4 {
         let rpm = i32::from_le_bytes(status[8 + 4 * i..12 + 4 * i].try_into().unwrap());

@@ -1,37 +1,25 @@
-//! The vibration figures of the flight report: standard deviations, Welch spectra, the rotor band and the 1 g
-//! window of the IMU samples of one interval (a flight or a ground run). See [`crate::flight_report_with`].
-//!
-//! Streaming: an interval holds the current 1024-sample buffer and accumulators, never the samples.
-
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use crate::flight_report::GRAVITY;
+use crate::flight_report::GRAVITY_MPS2;
 use crate::reader::Record;
 
-/// The Welch segment, samples (a power of two).
 pub const SEGMENT: usize = 1024;
-/// Below this sample rate (Hz) no spectrum is made.
 pub const MIN_SPECTRUM_RATE_HZ: f64 = 400.0;
-/// Peaks reported per axis.
 pub const PEAKS: usize = 3;
-/// The amplitude of a peak is the rms within this many bins of it.
 pub const PEAK_HALF_WIDTH: usize = 2;
-/// The rotor band is widened by this share of itself on each side.
-pub const BAND_MARGIN: f64 = 0.1;
-/// The 1 g window, in g.
-pub const ONE_G_WINDOW: (f64, f64) = (0.9, 1.1);
+pub const BAND_MARGIN_RATIO: f64 = 0.1;
+pub const ONE_G_WINDOW_G: [f64; 2] = [0.9, 1.1];
 
-/// In-place radix-2 FFT of `re` + i `im`; the length is a power of two (a panic otherwise).
-pub fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
-    let n = re.len();
+pub fn fft_in_place(re_meas: &mut [f64], im_meas: &mut [f64]) {
+    let n = re_meas.len();
     let twiddles: Vec<(f64, f64)> = (0..n / 2)
         .map(|k| {
             let a = -TAU * k as f64 / n as f64;
             (a.cos(), a.sin())
         })
         .collect();
-    fft(re, im, &twiddles);
+    fft(re_meas, im_meas, &twiddles);
 }
 
 fn fft(re: &mut [f64], im: &mut [f64], twiddles: &[(f64, f64)]) {
@@ -68,85 +56,70 @@ fn fft(re: &mut [f64], im: &mut [f64], twiddles: &[(f64, f64)]) {
     }
 }
 
-/// What kind of stretch of time the figures are of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntervalKind {
     Flight,
     GroundRun,
 }
 
-/// One peak of an averaged spectrum.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Peak {
-    pub hz: f64,
-    /// The rms of the signal within +-[`PEAK_HALF_WIDTH`] bins of the peak, in the signal's unit (a sine of
-    /// amplitude A has rms A / sqrt 2).
-    pub rms: f64,
+    pub freq_hz: f64,
+    pub rms_meas: f64,
 }
 
-/// A frequency band of the rotors: `lo_hz` and `hi_hz` are already widened by [`BAND_MARGIN`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RotorBand {
     pub lo_hz: f64,
     pub hi_hz: f64,
-    /// The band reaches above half the sample rate: it is seen folded.
     pub folded: bool,
-    /// The ends as seen in the spectrum: `|f - fs x round(f / fs)|` when folded, else the ends.
     pub shown_lo_hz: f64,
     pub shown_hi_hz: f64,
 }
 
-/// The averaged spectrum of one axis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AxisSpectrum {
-    /// The largest peaks, largest first.
     pub peaks: Vec<Peak>,
-    /// Share of the total variance within the rotor band and within twice the band; `None` without a band.
-    pub band_share: Option<[f64; 2]>,
+    pub band_share_frac: Option<[f64; 2]>,
 }
 
-/// The Welch spectra of an interval: gyro X, Y, Z, then accelerometer X, Y, Z.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spectra {
     pub segments: u32,
     pub axes: [AxisSpectrum; 6],
-    /// The rotor band and twice the rotor band; `None` when the interval has no rotor speed.
     pub bands: Option<[RotorBand; 2]>,
 }
 
-/// The shares of accelerometer samples whose magnitude is within the 1 g window.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OneGShares {
-    pub raw: f64,
-    /// Per cut-off (Hz), the share after the first-order low-pass.
-    pub filtered: Vec<(f64, f64)>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilteredShare {
+    pub cutoff_hz: f64,
+    pub share_frac: f64,
 }
 
-/// The vibration figures of one interval.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OneGShares {
+    pub raw_frac: f64,
+    pub filtered: Vec<FilteredShare>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct IntervalVibration {
     pub kind: IntervalKind,
-    /// The armed window, from 0.
     pub window: usize,
-    /// Of its kind in the window, from 1.
     pub number: usize,
     pub start_us: u64,
     pub end_us: u64,
     pub samples: u64,
-    /// The median spacing of the samples, as a rate.
     pub rate_hz: Option<f64>,
     pub too_slow: bool,
-    pub gyro_std: [f64; 3],
-    pub accel_std: [f64; 3],
-    pub accel_mag_std: f64,
-    /// Lowest and highest of the four motors' mean rotor frequency (Hz).
-    pub rotor_hz: Option<(f64, f64)>,
-    /// `None`: too slow, or fewer samples than one segment.
+    pub gyro_std_rads: [f64; 3],
+    pub accel_std_mps2: [f64; 3],
+    pub accel_mag_std_mps2: f64,
+    pub rotor_hz: Option<[f64; 2]>,
     pub spectra: Option<Spectra>,
     pub one_g: Option<OneGShares>,
 }
 
-/// Why the vibration section has, or has not, figures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VibrationState {
     Done,
@@ -154,14 +127,12 @@ pub enum VibrationState {
     NoImu,
 }
 
-/// The vibration section.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VibrationReport {
     pub state: VibrationState,
     pub intervals: Vec<IntervalVibration>,
 }
 
-/// An interval to measure, chosen from the bins before the IMU pass.
 #[derive(Clone, Debug)]
 pub(crate) struct Spec {
     pub kind: IntervalKind,
@@ -169,7 +140,7 @@ pub(crate) struct Spec {
     pub number: usize,
     pub start_us: u64,
     pub end_us: u64,
-    pub rotor_hz: Option<(f64, f64)>,
+    pub rotor_hz: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Default)]
@@ -239,7 +210,6 @@ impl Active {
     }
 }
 
-/// Measures the intervals while the IMU records go by.
 pub(crate) struct Runner {
     specs: Vec<Spec>,
     cutoffs: Vec<f64>,
@@ -252,15 +222,13 @@ pub(crate) struct Runner {
 
 fn in_window(m: [f64; 3]) -> bool {
     let mag = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
-    mag >= ONE_G_WINDOW.0 * GRAVITY && mag <= ONE_G_WINDOW.1 * GRAVITY
+    (ONE_G_WINDOW_G[0] * GRAVITY_MPS2..=ONE_G_WINDOW_G[1] * GRAVITY_MPS2).contains(&mag)
 }
 
-/// `|f - fs x round(f / fs)|`.
 fn fold(f: f64, fs: f64) -> f64 {
     (f - fs * (f / fs).round()).abs()
 }
 
-/// Whether a signal in `[lo, hi]` Hz shows at `f` Hz when sampled at `fs`.
 fn seen_at(f: f64, lo: f64, hi: f64, fs: f64) -> bool {
     let last = (hi / fs).ceil() as i64 + 1;
     (0..=last).any(|n| {
@@ -271,7 +239,7 @@ fn seen_at(f: f64, lo: f64, hi: f64, fs: f64) -> bool {
 }
 
 impl Runner {
-    pub fn new(specs: Vec<Spec>, cutoffs: Vec<f64>) -> Runner {
+    pub fn new(specs: Vec<Spec>, cutoffs_hz: Vec<f64>) -> Runner {
         let window: Vec<f64> = (0..SEGMENT)
             .map(|i| 0.5 - 0.5 * (TAU * i as f64 / SEGMENT as f64).cos())
             .collect();
@@ -285,7 +253,7 @@ impl Runner {
         let done = specs.iter().map(|_| None).collect();
         Runner {
             specs,
-            cutoffs,
+            cutoffs: cutoffs_hz,
             window,
             window_energy,
             twiddles,
@@ -294,10 +262,8 @@ impl Runner {
         }
     }
 
-    /// One `IMU` record.
     pub fn feed(&mut self, r: &Record<'_>) {
-        // A log without an instance column has one IMU.
-        if r.number_of("I").unwrap_or(0.0) != 0.0 {
+        if r.number_of_meas("I").unwrap_or(0.0) != 0.0 {
             return;
         }
         let Some(t) = r.time_us() else { return };
@@ -306,7 +272,9 @@ impl Runner {
             .iter_mut()
             .zip(["GyrX", "GyrY", "GyrZ", "AccX", "AccY", "AccZ"])
         {
-            let Some(x) = r.number_of(name) else { return };
+            let Some(x) = r.number_of_meas(name) else {
+                return;
+            };
             *v = x;
         }
         let at = self.specs.partition_point(|sp| sp.end_us <= t);
@@ -401,23 +369,25 @@ impl Runner {
             samples: a.n,
             rate_hz,
             too_slow,
-            gyro_std: [a.stats[0].std(), a.stats[1].std(), a.stats[2].std()],
-            accel_std: [a.stats[3].std(), a.stats[4].std(), a.stats[5].std()],
-            accel_mag_std: a.stats[6].std(),
+            gyro_std_rads: [a.stats[0].std(), a.stats[1].std(), a.stats[2].std()],
+            accel_std_mps2: [a.stats[3].std(), a.stats[4].std(), a.stats[5].std()],
+            accel_mag_std_mps2: a.stats[6].std(),
             rotor_hz: spec.rotor_hz,
             spectra,
             one_g: (a.n > 0).then(|| OneGShares {
-                raw: a.raw_inside as f64 / nf,
+                raw_frac: a.raw_inside as f64 / nf,
                 filtered: a
                     .lpfs
                     .iter()
-                    .map(|l| (l.cutoff, l.inside as f64 / nf))
+                    .map(|l| FilteredShare {
+                        cutoff_hz: l.cutoff,
+                        share_frac: l.inside as f64 / nf,
+                    })
                     .collect(),
             }),
         });
     }
 
-    /// The figures of every interval, in the order of the specs.
     pub fn finish(mut self) -> Vec<IntervalVibration> {
         self.finish_active();
         self.specs
@@ -433,9 +403,9 @@ impl Runner {
                     samples: 0,
                     rate_hz: None,
                     too_slow: false,
-                    gyro_std: [0.0; 3],
-                    accel_std: [0.0; 3],
-                    accel_mag_std: 0.0,
+                    gyro_std_rads: [0.0; 3],
+                    accel_std_mps2: [0.0; 3],
+                    accel_mag_std_mps2: 0.0,
                     rotor_hz: spec.rotor_hz,
                     spectra: None,
                     one_g: None,
@@ -445,13 +415,16 @@ impl Runner {
     }
 }
 
-fn spectra_of(a: &Active, fs: f64, rotor_hz: Option<(f64, f64)>) -> Spectra {
+fn spectra_of(a: &Active, fs: f64, rotor_hz: Option<[f64; 2]>) -> Spectra {
     let segs = f64::from(a.segments);
     let df = fs / SEGMENT as f64;
     let half = fs / 2.0;
-    let bands = rotor_hz.map(|(lo, hi)| {
+    let bands = rotor_hz.map(|[lo, hi]| {
         [1.0, 2.0].map(|m| {
-            let (l, h) = (m * lo * (1.0 - BAND_MARGIN), m * hi * (1.0 + BAND_MARGIN));
+            let (l, h) = (
+                m * lo * (1.0 - BAND_MARGIN_RATIO),
+                m * hi * (1.0 + BAND_MARGIN_RATIO),
+            );
             let folded = h > half;
             RotorBand {
                 lo_hz: l,
@@ -475,8 +448,8 @@ fn spectra_of(a: &Active, fs: f64, rotor_hz: Option<(f64, f64)>) -> Spectra {
                 let from = k.saturating_sub(PEAK_HALF_WIDTH);
                 let to = (k + PEAK_HALF_WIDTH).min(SEGMENT / 2);
                 Peak {
-                    hz: k as f64 * df,
-                    rms: s[from..=to].iter().sum::<f64>().sqrt(),
+                    freq_hz: k as f64 * df,
+                    rms_meas: s[from..=to].iter().sum::<f64>().sqrt(),
                 }
             })
             .collect();
@@ -492,7 +465,10 @@ fn spectra_of(a: &Active, fs: f64, rotor_hz: Option<(f64, f64)>) -> Spectra {
                 if total > 0.0 { inside / total } else { 0.0 }
             })
         });
-        AxisSpectrum { peaks, band_share }
+        AxisSpectrum {
+            peaks,
+            band_share_frac: band_share,
+        }
     });
     Spectra {
         segments: a.segments,

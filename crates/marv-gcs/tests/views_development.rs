@@ -1,6 +1,3 @@
-//! Headless test of the Development view: the seven steps a person reads top to bottom, what each offers, and what is
-//! locked until it can work, with nothing started.
-
 use eframe::egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};

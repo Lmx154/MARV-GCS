@@ -1,9 +1,3 @@
-//! Mission service: uploads a waypoint list to the vehicle, reads it back, clears it (docs/link-contract.md,
-//! section 17). Sans-IO: the time comes from `cx.now`. An upload or a clear is done only when a read-back
-//! shows the vehicle holds what was sent (the station's verdict). The vehicle's list is n items: the waypoints, then
-//! one return item (command 20, `x` = `y` = 0, `z` the return height, Amendment A5); an upload always carries the
-//! return height, so it cannot be sent without the return item.
-
 use std::fmt;
 use std::time::Duration;
 
@@ -16,62 +10,51 @@ use crate::dialect::{
 use crate::session::SessionConfig;
 use crate::{Body, Command, Frame, LinkStatus, Message};
 
-/// A message with no response is sent again this long after its previous send.
 pub const RETRY_AFTER: Duration = Duration::from_millis(1500);
-/// Sends again after the first send: 6 sends in all, then the sender gives up.
 pub const RETRIES: u8 = 5;
-/// After an item other than the last, the station waits this long for the vehicle's next message.
 pub const ITEM_WAIT: Duration = Duration::from_millis(9000);
 
 const FRAME: MavFrame = MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT;
 const WAYPOINT: MavCmd = MavCmd::MAV_CMD_NAV_WAYPOINT;
 const RETURN: MavCmd = MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH;
-/// Waypoints the vehicle holds; with the return item a list has at most `MAX_WAYPOINTS + 1` items.
 pub const MAX_WAYPOINTS: usize = 16;
 const PLAN: MavMissionType = MavMissionType::MAV_MISSION_TYPE_MISSION;
 
-/// One waypoint as the station sends it: `x`, `y` in degrees x 10^7, `z` in metres above home.
 #[derive(Debug, Clone, Copy)]
 pub struct MissionPoint {
     pub lat_e7: i32,
     pub lon_e7: i32,
-    pub z: f32,
+    pub z_m: f32,
 }
 
-/// `z` is compared as 4 bytes (the contract's rule), so a NaN equals itself and 0.0 differs from -0.0.
 impl PartialEq for MissionPoint {
     fn eq(&self, other: &Self) -> bool {
         self.lat_e7 == other.lat_e7
             && self.lon_e7 == other.lon_e7
-            && self.z.to_bits() == other.z.to_bits()
+            && self.z_m.to_bits() == other.z_m.to_bits()
     }
 }
 
 impl Eq for MissionPoint {}
 
-/// Degrees to the wire's degrees x 10^7: computed in f64, rounded to the nearest integer, halves away
-/// from zero. `None` when the result is not a number or does not fit an `i32` (nothing is sent for it).
-pub fn degrees_to_e7(degrees: f64) -> Option<i32> {
-    let scaled = (degrees * 1e7).round();
+pub fn degrees_to_e7(value_deg: f64) -> Option<i32> {
+    let scaled = (value_deg * 1e7).round();
     (scaled.is_finite() && scaled >= f64::from(i32::MIN) && scaled <= f64::from(i32::MAX))
         .then_some(scaled as i32)
 }
 
-/// Why the station itself refuses a waypoint before anything is sent: the vehicle's ranges of `x` and `y` (both
-/// ends included) and a finite `z` (section 17, "What the station sends").
 fn point_problem(point: &MissionPoint) -> Option<&'static str> {
     if !(-900_000_000..=900_000_000).contains(&point.lat_e7) {
         Some("latitude out of range")
     } else if !(-1_800_000_000..=1_800_000_000).contains(&point.lon_e7) {
         Some("longitude out of range")
-    } else if !point.z.is_finite() {
+    } else if !point.z_m.is_finite() {
         Some("altitude is not finite")
     } else {
         None
     }
 }
 
-/// The IEEE CRC-32: reflected polynomial 0xEDB88320, initial value and final XOR 0xFFFFFFFF.
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = u32::MAX;
     for &byte in bytes {
@@ -87,25 +70,21 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// The plan id of a list of waypoints and its return height: the CRC-32 over `x`, `y`, `z` of every item, the return
-/// item (`x` = `y` = 0, `z` the return height) last, little-endian, 12 bytes an item. A list always has the return
-/// item, so it is never empty; a CRC of 0 gives the id 1 (the id 0 is "no plan", of a vehicle that holds nothing).
-pub fn plan_id(points: &[MissionPoint], return_height: f32) -> u32 {
+pub fn plan_id(points: &[MissionPoint], return_height_m: f32) -> u32 {
     let mut bytes = Vec::with_capacity((points.len() + 1) * 12);
     for point in points {
         bytes.extend_from_slice(&point.lat_e7.to_le_bytes());
         bytes.extend_from_slice(&point.lon_e7.to_le_bytes());
-        bytes.extend_from_slice(&point.z.to_bits().to_le_bytes());
+        bytes.extend_from_slice(&point.z_m.to_bits().to_le_bytes());
     }
     bytes.extend_from_slice(&[0; 8]);
-    bytes.extend_from_slice(&return_height.to_bits().to_le_bytes());
+    bytes.extend_from_slice(&return_height_m.to_bits().to_le_bytes());
     match crc32(&bytes) {
         0 => 1,
         id => id,
     }
 }
 
-/// What a `MAV_MISSION_RESULT` means in this vehicle (the contract's table of results).
 pub fn result_meaning(result: MavMissionResult) -> &'static str {
     match result {
         MavMissionResult::MAV_MISSION_ACCEPTED => "accepted",
@@ -141,47 +120,43 @@ pub enum MissionKind {
     Clear,
 }
 
-/// Which part of an operation failed: the upload, clear or download itself, or the read-back after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissionPhase {
     Transfer,
     ReadBack,
 }
 
-/// Why an operation is not done.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MissionFailure {
-    /// Not started: no vehicle is connected.
     NoVehicle,
-    /// Not started: the list has more waypoints than the vehicle holds (16).
     CountTooLarge,
-    /// Not started: waypoint `seq` of the list is out of the vehicle's ranges or has a non-finite altitude; nothing
-    /// was sent and no read-back is made.
-    InvalidWaypoint { seq: u16, problem: &'static str },
-    /// Not started: the return height is not finite; nothing was sent and no read-back is made.
-    InvalidReturnHeight,
-    /// The vehicle's list does not end in a return item (command 20): it is not a mission.
-    NoReturnItem,
-    /// The vehicle's MISSION_ACK with this `type`.
-    Refused(MavMissionResult),
-    /// Timed out: no answer after every send ("no answer"). The station sent MISSION_ACK CANCELLED.
-    TimedOut,
-    /// The link closed.
-    LinkLost,
-    /// The vehicle asked for waypoint `seq`, which is not in the list; the station sent INVALID_SEQUENCE.
-    InvalidSequence { seq: u16 },
-    /// The read-back holds `found` waypoints, `sent` were sent.
-    CountDiffers { sent: u16, found: u16 },
-    /// The read-back's return height is not the one sent (`None`: the vehicle holds no list, or none was sent).
-    ReturnHeightDiffers {
-        sent: Option<f32>,
-        found: Option<f32>,
+    InvalidWaypoint {
+        seq: u16,
+        problem: &'static str,
     },
-    /// The first waypoint of the read-back that differs from the one sent (`frame` 3 and `command` 16
-    /// included).
-    ItemDiffers { seq: u16 },
-    /// The read-back's plan id is not the one computed from what was sent.
-    PlanIdDiffers { sent: u32, found: u32 },
+    InvalidReturnHeight,
+    NoReturnItem,
+    Refused(MavMissionResult),
+    TimedOut,
+    LinkLost,
+    InvalidSequence {
+        seq: u16,
+    },
+    CountDiffers {
+        sent: u16,
+        found: u16,
+    },
+    ReturnHeightDiffers {
+        sent_m: Option<f32>,
+        found_m: Option<f32>,
+    },
+    ItemDiffers {
+        seq: u16,
+    },
+    PlanIdDiffers {
+        sent: u32,
+        found: u32,
+    },
 }
 
 impl fmt::Display for MissionFailure {
@@ -200,7 +175,7 @@ impl fmt::Display for MissionFailure {
             MissionFailure::NoReturnItem => {
                 f.write_str("the vehicle's list does not end in a return item")
             }
-            MissionFailure::ReturnHeightDiffers { sent, found } => {
+            MissionFailure::ReturnHeightDiffers { sent_m, found_m } => {
                 let text = |height: &Option<f32>| match height {
                     Some(metres) => format!("{metres} m"),
                     None => "none".to_string(),
@@ -208,8 +183,8 @@ impl fmt::Display for MissionFailure {
                 write!(
                     f,
                     "return height {} read back, {} sent",
-                    text(found),
-                    text(sent)
+                    text(found_m),
+                    text(sent_m)
                 )
             }
             MissionFailure::Refused(result) => {
@@ -238,30 +213,22 @@ impl fmt::Display for MissionFailure {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum MissionStatus {
-    /// Nothing asked yet.
     #[default]
     Idle,
-    /// Upload: `sent` waypoints handed over so far (the highest asked for + 1, at most `total`), of `total`: the
-    /// waypoints, not the return item.
     Uploading {
         sent: u16,
         total: u16,
     },
     Clearing,
-    /// A download asked for by itself; `total` is the vehicle's number of waypoints (its count less the return item)
-    /// once it said its count.
     Downloading {
         received: u16,
         total: Option<u16>,
     },
-    /// The read-back after an upload or a clear.
     ReadingBack {
         received: u16,
         total: Option<u16>,
     },
-    /// An upload or a clear is done: accepted, and the read-back holds what was sent.
     Verified,
-    /// A download asked for by itself is complete: `vehicle` has the list.
     Complete,
     Failed {
         reason: MissionFailure,
@@ -269,37 +236,25 @@ pub enum MissionStatus {
     },
 }
 
-/// The vehicle's list as read back (or downloaded): the waypoints, the return height and the plan id of its
-/// MISSION_COUNT. The return item is not a waypoint: `items` holds the waypoints only.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleList {
     pub plan_id: u32,
     pub items: Vec<MissionPoint>,
-    /// `z` of the return item (the vehicle's last item); `None` when the vehicle holds nothing.
-    pub return_height: Option<f32>,
+    pub return_height_m: Option<f32>,
 }
 
-/// What the window shows of this service: the current or last operation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MissionsState {
     pub status: MissionStatus,
-    /// What the current or last operation was.
     pub kind: Option<MissionKind>,
-    /// The list an upload sent (empty for the other operations).
     pub sent: Vec<MissionPoint>,
-    /// What the vehicle holds, once a read-back or a download has it complete.
     pub vehicle: Option<VehicleList>,
     pub started: Option<Duration>,
-    /// Session time at which it ended; `None` while it runs.
     pub ended: Option<Duration>,
-    /// Commands refused because an operation was running.
     pub refused: u32,
-    /// Operations started (a failed start counts): a caller that sent a command waits for the counter
-    /// to move before it believes the status.
     pub runs: u32,
 }
 
-/// A message that is sent again when it has no response.
 #[derive(Debug, Clone, Copy)]
 enum Retry {
     Count,
@@ -311,27 +266,22 @@ enum Retry {
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
-    /// `what` was sent `sends` times, the last time at `since`.
     Await {
         what: Retry,
         sends: u8,
         since: Duration,
     },
-    /// An item other than the last went out at `since`; the vehicle asks for the next.
-    ItemWait { since: Duration },
+    ItemWait {
+        since: Duration,
+    },
 }
 
 #[derive(Default)]
 struct Download {
-    /// The vehicle's count: its waypoints and the return item.
     count: Option<u16>,
     plan_id: u32,
-    /// The waypoints received.
     items: Vec<MissionPoint>,
-    /// `z` of the return item (the last), once received.
     ret: Option<f32>,
-    /// The first received item whose `frame` is not 3, whose `command` is not 16 (20 for the last), or the last one
-    /// whose `x` or `y` is not 0.
     odd: Option<u16>,
 }
 
@@ -339,18 +289,13 @@ struct Run {
     target: (u8, u8),
     kind: MissionKind,
     plan: Vec<MissionPoint>,
-    /// The return height of an upload (`None` for the other operations).
-    return_height: Option<f32>,
+    return_height_m: Option<f32>,
     plan_id: u32,
-    /// Items the MISSION_COUNT says: the waypoints and the return item for an upload, 0 for the others.
     count: u16,
-    /// Item n - 1 has been sent (for n = 0 and for a clear: the start message has).
     last_sent: bool,
     sent_items: u16,
     step: Step,
-    /// The read-back after an upload or a clear is running.
     read_back: bool,
-    /// How the upload or the clear ended, once the read-back runs.
     transfer: Option<Result<(), MissionFailure>>,
     down: Download,
 }
@@ -390,11 +335,10 @@ impl Run {
         }
     }
 
-    /// Item `seq` of an upload: a waypoint, or for the last `seq` (n - 1) the return item: command 20, `x` = `y` = 0.
     fn item(&self, seq: u16) -> Message {
         let (command, x, y, z) = match self.plan.get(usize::from(seq)) {
-            Some(point) => (WAYPOINT, point.lat_e7, point.lon_e7, point.z),
-            None => (RETURN, 0, 0, self.return_height.unwrap_or_default()),
+            Some(point) => (WAYPOINT, point.lat_e7, point.lon_e7, point.z_m),
+            None => (RETURN, 0, 0, self.return_height_m.unwrap_or_default()),
         };
         Message::MISSION_ITEM_INT(MISSION_ITEM_INT_DATA {
             param1: 0.0,
@@ -461,7 +405,7 @@ impl Missions {
         &mut self,
         kind: MissionKind,
         plan: Vec<MissionPoint>,
-        return_height: Option<f32>,
+        return_height_m: Option<f32>,
         cx: &mut Ctx,
     ) {
         cx.changed = true;
@@ -486,7 +430,7 @@ impl Missions {
             .iter()
             .enumerate()
             .find_map(|(at, point)| Some((at, point_problem(point)?)));
-        let height_ok = return_height.is_none_or(f32::is_finite);
+        let height_ok = return_height_m.is_none_or(f32::is_finite);
         let (Some(target), Ok(count), None, true, false) = (
             target,
             count,
@@ -533,9 +477,9 @@ impl Missions {
         let run = Run {
             target,
             kind,
-            plan_id: return_height.map_or(0, |height| plan_id(&plan, height)),
+            plan_id: return_height_m.map_or(0, |height| plan_id(&plan, height)),
             plan,
-            return_height,
+            return_height_m,
             count,
             last_sent: kind != MissionKind::Upload,
             sent_items: 0,
@@ -553,7 +497,6 @@ impl Missions {
         self.run = Some(run);
     }
 
-    /// Ends the operation with `status`.
     fn end(&mut self, status: MissionStatus, cx: &mut Ctx) {
         self.run = None;
         cx.state.missions.status = status;
@@ -561,7 +504,6 @@ impl Missions {
         cx.changed = true;
     }
 
-    /// The upload or the clear is over, in any way but a lost link: the read-back starts at once.
     fn finish_transfer(&mut self, result: Result<(), MissionFailure>, cx: &mut Ctx) {
         let Some(run) = self.run.as_mut() else {
             return;
@@ -579,7 +521,6 @@ impl Missions {
         cx.changed = true;
     }
 
-    /// The download (or the read-back) ended with the whole list.
     fn finish_download(&mut self, cx: &mut Ctx) {
         let Some(run) = self.run.as_mut() else {
             return;
@@ -587,7 +528,7 @@ impl Missions {
         let list = VehicleList {
             plan_id: run.down.plan_id,
             items: std::mem::take(&mut run.down.items),
-            return_height: run.down.ret,
+            return_height_m: run.down.ret,
         };
         let status = if !run.read_back {
             MissionStatus::Complete
@@ -609,7 +550,6 @@ impl Missions {
         self.end(status, cx);
     }
 
-    /// Why the read-back is not what was sent; `None` when it is.
     fn compare(run: &Run, list: &VehicleList) -> Option<MissionFailure> {
         let sent = u16::try_from(run.plan.len()).unwrap_or(u16::MAX);
         let found = u16::try_from(list.items.len()).unwrap_or(u16::MAX);
@@ -623,15 +563,15 @@ impl Missions {
         if let Some(seq) = first {
             return Some(MissionFailure::ItemDiffers { seq });
         }
-        let same_height = match (run.return_height, list.return_height) {
+        let same_height = match (run.return_height_m, list.return_height_m) {
             (Some(sent), Some(found)) => sent.to_bits() == found.to_bits(),
             (None, None) => true,
             _ => false,
         };
         if !same_height {
             return Some(MissionFailure::ReturnHeightDiffers {
-                sent: run.return_height,
-                found: list.return_height,
+                sent_m: run.return_height_m,
+                found_m: list.return_height_m,
             });
         }
         if run.down.odd == Some(sent) {
@@ -643,7 +583,6 @@ impl Missions {
         })
     }
 
-    /// The download (or the read-back) failed.
     fn fail_download(&mut self, reason: MissionFailure, cx: &mut Ctx) {
         let Some(run) = self.run.as_ref() else {
             return;
@@ -665,7 +604,6 @@ impl Missions {
         self.end(status, cx);
     }
 
-    /// Every send went unanswered: tells the vehicle, then ends the operation as timed out.
     fn give_up(&mut self, cx: &mut Ctx) {
         let Some(run) = self.run.as_ref() else {
             return;
@@ -776,7 +714,6 @@ impl Missions {
             return;
         }
         if item.seq != asked {
-            // Dropped; the item asked for is asked for again: not a retry, its timer restarts.
             run.step = Step::Await {
                 what: Retry::RequestInt(asked),
                 sends,
@@ -800,7 +737,7 @@ impl Missions {
             run.down.items.push(MissionPoint {
                 lat_e7: item.x,
                 lon_e7: item.y,
-                z: item.z,
+                z_m: item.z,
             });
         }
         cx.changed = true;
@@ -908,8 +845,13 @@ impl Service for Missions {
         match command {
             Command::UploadMission {
                 items,
-                return_height,
-            } => self.begin(MissionKind::Upload, items.clone(), Some(*return_height), cx),
+                return_height_m,
+            } => self.begin(
+                MissionKind::Upload,
+                items.clone(),
+                Some(*return_height_m),
+                cx,
+            ),
             Command::ClearMission => self.begin(MissionKind::Clear, Vec::new(), None, cx),
             Command::DownloadMission => self.begin(MissionKind::Download, Vec::new(), None, cx),
             _ => {}

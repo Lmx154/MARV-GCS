@@ -1,6 +1,3 @@
-//! Section 2 of the link contract: the default streams, HIGHRES_IMU, MAV_CMD_REQUEST_MESSAGE and
-//! the receive rules, driven with virtual time and read back with the mavlink library's own reader.
-
 use std::collections::BTreeMap;
 
 use gcs_sim::{ParamEncoding, SimConfig, SimVehicle, Stream};
@@ -45,7 +42,6 @@ fn command(target: (u8, u8), command: MavCmd, param1: f32) -> MavMessage {
     })
 }
 
-/// A COMMAND_LONG from the ground station (255, 190) to the vehicle (1, 1).
 fn request(command_id: MavCmd, param1: f32) -> Vec<u8> {
     encode_from(255, 190, &command((1, 1), command_id, param1))
 }
@@ -54,8 +50,6 @@ fn request_message(message_id: u32) -> Vec<u8> {
     request(MavCmd::MAV_CMD_REQUEST_MESSAGE, message_id as f32)
 }
 
-/// The same frame with other incompatibility flags and a valid checksum; a frame with the signed
-/// flag gets 13 signature bytes.
 fn with_flags(mut frame: Vec<u8>, flags: u8) -> Vec<u8> {
     let len = usize::from(frame[1]);
     frame[2] = flags;
@@ -105,9 +99,6 @@ fn the_default_streams_are_the_real_firmwares_at_its_rates() {
     for (_, m) in decode(&bytes) {
         *count.entry(m.message_id()).or_default() += 1;
     }
-    // HEARTBEAT, SYS_STATUS and GPS_RAW_INT 1 Hz (both ends of the second included), the three sensor
-    // values 25 Hz, RC_CHANNELS and MANUAL_CONTROL 5 Hz, ATTITUDE 10 Hz, ESC_STATUS 10 Hz, ESC_INFO 1 Hz and the
-    // boot STATUSTEXT.
     assert_eq!(
         count,
         BTreeMap::from([
@@ -144,8 +135,8 @@ fn highres_imu_on_the_wire_is_imu1_with_the_magnetometer() {
         near(a.xgyro, 0.002_397_13) && near(a.ygyro, 0.003_989_98) && near(a.zgyro, 0.001_795_42)
     );
     assert_eq!(a.temperature, 25.0);
-    // The magnetometer is no longer a constant: level facing north it reads the model's field here.
-    let model = gcs_magcal::wmm::field(47.3977, 8.5456, 488.0, gcs_sim::mag::DECIMAL_YEAR).unwrap();
+    let model =
+        gcs_magcal::wmm::field(47.3977, 8.5456, 488.0, gcs_sim::mag::DECIMAL_YEAR_MEAS).unwrap();
     for (got, want) in [a.xmag, a.ymag, a.zmag].into_iter().zip(model.ned_ut) {
         assert!(
             (f64::from(got) - want / 100.0).abs() < 1e-6,
@@ -159,7 +150,6 @@ fn highres_imu_on_the_wire_is_imu1_with_the_magnetometer() {
     );
     assert_eq!(a.fields_updated.bits(), 0x11FF);
 
-    // Later in time the IMU has moved and the time stamp follows.
     let later = imu_frames(&vehicle.step(40, &[]));
     assert_eq!(later[0].time_usec, 40_000);
     assert_ne!(later[0].yacc, a.yacc);
@@ -239,7 +229,6 @@ fn unanswered_version_request_sends_neither_ack_nor_message() {
     });
     assert!(vehicle.step(1, &request_message(148)).is_empty());
     assert!(SimConfig::default().answer_version_request);
-    // Other requests are still answered.
     let messages = decode(&vehicle.step(2, &request_message(29)));
     assert_eq!(messages.len(), 2);
 }
@@ -279,7 +268,6 @@ fn requesting_a_stream_gives_an_ack_and_one_copy() {
         assert_eq!(messages[1].1.message_id(), id, "{name}");
     }
 
-    // A stream of a custom configuration can be requested too.
     let mut config = SimConfig::default();
     config.streams.push(Stream {
         message_id: 26,
@@ -295,7 +283,6 @@ fn requesting_a_stream_gives_an_ack_and_one_copy() {
 fn every_other_command_is_unsupported() {
     let mut vehicle = booted(SimConfig::default());
     let cases = [
-        // An id that is no stream: SCALED_IMU is not a default stream.
         (MavCmd::MAV_CMD_REQUEST_MESSAGE, 26.0),
         (MavCmd::MAV_CMD_REQUEST_MESSAGE, 9999.0),
         (MavCmd::MAV_CMD_REQUEST_MESSAGE, 29.5),
@@ -347,7 +334,6 @@ fn commands_for_another_target_are_ignored() {
 #[test]
 fn frames_with_any_incompat_flag_are_dropped_signed_ones_too() {
     let plain = request_message(29);
-    // The flag helper must not break the frame by itself: no flags is the plain frame.
     assert_eq!(with_flags(plain.clone(), 0), plain);
     for flags in [0x01, 0x02, 0x03, 0x04, 0x80, 0xFF] {
         let mut vehicle = booted(SimConfig::default());
@@ -355,13 +341,11 @@ fn frames_with_any_incompat_flag_are_dropped_signed_ones_too() {
         let out = vehicle.step(1, &flagged);
         assert!(acks(&out).is_empty(), "flags {flags:#x} accepted");
 
-        // A plain frame behind it is still handled: the dropped frame is skipped cleanly.
         let mut both = flagged;
         both.extend_from_slice(&plain);
         let out = vehicle.step(2, &both);
         assert_eq!(acks(&out).len(), 1, "flags {flags:#x}");
     }
-    // A signed heartbeat is not counted either.
     let mut vehicle = booted(SimConfig::default());
     let heartbeat = encode_from(255, 190, &MavMessage::HEARTBEAT(HEARTBEAT_DATA::default()));
     vehicle.step(1, &with_flags(heartbeat.clone(), 1));
@@ -409,7 +393,6 @@ fn frames_with_the_vehicles_own_system_id_are_ignored() {
             "answered a frame from its own system id"
         );
     }
-    // The same command from another system is answered.
     let from_other = encode_from(
         2,
         190,
@@ -438,7 +421,6 @@ fn motor_test(params: [f32; 7]) -> Vec<u8> {
     )
 }
 
-/// The rpm of the latest ESC_STATUS in `bytes`.
 fn latest_rpm(bytes: &[u8]) -> Option<[i32; 4]> {
     decode(bytes)
         .into_iter()
@@ -457,16 +439,13 @@ fn a_motor_test_spin_shows_rpm_on_that_motor_for_its_duration() {
         assert_eq!(got.len(), 1, "{got:?}");
         got[0].result
     };
-    // Motors are stopped by default.
     assert_eq!(latest_rpm(&vehicle.step(1_000, &[])), Some([0; 4]));
-    // Motor 2 at 5 % for 1 s: ACCEPTED at once.
     let bytes = vehicle.step(1_010, &motor_test([2.0, 0.0, 5.0, 1.0, 1.0, 2.0, 0.0]));
     assert_eq!(ack_of(&bytes), MavResult::MAV_RESULT_ACCEPTED);
     let during = latest_rpm(&vehicle.step(1_500, &[])).expect("ESC_STATUS");
     assert_eq!(during, [0, 1860, 0, 0]);
     let after = latest_rpm(&vehicle.step(2_200, &[])).expect("ESC_STATUS");
     assert_eq!(after, [0; 4]);
-    // A new spin replaces a running one; a stop zeroes it and is always ACCEPTED.
     vehicle.step(3_000, &motor_test([2.0, 0.0, 5.0, 3.0, 1.0, 2.0, 0.0]));
     let bytes = vehicle.step(3_010, &motor_test([4.0, 0.0, 1.0, 3.0, 1.0, 2.0, 0.0]));
     assert_eq!(ack_of(&bytes), MavResult::MAV_RESULT_ACCEPTED);
@@ -474,7 +453,6 @@ fn a_motor_test_spin_shows_rpm_on_that_motor_for_its_duration() {
     let bytes = vehicle.step(3_210, &motor_test([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
     assert_eq!(ack_of(&bytes), MavResult::MAV_RESULT_ACCEPTED);
     assert_eq!(latest_rpm(&vehicle.step(3_400, &[])), Some([0; 4]));
-    // 5.01 % is DENIED, with a STATUSTEXT.
     let bytes = vehicle.step(4_000, &motor_test([2.0, 0.0, 5.01, 1.0, 1.0, 2.0, 0.0]));
     assert_eq!(ack_of(&bytes), MavResult::MAV_RESULT_DENIED);
     assert!(

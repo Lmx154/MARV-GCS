@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 
 [package.metadata.marv]
+comment-free = true
+unit-names = true
 forbidden-deps = ["eframe", "egui", "winit", "wgpu", "glow"]
 
 [lints]

@@ -1,13 +1,3 @@
-//! The vehicle's fast log download on its USB link (the firmware's raw download mode), written from the
-//! firmware's protocol and not from the ground station's code.
-//!
-//! COMMAND_LONG 31011 (MAV_CMD_USER_2) with param1 = 1: ACCEPTED, then the link is raw. Requests
-//! (19 B, little-endian): `MRVQ`, op (1 LIST, 2 READ, 3 EXIT), log id u16, offset u32, length u32, CRC-32 of
-//! the 15 bytes before. Replies: `MRVR`, op, status, log id u16, offset u32, length u32, payload, CRC-32 of
-//! header and payload. 8 requests queue; READ replies are at most 7680 bytes; a READ past the end gets a
-//! last reply of length 0 at offset = size. EXIT is answered at once; 5 s with no request and no reply
-//! also leaves.
-
 use std::collections::VecDeque;
 
 use crate::logs::{SimLog, log_bytes_range};
@@ -17,7 +7,6 @@ const REQUEST_LEN: usize = 19;
 const QUEUE: usize = 8;
 const PAYLOAD_MAX: u32 = 7680;
 const IDLE_MS: u64 = 5000;
-/// Replies sent per step (a step is 5 ms in real time: about 6 MB/s).
 const REPLIES_PER_STEP: usize = 4;
 
 const OP_LIST: u8 = 1;
@@ -29,7 +18,6 @@ const STATUS_BAD_REQUEST: u8 = 2;
 const STATUS_NO_LOG: u8 = 3;
 const STATUS_BUSY: u8 = 5;
 
-/// zlib's CRC-32, bit by bit.
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &byte in data {
@@ -63,7 +51,6 @@ struct Request {
     length: u32,
 }
 
-/// The READ being served: replies from `next` to `end`, then the end marker when `eof`.
 struct Serving {
     id: u16,
     next: u32,
@@ -72,22 +59,16 @@ struct Serving {
     eof: bool,
 }
 
-/// The vehicle while its link is raw.
 pub(crate) struct RawMode {
     pub rx: Vec<u8>,
     queue: VecDeque<Request>,
     serving: Option<Serving>,
-    /// Time of the last request received or reply sent.
     active_ms: u64,
-    /// Bytes received that were not part of a request (MAVLink a station should not send now).
     pub noise: u64,
 }
 
-/// What a step of the raw link did.
 pub(crate) enum Outcome {
-    /// Still raw.
     Raw,
-    /// Back on MAVLink (EXIT or idle).
     Left,
 }
 

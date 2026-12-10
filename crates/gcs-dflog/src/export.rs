@@ -1,5 +1,3 @@
-//! The CSV export: see [`export_with`].
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
@@ -13,47 +11,30 @@ use crate::reader::{Control, Progress, Reader, Record, scan};
 
 const WRITE_BUFFER: usize = 256 * 1024;
 
-/// What to export: see [`export_with`].
 #[derive(Clone, Copy)]
 pub struct ExportRequest<'a> {
-    /// The record types to export, by the name in the log's FMT. A name the log does not have gives no rows
-    /// and no file; a name given twice counts once.
     pub types: &'a [String],
-    /// Keep at most this many records per second of each type and instance; `None` keeps every record.
     pub rate_hz: Option<f64>,
-    /// Keep only the records at which the condition holds; `None` keeps every record.
     pub condition: Option<&'a BoundCondition>,
-    /// The folder of the files; it is created if it does not exist.
     pub folder: &'a Path,
-    /// The log's file name without its extension: the files are `<base>_<TYPE>.csv`.
     pub base: &'a str,
 }
 
-/// What became of one chosen type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExport {
     pub type_name: String,
-    /// Rows written (the header is not counted).
     pub written: u64,
-    /// Records left out because less than `1 / rate` had passed since the last kept one of that instance.
     pub skipped_by_rate: u64,
-    /// Records left out because the condition did not hold at them.
     pub skipped_by_condition: u64,
-    /// The file, if one was written (that is, if `written` is not 0).
     pub path: Option<PathBuf>,
 }
 
-/// What a pass wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Export {
-    /// One entry per chosen type, in the order chosen.
     pub types: Vec<TypeExport>,
-    /// The pass was stopped by `on_progress`: the files hold the rows up to the point where it stopped.
     pub cancelled: bool,
 }
 
-/// An export that did not complete because of an error. The files written until then are left as they
-/// are (flushed as far as possible) and named in `files`.
 #[derive(Debug)]
 pub struct ExportError {
     pub error: io::Error,
@@ -79,7 +60,6 @@ fn invalid(text: String) -> ExportError {
     }
 }
 
-/// `text` as a CSV field (RFC 4180): quoted, with quotes doubled, when it holds a comma, a quote or a line break.
 fn push_csv_text(line: &mut String, text: &str) {
     if text.contains([',', '"', '\n', '\r']) {
         line.push('"');
@@ -101,7 +81,7 @@ fn push_number(line: &mut String, x: f64) {
 
 fn push_value(line: &mut String, value: Option<Value<'_>>) {
     match value {
-        Some(Value::Number(x)) => push_number(line, x),
+        Some(Value::Number { value_meas: x }) => push_number(line, x),
         Some(Value::Text(t)) => push_csv_text(line, &t),
         Some(Value::Array(a)) => {
             line.push('"');
@@ -124,11 +104,9 @@ struct Target {
     written: u64,
     by_rate: u64,
     by_condition: u64,
-    /// `TimeUS` of the last kept record, per instance (the bits of the instance field's value).
     last_kept: HashMap<u64, u64>,
 }
 
-/// How a record type is treated; found once per type number (and again if its FMT is redefined).
 struct Resolved {
     name: String,
     target: Option<usize>,
@@ -212,7 +190,7 @@ impl Exporter<'_> {
                 .as_ref()
                 .and_then(|x| x.instance);
             key = instance
-                .and_then(|i| r.number(i))
+                .and_then(|i| r.number_meas(i))
                 .map_or(0, |n| (n + 0.0).to_bits());
             let target = &mut self.targets[index];
             if let Some(&last) = target.last_kept.get(&key)
@@ -278,51 +256,6 @@ fn check_name(what: &str, name: &str) -> Result<(), ExportError> {
     Ok(())
 }
 
-/// Writes the chosen record types of a log as CSV files in one pass over `reader`, with progress and
-/// cancellation (`on_progress` answering `Stop` ends the pass; the result then has `cancelled` set).
-///
-/// # Files
-///
-/// One file per chosen type that has at least one row written: `<folder>/<base>_<TYPE>.csv`. A file is
-/// created new (`create_new`) and never overwritten: if any target file of the chosen types already exists
-/// the export is refused before anything is written, with an error of kind `AlreadyExists` that names the
-/// file. The folder is created when the first file is. A type without a written row (not in the log, or
-/// everything left out by the rate or the condition) creates no file. Writes are buffered.
-///
-/// If the pass is cancelled, or fails (an I/O error on a file or on the log), the files written so far are
-/// left as they are, flushed as far as possible, each holding its header and the rows written until then;
-/// the result of a cancel lists them in [`TypeExport::path`], an error names them in [`ExportError::files`].
-///
-/// # Format
-///
-/// The first line is the type's FMT column names, comma separated; then one line per row, with every field
-/// as decoded (after the scaling of its format character), `,` between fields and `\n` ends the lines:
-///
-/// - numbers are printed with Rust's shortest text that reads back to the same `f64`: integers without a
-///   decimal point (`5`), others as `0.12`, `-1.5e-7` as `-0.00000015`; no exponent, `NaN` and `inf` as such;
-/// - text (`n`, `N`, `Z`) is quoted with `"` when it holds a comma, a quote or a line break, and its quotes are
-///   doubled (RFC 4180); other text is written as it is;
-/// - an `a` array is one quoted field of its 32 values joined with `;` (`"1;-2;3;...;0"`).
-///
-/// # Rate limit
-///
-/// With `rate_hz`, per type AND instance (the instance field is the first column after `TimeUS` named `I`,
-/// `Inst`, `Instance` or `Id`, as in the conditions; a type without one has a single instance) a record is
-/// kept when none of that type and instance has been kept yet, or when its `TimeUS` is at least
-/// `1e6 / rate_hz` microseconds after the `TimeUS` of the last kept one (a `TimeUS` smaller than the last
-/// kept one's is not). A type without `TimeUS` is not rate limited.
-///
-/// # Condition
-///
-/// With `condition`, a record is a candidate only if the condition holds at it, with the semantics of
-/// [`find_with`](crate::find_with): the condition is evaluated over the latest record of each type it names,
-/// after each record of a type it names, and is false until all of them have appeared. A record that makes it
-/// true is written, a record that makes it false is not; a record of a type the condition does not name is
-/// written if the condition held after the record before it. The condition is applied first, then the rate
-/// limit (which only sees the records the condition let through).
-///
-/// A `rate_hz` that is not a positive finite number, or a type name or `base` that cannot be part of a file
-/// name (empty, or with `/`, `\` or NUL), is an error of kind `InvalidInput`.
 pub fn export_with<R: Read>(
     reader: &mut Reader<R>,
     request: &ExportRequest<'_>,

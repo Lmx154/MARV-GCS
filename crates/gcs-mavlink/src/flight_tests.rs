@@ -5,27 +5,42 @@ fn the_five_commands_have_the_contracts_ids_and_parameters() {
     let one = |p2: f32| [1.0, p2, 0.0, 0.0, 0.0, 0.0, 0.0];
     assert_eq!(
         FlightCommand::Start.wire(),
-        (MavCmd::MAV_CMD_MISSION_START, [0.0; 7])
+        WireCommand {
+            command: MavCmd::MAV_CMD_MISSION_START,
+            params_meas: [0.0; 7],
+        }
     );
     assert_eq!(
         FlightCommand::Pause.wire(),
-        (MavCmd::MAV_CMD_DO_PAUSE_CONTINUE, [0.0; 7])
+        WireCommand {
+            command: MavCmd::MAV_CMD_DO_PAUSE_CONTINUE,
+            params_meas: [0.0; 7],
+        }
     );
     assert_eq!(
         FlightCommand::Abort.wire(),
-        (MavCmd::MAV_CMD_DO_SET_MODE, one(3.0))
+        WireCommand {
+            command: MavCmd::MAV_CMD_DO_SET_MODE,
+            params_meas: one(3.0),
+        }
     );
     assert_eq!(
         FlightCommand::Land.wire(),
-        (MavCmd::MAV_CMD_DO_SET_MODE, one(6.0))
+        WireCommand {
+            command: MavCmd::MAV_CMD_DO_SET_MODE,
+            params_meas: one(6.0),
+        }
     );
     assert_eq!(
         FlightCommand::Return.wire(),
-        (MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, [0.0; 7])
+        WireCommand {
+            command: MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+            params_meas: [0.0; 7],
+        }
     );
     let ids: Vec<u32> = FlightCommand::ALL
         .iter()
-        .map(|f| f.wire().0 as u32)
+        .map(|f| f.wire().command as u32)
         .collect();
     assert_eq!(ids, [300, 193, 176, 176, 20]);
 }
@@ -33,10 +48,13 @@ fn the_five_commands_have_the_contracts_ids_and_parameters() {
 #[test]
 fn only_exactly_these_commands_are_flight_commands() {
     for f in FlightCommand::ALL {
-        let (command, params) = f.wire();
-        assert_eq!(FlightCommand::from_wire(command, &params), Some(f));
+        let WireCommand {
+            command,
+            params_meas,
+        } = f.wire();
+        assert_eq!(FlightCommand::from_wire(command, &params_meas), Some(f));
     }
-    let mut other = FlightCommand::Land.wire().1;
+    let mut other = FlightCommand::Land.wire().params_meas;
     other[1] = 4.0;
     assert_eq!(
         FlightCommand::from_wire(MavCmd::MAV_CMD_DO_SET_MODE, &other),

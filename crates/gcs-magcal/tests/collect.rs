@@ -1,11 +1,8 @@
-//! Thinning: PX4's spacing rule (mag_calibration.cpp:147-149), in uT on the raw field.
-
 use gcs_magcal::collect::{Collector, min_spacing_ut};
 use gcs_magcal::undo::Calibration;
 
 #[test]
 fn the_spacing_is_px4s_rule() {
-    // 5.4 * R / sqrt(240) / 3 = 0.11619 R.
     let r = 43.7;
     assert!((min_spacing_ut(r) - 5.4 * r / 240f64.sqrt() / 3.0).abs() < 1e-12);
     assert!((min_spacing_ut(r) - 5.0777).abs() < 1e-3);
@@ -23,7 +20,6 @@ fn a_sample_closer_than_the_spacing_to_any_kept_one_is_rejected() {
     assert!(!c.offer(gauss(0.0), down));
     assert!(!c.offer(gauss(0.9 * d), down));
     assert!(c.offer(gauss(1.1 * d), down));
-    // 0.9 d from the second but 2 d from the first: still rejected (any kept sample counts).
     assert!(!c.offer(gauss(1.1 * d + 0.9 * d), down));
     assert!(!c.offer([f32::NAN, 0.0, 0.0], down));
     assert_eq!(c.len(), 2);
@@ -32,12 +28,12 @@ fn a_sample_closer_than_the_spacing_to_any_kept_one_is_rejected() {
 #[test]
 fn the_raw_field_is_the_published_one_with_the_calibration_undone() {
     let cal = Calibration {
-        offsets: [10.0, -5.0, 2.0],
-        diag: [1.2, 0.9, 1.1],
-        offdiag: [0.05, 0.0, -0.02],
+        offsets_ut: [10.0, -5.0, 2.0],
+        diag_ratio: [1.2, 0.9, 1.1],
+        offdiag_ratio: [0.05, 0.0, -0.02],
     };
     let raw = [30.0, -12.0, 41.0];
-    let m = cal.apply(raw);
+    let m = cal.apply_ut(raw);
     let mut c = Collector::new(cal.undo().unwrap(), 40.0);
     assert!(c.offer(
         [
@@ -47,7 +43,7 @@ fn the_raw_field_is_the_published_one_with_the_calibration_undone() {
         ],
         [0.0, 0.0, 1.0]
     ));
-    let got = c.samples()[0].raw;
+    let got = c.samples()[0].raw_ut;
     for i in 0..3 {
         assert!((got[i] - raw[i]).abs() < 1e-3, "{got:?}");
     }

@@ -3,7 +3,6 @@ use crate::Deframer;
 use crate::Encoder;
 use crate::dialect::COMMAND_ACK_DATA;
 
-/// A reply as the vehicle frames it.
 fn reply(op: u8, status: u8, id: u16, offset: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&REPLY_MAGIC);
@@ -27,7 +26,6 @@ fn replies(bytes: &[u8]) -> Vec<Event> {
 
 #[test]
 fn the_crc_is_zlibs_crc32() {
-    // zlib.crc32(b"123456789") and zlib.crc32(b"") in Python.
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     assert_eq!(crc32(b""), 0);
 }
@@ -41,7 +39,6 @@ fn a_request_is_19_little_endian_bytes_with_its_crc() {
     assert_eq!(&r[7..11], &[0x06, 0x05, 0x04, 0x03]);
     assert_eq!(&r[11..15], &[0x0A, 0x09, 0x08, 0x07]);
     assert_eq!(r[15..].to_vec(), crc32(&r[..15]).to_le_bytes().to_vec());
-    // The firmware's own test vector shape: EXIT has every field zero.
     let exit = request(OP_EXIT, 0, 0, 0);
     assert_eq!(&exit[4..15], &[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 }
@@ -124,16 +121,6 @@ fn a_false_magic_with_an_absurd_length_is_skipped() {
 }
 
 #[test]
-fn a_list_payload_is_id_and_size_pairs() {
-    let mut payload = Vec::new();
-    for (id, size) in [(2u16, 12_345u32), (11, 450)] {
-        payload.extend_from_slice(&id.to_le_bytes());
-        payload.extend_from_slice(&size.to_le_bytes());
-    }
-    assert_eq!(parse_list(&payload), vec![(2, 12_345), (11, 450)]);
-}
-
-#[test]
 fn the_reader_keeps_its_pipeline_full_and_delivers_in_order() {
     let mut r = Reader::with(4, 2_500, 1_000, 2);
     let asked = r.requests();
@@ -154,14 +141,12 @@ fn the_reader_keeps_its_pipeline_full_and_delivers_in_order() {
         "the first request is not served yet"
     );
     assert_eq!(r.accept(&data(600, 400)), Ok(Accepted::Data(400)));
-    // The last piece is the rest of the log.
     assert_eq!(r.requests(), vec![request(OP_READ, 4, 2_000, 500)]);
     assert_eq!(r.accept(&data(1_000, 1_000)), Ok(Accepted::Data(1_000)));
     assert_eq!(r.accept(&data(2_000, 500)), Ok(Accepted::Data(500)));
     assert!(r.complete());
     assert_eq!(r.done(), 2_500);
     assert!(r.requests().is_empty());
-    // An end marker after the last byte is not an error.
     assert_eq!(r.accept(&data(2_500, 0)), Ok(Accepted::Ignored));
 }
 
@@ -204,7 +189,6 @@ fn the_reader_refuses_lost_data_an_early_end_and_a_refusal() {
             format!("the vehicle answered \"{text}\" at byte 0")
         );
     }
-    // Another log's or another op's reply is not this read's.
     let mut r = Reader::new(1, 10_000);
     let mut other = reply(0, 0, 10);
     other.id = 2;

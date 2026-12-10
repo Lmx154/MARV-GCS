@@ -8,7 +8,6 @@ struct Rig {
     service: Heartbeat,
     state: VehicleState,
     out: Vec<Message>,
-    /// `Ctx::changed` after the last call.
     changed: bool,
 }
 
@@ -355,7 +354,7 @@ fn a_home_position_from_the_vehicle_sets_home() {
     rig.frame(&home_frame(1, 473_977_000, 85_456_000, 488_000), 200);
     assert_eq!(rig.state.flight.home, Some(HOME));
     assert!(rig.changed);
-    assert!((HOME.lat() - 47.3977).abs() < 1e-9 && (HOME.lon() - 8.5456).abs() < 1e-9);
+    assert!((HOME.lat_deg() - 47.3977).abs() < 1e-9 && (HOME.lon_deg() - 8.5456).abs() < 1e-9);
 }
 
 #[test]

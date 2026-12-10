@@ -1,47 +1,29 @@
-//! The ground check of the tilt estimate: with the motors running on the ground the vehicle does not rotate,
-//! so the estimated tilt must not move. Figures only, no verdict. See [`crate::flight_report_with`].
-//!
-//! Streaming: a ground run holds the sums of its reference interval and one small entry per half-second bin.
-
 use std::collections::BTreeMap;
 
 use crate::flight_report::BIN_US;
 use crate::reader::Record;
 use crate::tracking::{TrackSpec, euler_deg, wrap_deg};
 
-/// The reference interval, seconds: it ends at the start of the ground run.
 pub const GROUND_REF_S: f64 = 1.0;
-/// The reference interval needs at least this many `NAV` records and this many `IMU` (instance 0) records,
-/// else the ground run has no figures.
 pub const GROUND_REF_MIN_RECORDS: u64 = 20;
 
-/// A figure of one half-second bin: degrees, signed, with the start of the bin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BinFigure {
-    pub value: f64,
+    pub value_deg: f64,
     pub at_us: u64,
 }
 
-/// The figures of one ground run, degrees; roll and pitch are the first and second of each pair.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundFigures {
-    /// Mean estimated roll and pitch over the reference interval.
-    pub reference: [f64; 2],
-    /// Mean gyro X and Y over the reference interval, deg/s.
-    pub gyro_bias_dps: [f64; 2],
-    /// Bins with an estimate (`NAV`) and gyro (`IMU`) record.
+    pub reference_deg: [f64; 2],
+    pub gyro_bias_deg_per_s: [f64; 2],
     pub bins: u32,
-    /// The largest shift of the bin's mean estimate from the reference.
     pub max_shift: [Option<BinFigure>; 2],
-    /// The gyro-integrated rotation about body x and y at the last sample of the run.
-    pub gyro_end: [f64; 2],
-    /// The largest of (estimate shift) - (the bin mean of the gyro-integrated rotation).
+    pub gyro_end_deg: [f64; 2],
     pub max_unexplained: [Option<BinFigure>; 2],
-    /// The largest shift of the accelerometer-implied tilt of a bin from that of the reference interval.
     pub max_accel_shift: [Option<BinFigure>; 2],
 }
 
-/// One ground run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundRunCheck {
     pub window: usize,
@@ -50,11 +32,9 @@ pub struct GroundRunCheck {
     pub end_us: u64,
     pub ref_nav_records: u64,
     pub ref_imu_records: u64,
-    /// `None`: the reference interval has too few records.
     pub figures: Option<GroundFigures>,
 }
 
-/// Why the ground check has, or has not, figures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroundState {
     Done,
@@ -62,7 +42,6 @@ pub enum GroundState {
     NotInLog,
 }
 
-/// The ground-check section; no ground run: `runs` is empty.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundCheck {
     pub state: GroundState,
@@ -76,7 +55,6 @@ struct BinAcc {
     pitch: f64,
     imu_n: u64,
     acc: [f64; 3],
-    /// The sum over the bin's samples of the gyro integral up to each sample.
     gyro_sum: [f64; 2],
 }
 
@@ -98,14 +76,12 @@ struct State {
     bins: BTreeMap<u64, BinAcc>,
 }
 
-/// Measures the ground runs while the `NAV` and `IMU` records go by.
 pub(crate) struct Runner {
     specs: Vec<TrackSpec>,
     states: Vec<State>,
     first: usize,
 }
 
-/// Roll and pitch implied by an acceleration (the vehicle at rest), degrees.
 fn accel_tilt(a: [f64; 3]) -> [f64; 2] {
     [
         (-a[1]).atan2(-a[2]).to_degrees(),
@@ -114,7 +90,6 @@ fn accel_tilt(a: [f64; 3]) -> [f64; 2] {
 }
 
 impl Runner {
-    /// `specs` are sorted by start.
     pub fn new(specs: Vec<TrackSpec>) -> Runner {
         let states = specs
             .iter()
@@ -137,10 +112,9 @@ impl Runner {
         (GROUND_REF_S * 1e6).round() as u64
     }
 
-    /// One `NAV` or `IMU` record.
     pub fn feed(&mut self, r: &Record<'_>) {
         let nav = r.type_name() == "NAV";
-        if !nav && r.number_of("I").unwrap_or(0.0) != 0.0 {
+        if !nav && r.number_of_meas("I").unwrap_or(0.0) != 0.0 {
             return;
         }
         let Some(t) = r.time_us() else { return };
@@ -152,7 +126,7 @@ impl Runner {
         if nav {
             let mut q = [0.0; 4];
             for (v, n) in q.iter_mut().zip(["Q1", "Q2", "Q3", "Q4"]) {
-                let Some(x) = r.number_of(n).filter(|x| x.is_finite()) else {
+                let Some(x) = r.number_of_meas(n).filter(|x| x.is_finite()) else {
                     return;
                 };
                 *v = x;
@@ -164,7 +138,7 @@ impl Runner {
                 .iter_mut()
                 .zip(["GyrX", "GyrY", "GyrZ", "AccX", "AccY", "AccZ"])
             {
-                let Some(x) = r.number_of(n).filter(|x| x.is_finite()) else {
+                let Some(x) = r.number_of_meas(n).filter(|x| x.is_finite()) else {
                     return;
                 };
                 *v = x;
@@ -250,8 +224,14 @@ impl Runner {
 }
 
 fn largest(best: &mut Option<BinFigure>, value: f64, at_us: u64) {
-    if best.as_ref().is_none_or(|b| value.abs() > b.value.abs()) {
-        *best = Some(BinFigure { value, at_us });
+    if best
+        .as_ref()
+        .is_none_or(|b| value.abs() > b.value_deg.abs())
+    {
+        *best = Some(BinFigure {
+            value_deg: value,
+            at_us,
+        });
     }
 }
 
@@ -263,11 +243,11 @@ fn figures_of(sp: &TrackSpec, st: &State) -> GroundFigures {
     let bias = st.bias.unwrap_or([ra.gyro[0] / m, ra.gyro[1] / m]);
     let ref_tilt = accel_tilt(ra.acc.map(|a| a / m));
     let mut f = GroundFigures {
-        reference,
-        gyro_bias_dps: bias.map(f64::to_degrees),
+        reference_deg: reference,
+        gyro_bias_deg_per_s: bias.map(f64::to_degrees),
         bins: 0,
         max_shift: [None, None],
-        gyro_end: st.integral,
+        gyro_end_deg: st.integral,
         max_unexplained: [None, None],
         max_accel_shift: [None, None],
     };

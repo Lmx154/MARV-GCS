@@ -1,5 +1,3 @@
-//! `marv-cli log report`: files only, no link and no vehicle; the log is synthesised here.
-
 mod common;
 
 use common::{TempDir, run};
@@ -18,8 +16,6 @@ fn fmt(type_id: u8, name: &str, format: &str, columns: &str, length: u8) -> Vec<
     r
 }
 
-/// An armed window of 6 s with a ground second and a hover (stronger in its first second, so that the
-/// flight bounds survive the second round), an IMU at 100 Hz; a GPS record with a position.
 fn synthetic_log() -> Vec<u8> {
     let mut f = Vec::new();
     f.extend(fmt(
@@ -156,7 +152,6 @@ fn the_report_prints_and_writes_json_and_holds_no_position() {
     assert_eq!(value["armed_windows"][0]["flights"][0]["bins"], 8);
     assert_eq!(value["motor_identification"]["pooled"]["usable_bins"], 36);
 
-    // A kf too low for the log to fly: the report says so, with the largest r.
     let low = run(&format!(
         "log report {} --mass-kg 1 --kf 1.5e-5 --poles 14",
         log.display()
@@ -170,7 +165,6 @@ fn the_report_prints_and_writes_json_and_holds_no_position() {
         low.out
     );
 
-    // Without a pole count the sections that need the rotor speed say so; the rest is still there.
     let json2 = dir.file("report2.json");
     let r = run(&format!(
         "log report {} --mass-kg 1 --kf 3e-5 --json {}",
@@ -194,7 +188,6 @@ fn the_report_prints_and_writes_json_and_holds_no_position() {
     assert_eq!(value["inputs"]["poles_source"], "missing");
     assert_eq!(value["vibration"]["state"], "needs_poles");
 
-    // An existing JSON file is never overwritten.
     let again = run(&format!(
         "log report {} --mass-kg 1 --kf 3e-5 --json {}",
         log.display(),
@@ -224,8 +217,6 @@ fn a_missing_file_is_exit_1() {
     assert!(r.err.contains("log report of"), "{r:?}");
 }
 
-/// The synthetic log with `NAV` and `SETP` inside its flight (1 s to 5 s): the roll setpoint is 20 degrees
-/// and the estimate 18, pitch and yaw on target; five more `SETP` records of kind 2.
 fn tracking_log() -> Vec<u8> {
     let quat = |roll_deg: f32| {
         let h = roll_deg.to_radians() / 2.0;
@@ -312,7 +303,6 @@ fn the_report_has_a_tracking_section_in_text_and_json() {
     assert_eq!(t["holds"]["roll"]["holds"][0]["duration_us"], 3_890_000);
     assert!(t["definitions"]["hold_min_s"].is_number());
 
-    // A log with neither NAV nor SETP says so.
     let plain = dir.file("plain.BIN");
     std::fs::write(&plain, synthetic_log()).expect("write the log");
     let r = run(&format!(
@@ -326,8 +316,6 @@ fn the_report_has_a_tracking_section_in_text_and_json() {
     );
 }
 
-/// A log with one ground run (1 s to 5.5 s, the motors well above idle, a kf too small for any flight): the
-/// estimated roll turns by 6 degrees within 0.3 s and the gyro reads that turn on top of its bias.
 fn ground_log() -> Vec<u8> {
     let mut f = Vec::new();
     f.extend(fmt(
@@ -450,7 +438,6 @@ fn the_report_has_the_ground_check_and_the_closing_block_in_text_and_json() {
     assert_eq!(v["hover"]["flights"], 0);
     assert!(v["motor_line_pooled"].is_object() || v["motor_line_pooled"].is_null());
 
-    // No ground run in the other synthetic log; no NAV, no IMU in a log without them.
     let flight = dir.file("flight.BIN");
     std::fs::write(&flight, tracking_log()).expect("write the log");
     let r = run(&format!(
@@ -462,7 +449,6 @@ fn the_report_has_the_ground_check_and_the_closing_block_in_text_and_json() {
     assert!(r.out.find("Tracking").unwrap() < r.out.find("Ground check").unwrap());
     assert!(r.out.find("Ground check").unwrap() < r.out.find("Values this log supports").unwrap());
 
-    // Bad --level-range is a usage error.
     for bad in ["--level-range 5", "--level-range 3 3", "--level-range a b"] {
         let r = run(&format!(
             "log report {} --mass-kg 1 --kf 1e-9 {bad}",

@@ -1,7 +1,5 @@
 use super::*;
 
-/// `fw_settings::TABLE` of the firmware, in its order. A new firmware parameter is a name to add
-/// here and an entry to add to the table.
 const FIRMWARE_NAMES: [&str; 93] = [
     "BARO_ODR_HZ",
     "BARO_OSR_P",
@@ -100,7 +98,6 @@ const FIRMWARE_NAMES: [&str; 93] = [
 
 #[test]
 fn the_table_has_exactly_the_firmwares_80_names() {
-    // The name is the original's: the firmware's table has grown to 93 (indices 80 to 92 appended).
     assert_eq!(COUNT, 93);
     assert_eq!(FIRMWARE_NAMES.len(), COUNT);
     let mut have: Vec<&str> = entries().map(|i| i.name).collect();

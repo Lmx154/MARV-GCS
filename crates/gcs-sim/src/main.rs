@@ -1,5 +1,3 @@
-//! `marv-sim`: the simulated vehicle on a TCP port.
-
 use std::net::TcpListener;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;

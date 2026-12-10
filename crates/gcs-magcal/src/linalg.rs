@@ -1,44 +1,48 @@
-//! The little linear algebra the crate needs: 3x3 products and inverse, a positive-definiteness test, and the
-//! inverse of a small square matrix (the 4x4 and 9x9 normal equations of the fit).
-
 use crate::Vec3;
 
 pub type Mat3 = [[f64; 3]; 3];
 
-pub fn mul_vec(m: &Mat3, v: Vec3) -> Vec3 {
+pub fn mul_vec_any(m_any: &Mat3, v_any: Vec3) -> Vec3 {
     [
-        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
-        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
-        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+        m_any[0][0] * v_any[0] + m_any[0][1] * v_any[1] + m_any[0][2] * v_any[2],
+        m_any[1][0] * v_any[0] + m_any[1][1] * v_any[1] + m_any[1][2] * v_any[2],
+        m_any[2][0] * v_any[0] + m_any[2][1] * v_any[1] + m_any[2][2] * v_any[2],
     ]
 }
 
-pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+pub fn sub_any(a_any: Vec3, b_any: Vec3) -> Vec3 {
+    [
+        a_any[0] - b_any[0],
+        a_any[1] - b_any[1],
+        a_any[2] - b_any[2],
+    ]
 }
 
-pub fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+pub fn add_any(a_any: Vec3, b_any: Vec3) -> Vec3 {
+    [
+        a_any[0] + b_any[0],
+        a_any[1] + b_any[1],
+        a_any[2] + b_any[2],
+    ]
 }
 
-pub fn dot(a: Vec3, b: Vec3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+pub fn dot_any(a_any: Vec3, b_any: Vec3) -> f64 {
+    a_any[0] * b_any[0] + a_any[1] * b_any[1] + a_any[2] * b_any[2]
 }
 
-pub fn norm(a: Vec3) -> f64 {
-    dot(a, a).sqrt()
+pub fn norm_any(a_any: Vec3) -> f64 {
+    dot_any(a_any, a_any).sqrt()
 }
 
-/// True when the symmetric matrix `m` is positive definite (a Cholesky factorisation succeeds).
 #[allow(
     clippy::needless_range_loop,
     reason = "index loops are the plain form of the factorisation"
 )]
-pub fn is_positive_definite(m: &Mat3) -> bool {
+pub fn is_positive_definite(m_any: &Mat3) -> bool {
     let mut l = [[0.0f64; 3]; 3];
     for i in 0..3 {
         for j in 0..=i {
-            let mut s = m[i][j];
+            let mut s = m_any[i][j];
             for k in 0..j {
                 s -= l[i][k] * l[j][k];
             }
@@ -55,14 +59,12 @@ pub fn is_positive_definite(m: &Mat3) -> bool {
     true
 }
 
-/// The inverse of an N x N matrix by Gauss-Jordan elimination with partial pivoting; `None` when it is singular
-/// (a zero or non-finite pivot) or the result is not finite.
 #[allow(
     clippy::needless_range_loop,
     reason = "index loops are the plain form of the elimination"
 )]
-pub fn invert<const N: usize>(m: &[[f64; N]; N]) -> Option<[[f64; N]; N]> {
-    let mut a = *m;
+pub fn invert_any<const N: usize>(m_any: &[[f64; N]; N]) -> Option<[[f64; N]; N]> {
+    let mut a = *m_any;
     let mut inv = [[0.0f64; N]; N];
     for (i, row) in inv.iter_mut().enumerate() {
         row[i] = 1.0;
@@ -119,14 +121,14 @@ mod tests {
             [0.5, 0.2, 2.0, 0.3],
             [0.0, 0.1, 0.3, 1.0],
         ];
-        let inv = invert(&m).unwrap();
+        let inv = invert_any(&m).unwrap();
         for i in 0..4 {
             for j in 0..4 {
                 let s: f64 = (0..4).map(|k| m[i][k] * inv[k][j]).sum();
                 assert!((s - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12);
             }
         }
-        assert!(invert(&[[1.0, 2.0], [2.0, 4.0]]).is_none());
+        assert!(invert_any(&[[1.0, 2.0], [2.0, 4.0]]).is_none());
     }
 
     #[test]

@@ -1,6 +1,3 @@
-//! `marv-cli session export` and `session list`: a recording made against the simulator, then
-//! converted; no vehicle is needed for the conversion itself.
-
 mod common;
 
 use common::{Rig, TempDir, run};

@@ -6,8 +6,6 @@ use std::collections::BTreeSet;
 const GENERIC: &str = "MAV_AUTOPILOT_GENERIC";
 const ARDUPILOT: &str = "MAV_AUTOPILOT_ARDUPILOTMEGA";
 
-// ---------------------------------------------------------------- pure helpers
-
 const ALL_TYPES: [ParamType; 7] = [
     ParamType::U8,
     ParamType::I8,
@@ -23,14 +21,20 @@ fn bytewise_encoding_is_the_values_own_little_endian_bytes() {
     let cases: [(ParamValue, [u8; 4]); 10] = [
         (ParamValue::I32(-3), [0xFD, 0xFF, 0xFF, 0xFF]),
         (ParamValue::U8(200), [0xC8, 0x00, 0x00, 0x00]),
-        (ParamValue::F32(1.5), [0x00, 0x00, 0xC0, 0x3F]),
+        (
+            ParamValue::F32 { value_meas: 1.5 },
+            [0x00, 0x00, 0xC0, 0x3F],
+        ),
         (ParamValue::I8(-1), [0xFF, 0x00, 0x00, 0x00]),
         (ParamValue::U16(0x1234), [0x34, 0x12, 0x00, 0x00]),
         (ParamValue::I16(-2), [0xFE, 0xFF, 0x00, 0x00]),
         (ParamValue::U32(3_735_928_559), [0xEF, 0xBE, 0xAD, 0xDE]),
         (ParamValue::I32(i32::MIN), [0x00, 0x00, 0x00, 0x80]),
         (ParamValue::U8(0), [0, 0, 0, 0]),
-        (ParamValue::F32(-0.0), [0x00, 0x00, 0x00, 0x80]),
+        (
+            ParamValue::F32 { value_meas: -0.0 },
+            [0x00, 0x00, 0x00, 0x80],
+        ),
     ];
     for (value, bytes) in cases {
         assert_eq!(encode(value, ParamEncoding::Bytewise), bytes, "{value:?}");
@@ -47,7 +51,10 @@ fn c_cast_encoding_is_the_bytes_of_the_float() {
     let cases: [(ParamValue, [u8; 4]); 6] = [
         (ParamValue::I32(-3), (-3.0f32).to_le_bytes()),
         (ParamValue::U8(200), 200.0f32.to_le_bytes()),
-        (ParamValue::F32(1.5), [0x00, 0x00, 0xC0, 0x3F]),
+        (
+            ParamValue::F32 { value_meas: 1.5 },
+            [0x00, 0x00, 0xC0, 0x3F],
+        ),
         (ParamValue::I16(-2), [0x00, 0x00, 0x00, 0xC0]),
         (ParamValue::U16(1), [0x00, 0x00, 0x80, 0x3F]),
         (ParamValue::I8(-1), [0x00, 0x00, 0x80, 0xBF]),
@@ -60,7 +67,6 @@ fn c_cast_encoding_is_the_bytes_of_the_float() {
             "{value:?}"
         );
     }
-    // 200 as a float is 0x43480000, not the byte C8.
     assert_eq!(
         encode(ParamValue::U8(200), ParamEncoding::CCast),
         [0x00, 0x00, 0x48, 0x43]
@@ -75,7 +81,6 @@ fn a_32_bit_value_beyond_24_bits_is_exact_bytewise_and_rounded_by_the_float_cast
         decode(ParamType::U32, bytewise, ParamEncoding::Bytewise),
         value
     );
-    // 3735928559 = 0xDEADBEEF; a 24-bit significand keeps 0xDEADBF00 = 3735928576.
     let cast = encode(value, ParamEncoding::CCast);
     assert_eq!(cast, [0xBF, 0xAD, 0x5E, 0x4F]);
     assert_eq!(
@@ -100,11 +105,17 @@ fn encode_decode_round_trips_every_type_in_both_encodings() {
         ParamValue::I32(-16_777_216),
         ParamValue::I32(-3),
         ParamValue::I32(i32::MIN),
-        ParamValue::F32(0.0),
-        ParamValue::F32(1.5),
-        ParamValue::F32(-123456.78),
-        ParamValue::F32(f32::MIN_POSITIVE),
-        ParamValue::F32(f32::MAX),
+        ParamValue::F32 { value_meas: 0.0 },
+        ParamValue::F32 { value_meas: 1.5 },
+        ParamValue::F32 {
+            value_meas: -123456.78,
+        },
+        ParamValue::F32 {
+            value_meas: f32::MIN_POSITIVE,
+        },
+        ParamValue::F32 {
+            value_meas: f32::MAX,
+        },
     ];
     for encoding in [ParamEncoding::Bytewise, ParamEncoding::CCast] {
         for value in values {
@@ -152,18 +163,22 @@ fn value_from_accepts_the_boundaries_of_every_type() {
         (ParamType::U32, 4_294_967_295.0, ParamValue::U32(u32::MAX)),
         (ParamType::I32, -2_147_483_648.0, ParamValue::I32(i32::MIN)),
         (ParamType::I32, 2_147_483_647.0, ParamValue::I32(i32::MAX)),
-        (ParamType::F32, 1.5, ParamValue::F32(1.5)),
+        (ParamType::F32, 1.5, ParamValue::F32 { value_meas: 1.5 }),
         (
             ParamType::F32,
             f64::from(f32::MAX),
-            ParamValue::F32(f32::MAX),
+            ParamValue::F32 {
+                value_meas: f32::MAX,
+            },
         ),
         (
             ParamType::F32,
             -f64::from(f32::MAX),
-            ParamValue::F32(-f32::MAX),
+            ParamValue::F32 {
+                value_meas: -f32::MAX,
+            },
         ),
-        (ParamType::F32, 0.1, ParamValue::F32(0.1)),
+        (ParamType::F32, 0.1, ParamValue::F32 { value_meas: 0.1 }),
         (ParamType::U8, -0.0, ParamValue::U8(0)),
     ];
     for (kind, number, value) in accepted {
@@ -207,9 +222,12 @@ fn type_names_and_display() {
     assert_eq!(ParamType::U8.name(), "u8");
     assert_eq!(ParamType::F32.name(), "f32");
     assert_eq!(ParamValue::I32(-3).to_string(), "-3");
-    assert_eq!(ParamValue::F32(1.5).to_string(), "1.5");
-    assert_eq!(ParamValue::U8(200).as_f64(), 200.0);
-    assert_eq!(ParamValue::F32(0.1).as_f64(), f64::from(0.1f32));
+    assert_eq!(ParamValue::F32 { value_meas: 1.5 }.to_string(), "1.5");
+    assert_eq!(ParamValue::U8(200).as_f64_meas(), 200.0);
+    assert_eq!(
+        ParamValue::F32 { value_meas: 0.1 }.as_f64_meas(),
+        f64::from(0.1f32)
+    );
     let param = Param {
         name: "X".into(),
         index: 0,
@@ -224,14 +242,10 @@ fn type_names_and_display() {
     assert_eq!(cast.value(ParamEncoding::CCast), ParamValue::I32(-3));
 }
 
-// ---------------------------------------------------------------- rig
-
 struct Rig {
     service: Params,
     state: VehicleState,
-    /// Every message the service sent, with the call's time in ms.
     log: Vec<(u64, Message)>,
-    /// `Ctx::changed` after the last call.
     changed: bool,
 }
 
@@ -292,7 +306,6 @@ impl Rig {
         self.call(now_ms, |s, cx| s.on_command(command, cx))
     }
 
-    /// The link becomes `Connected`; the first tick after it starts the protocol.
     fn connect(&mut self, now_ms: u64) -> Vec<Message> {
         self.state.link.status = LinkStatus::Connected;
         self.tick(now_ms)
@@ -302,7 +315,6 @@ impl Rig {
         &self.state.params
     }
 
-    /// Ticks every 50 ms from `from` to `to` inclusive.
     fn tick_range(&mut self, from: u64, to: u64) {
         let mut t = from;
         while t <= to {
@@ -331,7 +343,6 @@ impl Rig {
         self.times(|m| matches!(m, Message::PARAM_SET(_)))
     }
 
-    /// Times of read requests, one entry per request message.
     fn read_times(&self) -> Vec<u64> {
         self.times(|m| matches!(m, Message::PARAM_REQUEST_READ(_)))
     }
@@ -419,8 +430,6 @@ fn sets(messages: &[Message]) -> Vec<&PARAM_SET_DATA> {
         .collect()
 }
 
-/// A rig connected at t=0 with `count` I32 parameters P0.. delivered and the encoding settled
-/// byte-wise. Returns with every send so far logged and the last call at t=100.
 fn complete_rig(count: u16) -> Rig {
     let mut rig = Rig::new();
     rig.connect(0);
@@ -432,8 +441,6 @@ fn complete_rig(count: u16) -> Rig {
     rig.tick(100);
     rig
 }
-
-// ---------------------------------------------------------------- start, addressing, filtering
 
 #[test]
 fn nothing_is_sent_before_the_link_is_connected() {
@@ -455,7 +462,6 @@ fn nothing_is_sent_before_the_link_is_connected() {
     }
     assert!(rig.log.is_empty());
     assert_eq!(*rig.table(), ParamTable::default());
-    // And the protocol starts on the first Connected, not before.
     assert_eq!(rig.connect(6000).len(), 2);
 }
 
@@ -500,7 +506,6 @@ fn first_connected_asks_for_the_encoding_and_the_list_addressed_to_the_vehicle()
         }
     );
     assert!(!rig.table().encoding_known);
-    // The protocol starts once.
     assert!(rig.tick(1250).is_empty());
     assert!(!rig.changed);
 }
@@ -552,8 +557,6 @@ fn frames_that_are_not_decoded_are_ignored() {
     assert!(!rig.changed);
     assert!(!rig.table().encoding_known);
 }
-
-// ---------------------------------------------------------------- encoding
 
 #[test]
 fn the_version_request_is_sent_three_times_500_ms_apart_then_the_fallback_applies() {
@@ -647,7 +650,6 @@ fn a_late_reply_with_a_bit_overrides_the_fallback() {
     rig.deliver(version(CAP_BYTEWISE), 3000);
     assert!(rig.changed);
     assert_eq!(rig.table().encoding, ParamEncoding::Bytewise);
-    // The same answer again changes nothing.
     rig.deliver(version(CAP_BYTEWISE), 3100);
     assert!(!rig.changed);
 }
@@ -670,17 +672,16 @@ fn the_list_does_not_wait_for_the_encoding_and_keeps_raw_bytes() {
     assert!(!rig.table().encoding_known);
     assert_eq!(rig.table().fetch, FetchStatus::Complete);
     assert_eq!(rig.table().params["A"].raw, [0xFD, 0xFF, 0xFF, 0xFF]);
-    // Decoded only on demand: with the encoding known later, the same raw bytes read differently.
     assert_eq!(rig.table().value("A"), Some(ParamValue::I32(-3)));
     rig.deliver(version(CAP_C_CAST), 20);
     assert_eq!(rig.table().params["A"].raw, [0xFD, 0xFF, 0xFF, 0xFF]);
-    // FD FF FF FF read as a float is a NaN, which the C cast turns into 0.
     assert_eq!(rig.table().value("A"), Some(ParamValue::I32(0)));
-    assert_eq!(rig.table().value("B"), Some(ParamValue::F32(1.5)));
+    assert_eq!(
+        rig.table().value("B"),
+        Some(ParamValue::F32 { value_meas: 1.5 })
+    );
     assert_eq!(rig.table().value("C"), None);
 }
-
-// ---------------------------------------------------------------- list
 
 #[test]
 fn each_value_is_stored_and_counted_by_distinct_index() {
@@ -695,7 +696,6 @@ fn each_value_is_stored_and_counted_by_distinct_index() {
             expected: 4
         }
     );
-    // Index 0 again, same bytes: no new entry, nothing changed.
     rig.deliver(i32_pv("A", 0, 4, 10), 11);
     assert!(!rig.changed);
     assert_eq!(
@@ -888,10 +888,8 @@ fn refresh_empties_the_table_and_the_writes_and_asks_again() {
             expected: 0
         }
     );
-    // The abandoned write is not resent.
     rig.tick_range(350, 2000);
     assert_eq!(rig.set_times(), vec![200]);
-    // The refresh has its own retry clock from 300.
     assert_eq!(rig.list_times(), vec![0, 300, 1300]);
     assert!(rig.table().encoding_known);
 }
@@ -970,14 +968,12 @@ fn a_new_parameter_resets_the_failed_tries() {
         rig.deliver(i32_pv(&format!("P{i}"), i, 10, 7), 100);
     }
     rig.tick_range(150, 2150);
-    // Rounds at 1100, 1600 and 2100 were two failures and a third round in flight.
     assert_eq!(rig.read_times().len(), 6);
     rig.deliver(i32_pv("P3", 3, 10, 7), 2200);
     rig.tick_range(2250, 2599);
     assert_eq!(rig.read_times().len(), 6);
     rig.tick(2600);
     assert_eq!(rig.reads()[6..].to_vec(), vec![(2600, 7)]);
-    // Failures after the reset: one per round from 3100 on; the eighth at 6600 fails the fetch.
     rig.tick_range(2650, 6550);
     let later: Vec<(u64, i16)> = (1..8).map(|round| (2600 + 500 * round, 7)).collect();
     assert_eq!(rig.reads()[7..].to_vec(), later);
@@ -1060,7 +1056,6 @@ fn the_count_may_change_three_times_and_the_fourth_fails_the_fetch() {
     let counts = [10u16, 12, 14, 16, 18, 20, 22, 24];
     for (n, count) in counts.into_iter().enumerate() {
         rig.deliver(i32_pv("A", 0, count, 1), 10 + n as u64);
-        // restarts happen on the 2nd, 4th, 6th value; the 8th is the fourth restart
         let expected_lists = 1 + n.div_ceil(2);
         if n < 7 {
             assert_eq!(
@@ -1110,14 +1105,11 @@ fn after_complete_a_value_updates_its_entry_by_name() {
     assert_eq!(rig.table().params["P1"].index, 1);
     assert_eq!(rig.table().fetch, FetchStatus::Complete);
     assert_eq!(rig.table().params.len(), 3);
-    // Same bytes: nothing changed.
     rig.deliver(i32_pv("P1", 1, 3, 77), 210);
     assert!(!rig.changed);
-    // A name not in the table is not added.
     rig.deliver(i32_pv("NEW", 2, 3, 5), 220);
     assert!(!rig.changed);
     assert_eq!(rig.table().params.len(), 3);
-    // A type the table does not have does not touch the entry.
     rig.deliver(
         pv("P1", 1, 3, MavParamType::MAV_PARAM_TYPE_REAL64, [0; 4]),
         230,
@@ -1150,8 +1142,6 @@ fn a_failed_fetch_ignores_a_count_change_but_still_updates_entries() {
     assert!(matches!(rig.table().fetch, FetchStatus::Failed(_)));
 }
 
-// ---------------------------------------------------------------- write
-
 fn set(name: &str, value: ParamValue) -> Command {
     Command::SetParam {
         name: name.into(),
@@ -1177,7 +1167,6 @@ fn a_write_sends_param_set_with_the_encoded_value_and_goes_pending() {
             value: ParamValue::I32(-5)
         }
     );
-    // The table still shows the value in effect.
     assert_eq!(rig.table().value("P1"), Some(ParamValue::I32(-3)));
 }
 
@@ -1251,7 +1240,6 @@ fn an_echo_with_the_bytes_sent_confirms_the_write_and_updates_the_table() {
 
 #[test]
 fn the_echo_is_matched_on_raw_bytes_not_on_decoded_numbers() {
-    // Byte-wise U8 200 is C8 00 00 00; an echo with junk in the unused bytes is not the same bytes.
     let mut rig = Rig::new();
     rig.connect(0);
     rig.deliver(version(CAP_BYTEWISE), 1);
@@ -1298,7 +1286,6 @@ fn a_new_set_for_the_same_name_replaces_the_old_one_and_restarts_its_clock() {
             value: ParamValue::I32(11)
         }
     );
-    // The resends carry the new value.
     let last = sets(&[rig
         .log
         .iter()
@@ -1356,7 +1343,7 @@ fn a_name_not_in_the_table_or_a_value_of_another_type_sends_nothing_and_changes_
     for command in [
         set("NOPE", ParamValue::I32(1)),
         set("P0", ParamValue::U8(1)),
-        set("P0", ParamValue::F32(1.0)),
+        set("P0", ParamValue::F32 { value_meas: 1.0 }),
         set("p0", ParamValue::I32(1)),
     ] {
         let out = rig.command(&command, 500);
@@ -1467,7 +1454,6 @@ fn during_a_list_download_a_differing_value_is_not_a_refusal_and_the_resend_rule
         FetchStatus::Fetching { received: 1, .. }
     ));
     rig.command(&set("P0", ParamValue::I32(9)), 30);
-    // A list frame carrying the old value.
     rig.deliver(i32_pv("P0", 0, 3, -3), 40);
     assert_eq!(
         rig.table().writes["P0"],
@@ -1525,7 +1511,6 @@ fn an_equal_echo_after_unanswered_or_refused_removes_the_entry() {
         rig.table().writes["P1"],
         WriteStatus::Refused { .. }
     ));
-    // Another differing value does not remove it; the equal one does.
     rig.deliver(i32_pv("P1", 1, 2, 2), 6000);
     assert!(matches!(
         rig.table().writes["P1"],
@@ -1625,13 +1610,10 @@ fn a_vehicle_with_no_parameters_completes_with_an_empty_table() {
     assert!(rig.read_times().is_empty());
 }
 
-// ---------------------------------------------------------------- scripted fake vehicle
-
 #[derive(Clone)]
 struct FakeParam {
     name: String,
     ty: MavParamType,
-    /// The 4 bytes of the value field, kept exactly as the vehicle holds them.
     raw: [u8; 4],
 }
 
@@ -1640,20 +1622,15 @@ enum Queued {
     Version,
 }
 
-/// A vehicle written from the specification. It answers requests one frame per 2 ms and keeps its
-/// own values as 4 opaque bytes; it never uses the crate's `encode` / `decode`.
 struct Fake {
     system_id: u8,
     params: Vec<FakeParam>,
-    /// The count it reports.
     count: u16,
-    /// Capability bits in the reply to the AUTOPILOT_VERSION request; `None`: no reply.
     capabilities: Option<u64>,
     silent: bool,
     ignore_sets: bool,
     refuse: Vec<String>,
     never: BTreeSet<u16>,
-    /// Drops every fifth frame it would send.
     drop_fifth: bool,
     emitted: u32,
     dropped: u32,
@@ -1682,7 +1659,6 @@ impl Fake {
         }
     }
 
-    /// `n` parameters: I32, U8 and F32 in turn, each with its own byte pattern.
     fn numbered(n: usize) -> Self {
         let params = (0..n)
             .map(|i| match i % 3 {
@@ -1793,7 +1769,6 @@ impl Fake {
     }
 }
 
-/// Runs the rig against the fake every 2 ms from `from` to `to` inclusive (both even).
 fn run(rig: &mut Rig, fake: &mut Fake, from: u64, to: u64) {
     let mut t = from;
     while t <= to {
@@ -1891,8 +1866,6 @@ fn fake_indices_that_never_come_fail_with_the_count_and_keep_what_arrived() {
     assert_eq!(reads.len(), 16);
     let indices: Vec<i16> = reads.iter().map(|(_, i)| *i).collect();
     assert_eq!(indices, [5, 17].repeat(8));
-    // The list ends with the value at index 39, 2 ms after the request is answered; one second of
-    // silence follows, then eight rounds 500 ms apart.
     let first = reads[0].0;
     assert!((1000..=1100).contains(&first), "first round at {first}");
     assert_eq!(reads[2].0, first + 500);
@@ -1945,17 +1918,20 @@ fn fake_an_unanswered_write_is_unanswered_after_three_sends() {
     fake.ignore_sets = true;
     start(&mut rig, &mut fake, 0);
     run(&mut rig, &mut fake, 2, 400);
-    let sent = rig.command(&set("F_5", ParamValue::F32(2.5)), 402);
+    let sent = rig.command(&set("F_5", ParamValue::F32 { value_meas: 2.5 }), 402);
     fake.receive(&sent, 402);
     run(&mut rig, &mut fake, 404, 3000);
     assert_eq!(
         rig.table().writes["F_5"],
         WriteStatus::Unanswered {
-            value: ParamValue::F32(2.5)
+            value: ParamValue::F32 { value_meas: 2.5 }
         }
     );
     assert_eq!(rig.set_times(), vec![402, 902, 1402]);
-    assert_eq!(rig.table().value("F_5"), Some(ParamValue::F32(2.5)));
+    assert_eq!(
+        rig.table().value("F_5"),
+        Some(ParamValue::F32 { value_meas: 2.5 })
+    );
 }
 
 #[test]
@@ -2024,17 +2000,14 @@ fn encoding_outcome(
 
 #[test]
 fn fake_the_four_encoding_outcomes() {
-    // Capability bit byte-wise, from a vehicle that looks like ArduPilot: the bit wins.
     assert_eq!(
         encoding_outcome(ARDUPILOT, Some(CAP_BYTEWISE | CAP_MAVLINK2), 100),
         (true, ParamEncoding::Bytewise, 1)
     );
-    // Capability bit C-cast only, from a vehicle that does not look like ArduPilot.
     assert_eq!(
         encoding_outcome(GENERIC, Some(CAP_C_CAST), 100),
         (true, ParamEncoding::CCast, 1)
     );
-    // Neither bit: the autopilot decides, at once.
     assert_eq!(
         encoding_outcome(ARDUPILOT, Some(CAP_MAVLINK2), 100),
         (true, ParamEncoding::CCast, 1)
@@ -2043,7 +2016,6 @@ fn fake_the_four_encoding_outcomes() {
         encoding_outcome(GENERIC, Some(CAP_MAVLINK2), 100),
         (true, ParamEncoding::Bytewise, 1)
     );
-    // No reply at all: not known at 1498 ms, fallback at 1500 after the third send.
     assert_eq!(
         encoding_outcome(ARDUPILOT, None, 1498),
         (false, ParamEncoding::Bytewise, 3)
@@ -2057,8 +2029,6 @@ fn fake_the_four_encoding_outcomes() {
         (true, ParamEncoding::Bytewise, 3)
     );
 }
-
-// ---------------------------------------------------------------- reads after a calibration or a reload
 
 const OFFSETS: [&str; 15] = [
     "IMU1_GYR_OFFX",
@@ -2088,7 +2058,6 @@ fn real_pv(name: &str, index: u16, count: u16, value: f32) -> Message {
     )
 }
 
-/// A completed list of the 15 offsets, all 0.0, in a Configure session.
 fn offsets_rig() -> Rig {
     let mut rig = Rig::new();
     rig.connect(0);
@@ -2107,7 +2076,7 @@ fn finished(command: MavCmd, param: usize, value: f32, accepted: bool) -> Comman
     CommandRecord {
         command: command as u32,
         name: None,
-        params,
+        params_meas: params,
         status: CommandStatus::Finished {
             text: if accepted { "accepted" } else { "failed" },
             accepted,
@@ -2152,7 +2121,6 @@ fn an_accepted_calibration_reads_exactly_its_offsets_by_name_once() {
         ));
         let out = rig.tick(150);
         assert_eq!(read_names(&out), expected);
-        // The same command is not read for again.
         assert!(rig.tick(200).is_empty());
     }
 }
@@ -2191,7 +2159,6 @@ fn an_accepted_reload_fetches_the_whole_list_again_once() {
     );
     assert!(rig.table().params.is_empty());
     assert!(matches!(rig.table().fetch, FetchStatus::Fetching { .. }));
-    // The same command does not start it again.
     rig.deliver(real_pv("MAG_OFFX", 12, 15, 0.5), 160);
     assert!(
         !rig.tick(200)
@@ -2203,7 +2170,7 @@ fn an_accepted_reload_fetches_the_whole_list_again_once() {
 #[test]
 fn the_replies_of_the_reads_update_the_table_and_do_not_disturb_a_write_under_way() {
     let mut rig = offsets_rig();
-    rig.command(&set("MAG_OFFX", ParamValue::F32(0.5)), 120);
+    rig.command(&set("MAG_OFFX", ParamValue::F32 { value_meas: 0.5 }), 120);
     rig.state.command = Some(finished(
         MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
         1,
@@ -2211,12 +2178,17 @@ fn the_replies_of_the_reads_update_the_table_and_do_not_disturb_a_write_under_wa
         true,
     ));
     let out = rig.tick(150);
-    // MAG_OFFX has a write of its own under way: its echo rule would take the read's reply for it.
     assert_eq!(read_names(&out), ["MAG_OFFY", "MAG_OFFZ"]);
     rig.deliver(real_pv("MAG_OFFY", 13, 15, 0.25), 160);
     rig.deliver(real_pv("MAG_OFFZ", 14, 15, -1.5), 161);
-    assert_eq!(rig.table().value("MAG_OFFY"), Some(ParamValue::F32(0.25)));
-    assert_eq!(rig.table().value("MAG_OFFZ"), Some(ParamValue::F32(-1.5)));
+    assert_eq!(
+        rig.table().value("MAG_OFFY"),
+        Some(ParamValue::F32 { value_meas: 0.25 })
+    );
+    assert_eq!(
+        rig.table().value("MAG_OFFZ"),
+        Some(ParamValue::F32 { value_meas: -1.5 })
+    );
     assert_eq!(rig.table().fetch, FetchStatus::Complete);
     assert!(matches!(
         rig.table().writes["MAG_OFFX"],
@@ -2234,7 +2206,7 @@ fn a_read_reply_during_a_fetch_is_stored_by_its_index() {
     rig.deliver(real_pv("IMU1_GYR_OFFX", 0, 3, 0.125), 30);
     assert_eq!(
         rig.table().value("IMU1_GYR_OFFX"),
-        Some(ParamValue::F32(0.125))
+        Some(ParamValue::F32 { value_meas: 0.125 })
     );
 }
 

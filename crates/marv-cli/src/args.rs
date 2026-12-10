@@ -1,5 +1,3 @@
-//! The command line, parsed by hand: `marv-cli --connect <endpoint> <command> [args]`.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -115,7 +113,6 @@ pub const DEFAULT_DEVICES: Duration = Duration::from_secs(2);
 pub const DEFAULT_TEXTS: Duration = Duration::from_secs(10);
 pub const DEFAULT_WATCH: Duration = Duration::from_secs(30);
 pub const DEFAULT_RECORD: Duration = Duration::from_secs(60);
-/// Where the window puts its sessions: `logs` (its `--log-dir` default) and `sessions`.
 pub const DEFAULT_SESSIONS: &str = "logs/sessions";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +145,10 @@ pub enum Command {
     Watch,
     ParamList,
     ParamGet(String),
-    ParamSet(String, f64),
+    ParamSet {
+        name: String,
+        value_meas: f64,
+    },
     Param(Storage),
     Calibrate(Calibration),
     Device {
@@ -161,26 +161,21 @@ pub enum Command {
     LogsList,
     LogsGet {
         number: u16,
-        /// `None`: `NNNNNNNN.BIN` in the current directory.
         output: Option<PathBuf>,
         force: bool,
     },
-    /// `mission upload FILE [--return-height M]`: the return height M supplies the file's missing command-20 row.
     MissionUpload {
         file: PathBuf,
-        return_height: Option<f32>,
+        return_height_m: Option<f32>,
     },
     MissionDownload {
-        /// Where to write the list as a `.waypoints` file; `None`: print only.
         file: Option<PathBuf>,
         force: bool,
     },
     MissionClear,
-    /// `mission start|pause|abort|land|return`: the five flight commands.
     Flight(FlightCommand),
 }
 
-/// The commands that need no link.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionCommand {
     Export {
@@ -193,23 +188,25 @@ pub enum SessionCommand {
     },
 }
 
-/// The commands on a log file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelRange {
+    pub min_meas: f64,
+    pub max_meas: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogCommand {
     Report {
         file: PathBuf,
-        mass_kg: f64,
-        kf: f64,
-        poles: Option<f64>,
-        /// The cut-offs given with `--accel-lpf-hz`, in order.
+        mass_kg_meas: f64,
+        kf_n_per_rads2: f64,
+        poles_count: Option<f64>,
         accel_lpf_hz: Vec<f64>,
-        /// The ends given with `--level-range`.
-        level_range: Option<(f64, f64)>,
+        level_range: Option<LevelRange>,
         json: Option<PathBuf>,
     },
 }
 
-/// `log tune FILE [--json] [--from S] [--to S] [--<constant> V]...`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TuneCommand {
     pub file: PathBuf,
@@ -219,7 +216,6 @@ pub struct TuneCommand {
     pub settings: crate::log_tune::Settings,
 }
 
-/// `log survey FILE [--name N] [--alt M] [--channel C] [--force]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurveyCommand {
     pub file: PathBuf,
@@ -229,20 +225,15 @@ pub struct SurveyCommand {
     pub force: bool,
 }
 
-/// How `logs get` moves the bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LogsRoute {
-    /// The fast USB mode on a serial link, MAVLink on the others.
     #[default]
     Auto,
-    /// Ask for the fast mode on any link (`--fast`).
     Fast,
-    /// MAVLink only (`--mavlink`).
     Mavlink,
 }
 
 impl LogsRoute {
-    /// Whether to ask the vehicle for the fast mode on `endpoint`.
     pub fn asks_fast(self, endpoint: &Endpoint) -> bool {
         match self {
             LogsRoute::Auto => matches!(endpoint, Endpoint::Serial { .. }),
@@ -256,10 +247,8 @@ impl LogsRoute {
 pub struct Invocation {
     pub endpoint: Endpoint,
     pub timeout: Duration,
-    /// How long a collecting command runs; the command's own default when `None`.
     pub duration: Option<Duration>,
     pub command: Command,
-    /// `logs get` only.
     pub logs_route: LogsRoute,
 }
 
@@ -267,17 +256,12 @@ pub struct Invocation {
 pub enum Parsed {
     Help,
     Run(Invocation),
-    /// `session ...`: works on files, with no `--connect`.
     Session(SessionCommand),
-    /// `log ...`: works on a file, with no `--connect`.
     Log(LogCommand),
-    /// `log tune ...`: the tuning analysis of a log file.
     LogTune(TuneCommand),
-    /// `log survey ...`: the survey presses of a log file as a waypoint list.
     LogSurvey(SurveyCommand),
 }
 
-/// The `MARV_DEVICE` ids by name (docs/link-contract.md, section 8).
 pub fn device_id(name: &str) -> Option<u8> {
     Some(match name.to_ascii_uppercase().as_str() {
         "IMU1" => 1,
@@ -304,7 +288,6 @@ fn seconds(option: &str, text: &str) -> Result<Duration, String> {
     }
 }
 
-/// Parses the arguments after the program name. The error text is the whole message.
 pub fn parse(args: &[String]) -> Result<Parsed, String> {
     if args.first().map(String::as_str) == Some("session") {
         return session(&args[1..]);
@@ -373,7 +356,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     let (mut command, takes_for) = command(&words, yes)?;
     match &mut command {
         Command::MissionUpload {
-            return_height: supplied,
+            return_height_m: supplied,
             ..
         } => *supplied = return_height,
         _ if return_height.is_some() => {
@@ -398,7 +381,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
         _ => {}
     }
     match &command {
-        Command::ParamSet(name, _) => {
+        Command::ParamSet { name, .. } => {
             if !debug && let Some(why) = needs_debug(name) {
                 return Err(format!(
                     "param set {name} refused: {why}; it needs --debug (the station's gate for raw sensor settings)"
@@ -433,7 +416,6 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     }))
 }
 
-/// A number above 0 for `option`.
 fn positive(option: &str, text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(x) if x.is_finite() && x > 0.0 => Ok(x),
@@ -441,7 +423,6 @@ fn positive(option: &str, text: &str) -> Result<f64, String> {
     }
 }
 
-/// `log report <file> --mass-kg M --kf K [--poles N] [--accel-lpf-hz F]... [--level-range MIN MAX] [--json FILE]`.
 fn log(args: &[String]) -> Result<Parsed, String> {
     if args.first().map(String::as_str) == Some("tune") {
         return tune(&args[1..]);
@@ -480,7 +461,10 @@ fn log(args: &[String]) -> Result<Parsed, String> {
                         "--level-range needs min below max, not {lo} and {hi}"
                     ));
                 }
-                level_range = Some((lo, hi));
+                level_range = Some(LevelRange {
+                    min_meas: lo,
+                    max_meas: hi,
+                });
             }
             "--json" => json = Some(PathBuf::from(value("--json")?)),
             option if option.starts_with("--") => return Err(format!("unknown option {option}")),
@@ -490,10 +474,10 @@ fn log(args: &[String]) -> Result<Parsed, String> {
     match words.as_slice() {
         ["report", file] => Ok(Parsed::Log(LogCommand::Report {
             file: PathBuf::from(file),
-            mass_kg: mass.ok_or("log report needs --mass-kg <kg>: the vehicle's mass")?,
-            kf: kf
+            mass_kg_meas: mass.ok_or("log report needs --mass-kg <kg>: the vehicle's mass")?,
+            kf_n_per_rads2: kf
                 .ok_or("log report needs --kf <N/(rad/s)^2>: the thrust constant of one motor")?,
-            poles,
+            poles_count: poles,
             accel_lpf_hz: lpf,
             level_range,
             json,
@@ -505,8 +489,6 @@ fn log(args: &[String]) -> Result<Parsed, String> {
     }
 }
 
-/// `log tune <file> [--json] [--from S] [--to S] [--<constant> V]...`: the constants are the flags of
-/// `log_tune::Settings`.
 fn tune(args: &[String]) -> Result<Parsed, String> {
     let mut settings = crate::log_tune::Settings::default();
     let (mut json, mut from_s, mut to_s) = (false, None, None);
@@ -557,7 +539,6 @@ fn tune(args: &[String]) -> Result<Parsed, String> {
     }
 }
 
-/// `log survey <file> [--name N] [--alt M] [--channel C] [--force]`.
 fn survey(args: &[String]) -> Result<Parsed, String> {
     let (mut name, mut alt_m, mut channel, mut force) = (None, 5.0, 9u8, false);
     let mut words: Vec<&str> = Vec::new();
@@ -601,7 +582,6 @@ fn survey(args: &[String]) -> Result<Parsed, String> {
     }
 }
 
-/// `session export <file> [--name N] [--out DIR]` and `session list [DIR]`.
 fn session(args: &[String]) -> Result<Parsed, String> {
     let mut name = None;
     let mut out = None;
@@ -642,8 +622,6 @@ fn session(args: &[String]) -> Result<Parsed, String> {
     }
 }
 
-/// Why a write to the parameter `name` is a raw sensor setting, if it is: a field a sensor preset sets
-/// (the station's table, `gcs_mavlink::presets`).
 fn needs_debug(name: &str) -> Option<&'static str> {
     gcs_mavlink::presets::SENSORS
         .iter()
@@ -651,7 +629,6 @@ fn needs_debug(name: &str) -> Option<&'static str> {
         .then_some("a field a sensor preset sets")
 }
 
-/// The command and whether it takes `--for`.
 fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
     let none = |command: Command, rest: &[&str]| -> Result<(Command, bool), String> {
         if rest.is_empty() {
@@ -688,9 +665,13 @@ fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
                 ("get", [name]) => Ok((Command::ParamGet((*name).to_string()), false)),
                 ("get", _) => Err("param get needs exactly one NAME".to_string()),
                 ("set", [name, value]) => match value.parse::<f64>() {
-                    Ok(number) if number.is_finite() => {
-                        Ok((Command::ParamSet((*name).to_string(), number), false))
-                    }
+                    Ok(number) if number.is_finite() => Ok((
+                        Command::ParamSet {
+                            name: (*name).to_string(),
+                            value_meas: number,
+                        },
+                        false,
+                    )),
                     _ => Err(format!("param set needs a number as VALUE, not {value:?}")),
                 },
                 ("set", _) => Err("param set needs a NAME and a VALUE".to_string()),
@@ -787,7 +768,7 @@ fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
             ["upload", file] => Ok((
                 Command::MissionUpload {
                     file: PathBuf::from(file),
-                    return_height: None,
+                    return_height_m: None,
                 },
                 false,
             )),
@@ -841,11 +822,15 @@ fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
     }
 }
 
-/// What `Command::SendCommand` carries for the commands that send one: the words for the
-/// progress lines, the `MAV_CMD` and its seven parameters (docs/link-contract.md, section 10).
-pub fn mav_command(command: &Command) -> Option<(String, MavCmd, [f32; 7])> {
+pub struct MavCall {
+    pub label: String,
+    pub command: MavCmd,
+    pub params_meas: [f32; 7],
+}
+
+pub fn mav_command(command: &Command) -> Option<MavCall> {
     let zero = [0.0f32; 7];
-    Some(match command {
+    let (label, command, params_meas) = match command {
         Command::Calibrate(Calibration::Gyro) => (
             "gyro calibration".into(),
             MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
@@ -896,5 +881,10 @@ pub fn mav_command(command: &Command) -> Option<(String, MavCmd, [f32; 7])> {
             [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         _ => return None,
+    };
+    Some(MavCall {
+        label,
+        command,
+        params_meas,
     })
 }

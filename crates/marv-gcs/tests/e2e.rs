@@ -1,6 +1,3 @@
-//! End to end: the real transport, MAVLink layer and session against the simulated vehicle, over
-//! TCP and over a serial pseudo-port made by socat. A missing socat is a failure, not a skip.
-
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener};
@@ -20,13 +17,11 @@ use gcs_transport::{Endpoint, Link, open};
 mod support {
     use super::*;
 
-    /// A bound listener whose server thread has not been started yet.
     pub struct Bound {
         listener: TcpListener,
         pub addr: SocketAddr,
     }
 
-    /// The simulator on a TCP socket. The thread is stopped and joined on drop.
     pub struct Server {
         pub vehicle: Arc<Mutex<SimVehicle>>,
         pub addr: SocketAddr,
@@ -66,7 +61,6 @@ mod support {
             Bound::new().serve(config)
         }
 
-        /// Stops the thread and waits for it; the socket is closed when this returns.
         pub fn stop(&mut self) {
             self.stop.store(true, Ordering::Relaxed);
             if let Some(thread) = self.thread.take() {
@@ -94,7 +88,6 @@ mod support {
         }
     }
 
-    /// A session and the instant it was started at (session times are measured from it).
     pub struct Client {
         pub session: Session,
         pub started: Instant,
@@ -139,7 +132,6 @@ mod support {
         }
     }
 
-    /// Polls `condition` every 20 ms; true as soon as it holds, false at the deadline.
     pub fn wait_for(deadline: Duration, mut condition: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + deadline;
         loop {
@@ -153,7 +145,6 @@ mod support {
         }
     }
 
-    /// Lets the vehicle run for `duration`: the duration itself is what is measured.
     pub fn run_for(duration: Duration) {
         thread::sleep(duration);
     }
@@ -162,11 +153,10 @@ mod support {
         Duration::from_secs(n)
     }
 
-    pub fn within_percent(value: f32, expected: f32, percent: f32) -> bool {
-        (value - expected).abs() <= expected * percent / 100.0
+    pub fn within_percent(value_meas: f32, expected_meas: f32, percent_pct: f32) -> bool {
+        (value_meas - expected_meas).abs() <= expected_meas * percent_pct / 100.0
     }
 
-    /// A fresh directory under the system temporary directory, removed on drop.
     pub struct TempDir(pub PathBuf);
 
     impl TempDir {
@@ -197,7 +187,6 @@ mod support {
 
     pub const SOCAT: &str = "/usr/bin/socat";
 
-    /// A socat child that bridges a pseudo serial port to a TCP address; killed on drop.
     pub struct Socat {
         child: Child,
         stderr: BufReader<std::process::ChildStderr>,
@@ -260,7 +249,6 @@ fn connected(client: &Client) -> bool {
     client.status() == LinkStatus::Connected
 }
 
-/// The rate of the entry with this label, or `None` when there is no such entry.
 fn rate(state: &VehicleState, label: &str) -> Option<f32> {
     state
         .messages
@@ -317,7 +305,6 @@ fn silence_is_lost_after_five_seconds_and_the_link_recovers() {
     let client = Client::connect(&server.endpoint());
     assert!(wait_for(secs(2), || connected(&client)), "not connected");
 
-    // Silence starts right after a heartbeat arrived, so the 5 s timeout runs from now.
     let last = client.state().link.last_heartbeat;
     assert!(
         wait_for(secs(3), || client.state().link.last_heartbeat != last),
@@ -380,31 +367,31 @@ fn live_data_has_the_contract_rates_and_values() {
         .messages
         .series("HIGHRES_IMU", 0, "zacc")
         .expect("series HIGHRES_IMU[0].zacc");
-    assert!(!zacc.points.is_empty(), "no zacc points");
-    for [time, value] in &zacc.points {
+    assert!(!zacc.points_meas.is_empty(), "no zacc points");
+    for [time, value] in &zacc.points_meas {
         assert!(
             (-10.5..=-9.0).contains(value),
             "zacc {value} at {time} s is outside -10.5 to -9.0"
         );
     }
-    let newest = zacc.points.back().expect("a newest point")[0];
+    let newest = zacc.points_meas.back().expect("a newest point")[0];
     let age = client.since_start().as_secs_f64() - newest;
     assert!(age < 0.3, "the newest zacc point is {age} s old");
 
     let xgyro = state.messages.series("HIGHRES_IMU", 0, "xgyro");
     assert!(
-        xgyro.is_some_and(|s| !s.points.is_empty()),
+        xgyro.is_some_and(|s| !s.points_meas.is_empty()),
         "instance 0 has gyro data, so its series must have points"
     );
     let pressure = state.messages.series("HIGHRES_IMU", 0, "abs_pressure");
     assert!(
-        pressure.is_none_or(|s| s.points.is_empty()),
+        pressure.is_none_or(|s| s.points_meas.is_empty()),
         "HIGHRES_IMU.abs_pressure is NaN and must have no points: {:?}",
-        pressure.map(|s| s.points.len())
+        pressure.map(|s| s.points_meas.len())
     );
     let xmag = state.messages.series("HIGHRES_IMU", 0, "xmag");
     assert!(
-        xmag.is_some_and(|s| !s.points.is_empty()),
+        xmag.is_some_and(|s| !s.points_meas.is_empty()),
         "the magnetometer is in HIGHRES_IMU's xmag"
     );
 
@@ -437,7 +424,7 @@ fn device_status_gives_one_row_per_device_against_the_simulator() {
     let imu1 = state.messages.entry("MARV_DEVICE_STATUS", 1).unwrap();
     assert_eq!(imu1.text("device_id"), Some("MARV_DEVICE_IMU1"));
     let imu2 = state.messages.entry("MARV_DEVICE_STATUS", 2).unwrap();
-    assert!(imu2.number("samples").unwrap() >= 640.0 * 2.0);
+    assert!(imu2.number_meas("samples").unwrap() >= 640.0 * 2.0);
     assert_eq!(state.link.rx.crc_errors, 0, "{:?}", state.link.rx);
     assert_eq!(state.link.rx.undecodable, 0, "{:?}", state.link.rx);
     assert_eq!(state.link.rx.unknown, 0, "{:?}", state.link.rx);
@@ -468,8 +455,6 @@ fn dropped_frames_are_counted_as_lost() {
 
 #[test]
 fn boot_text_reaches_the_text_log() {
-    // The vehicle sends its boot text on its first step. The connection is made first (it waits
-    // in the listener's queue), then the server starts, so the first step has a client to send to.
     let bound = Bound::new();
     let client = Client::connect(&Endpoint::Tcp {
         addr: bound.addr.to_string(),
@@ -491,7 +476,6 @@ fn boot_text_reaches_the_text_log() {
     assert_eq!((entry.system_id, entry.component_id), (1, 1));
 }
 
-/// The HIGHRES_IMU instance of a raw MAVLink 2 frame, if it is one (message id 105).
 fn highres_imu_instance(frame: &[u8]) -> Option<u8> {
     const STX_V2: u8 = 0xFD;
     if frame.len() < 12 || frame[0] != STX_V2 {
@@ -502,7 +486,6 @@ fn highres_imu_instance(frame: &[u8]) -> Option<u8> {
         return None;
     }
     let payload = &frame[10..10 + usize::from(frame[1])];
-    // `id` is byte 62 of the full payload; a payload cut short by trailing zeros has id 0.
     Some(payload.get(62).copied().unwrap_or(0))
 }
 
@@ -595,8 +578,6 @@ fn a_recording_replays_to_the_same_counts() {
 
 #[test]
 fn serial_pseudo_port_carries_the_whole_stack() {
-    // Order matters for a clean start: the listener queues socat's connection, the port is
-    // opened, and only then does the simulator start sending.
     let bound = Bound::new();
     let mut socat = Socat::bridge(bound.addr);
     let link = open(&Endpoint::Serial {

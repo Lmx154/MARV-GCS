@@ -33,3 +33,7 @@ serialport.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.marv]
+comment-free = true
+unit-names = true

@@ -1,5 +1,3 @@
-//! Headless test of the HUD with a hand-built message store, alone and in the window's layout.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +12,7 @@ use marv_gcs::views::{self, ViewCtx};
 fn number(name: &str, v: f64) -> Field {
     Field {
         name: name.into(),
-        value: FieldValue::Number(v),
+        value: FieldValue::Number { value_meas: v },
     }
 }
 
@@ -80,15 +78,12 @@ fn with_gps(state: &mut VehicleState, vel: f64, alt_mm: f64, seen: f64) {
     );
 }
 
-/// The width the side panel opens with.
 const WIDTH: f32 = 320.0;
 
 fn draw(state: &VehicleState, now: Option<Duration>, check: impl FnOnce(&Harness<'_>)) {
     draw_at(WIDTH, state, now, check);
 }
 
-/// The panel's content in a column `width` wide, as in a panel dragged to that width, in a window tall
-/// enough that the drawing's height cap does not bite.
 fn draw_at(
     width: f32,
     state: &VehicleState,
@@ -113,7 +108,6 @@ fn draw_at(
     check(&harness);
 }
 
-/// A window height at which the drawing is as wide as the panel.
 const TALL: f32 = 1400.0;
 
 fn secs(s: u64) -> Option<Duration> {
@@ -414,7 +408,10 @@ fn the_side_panel_renders_at_its_smallest_and_largest_width() {
     let mut state = connected();
     with_attitude(&mut state, 20.0, -10.0, 90.0, 9.0);
     with_gps(&mut state, 1234.0, 488_000.0, 9.0);
-    for width in [views::hud::PANEL_MIN_WIDTH, views::hud::PANEL_MAX_WIDTH] {
+    for width in [
+        views::hud::PANEL_MIN_WIDTH_MEAS,
+        views::hud::PANEL_MAX_WIDTH_MEAS,
+    ] {
         let mut harness = Harness::builder()
             .with_size(eframe::egui::vec2(1000.0, TALL))
             .build_ui(|ui| {
@@ -455,7 +452,7 @@ fn in_a_short_window_the_drawing_gives_way_to_the_sections() {
         );
         if capped {
             assert!(
-                drawing.height() <= views::hud::MAX_HEIGHT_SHARE * height,
+                drawing.height() <= views::hud::MAX_HEIGHT_SHARE_FRAC * height,
                 "{height}: {drawing:?}"
             );
         } else {

@@ -1,7 +1,3 @@
-//! Parameter service: the vehicle's parameter list, reads and writes (docs/link-contract.md,
-//! "Parameters"). The table keeps the 4 raw bytes of every value and decodes them only to show or
-//! to set, so the list never waits for the encoding to be known.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
@@ -16,17 +12,13 @@ use crate::session::SessionConfig;
 use crate::state::{CommandStatus, UnsavedCalibration};
 use crate::{Access, Body, Command, Frame, LinkStatus, Message};
 
-/// How a vehicle puts a value into the 4-byte value field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParamEncoding {
-    /// The value's own little-endian bytes, the rest zero.
     #[default]
     Bytewise,
-    /// The number converted to a 32-bit float.
     CCast,
 }
 
-/// The parameter types that fit the 4-byte field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamType {
     U8,
@@ -46,7 +38,7 @@ pub enum ParamValue {
     I16(i16),
     U32(u32),
     I32(i32),
-    F32(f32),
+    F32 { value_meas: f32 },
 }
 
 impl ParamType {
@@ -62,30 +54,34 @@ impl ParamType {
         }
     }
 
-    /// A value of this type holding `number`; `None` when it does not fit (not finite, out of
-    /// range, or a fraction for an integer type).
-    pub fn value_from(self, number: f64) -> Option<ParamValue> {
-        if !number.is_finite() {
+    pub fn value_from(self, number_meas: f64) -> Option<ParamValue> {
+        if !number_meas.is_finite() {
             return None;
         }
-        let whole = |min: f64, max: f64| number.fract() == 0.0 && number >= min && number <= max;
+        let whole = |min: f64, max: f64| {
+            number_meas.fract() == 0.0 && number_meas >= min && number_meas <= max
+        };
         match self {
-            ParamType::U8 => whole(0.0, f64::from(u8::MAX)).then_some(ParamValue::U8(number as u8)),
+            ParamType::U8 => {
+                whole(0.0, f64::from(u8::MAX)).then_some(ParamValue::U8(number_meas as u8))
+            }
             ParamType::I8 => whole(f64::from(i8::MIN), f64::from(i8::MAX))
-                .then_some(ParamValue::I8(number as i8)),
+                .then_some(ParamValue::I8(number_meas as i8)),
             ParamType::U16 => {
-                whole(0.0, f64::from(u16::MAX)).then_some(ParamValue::U16(number as u16))
+                whole(0.0, f64::from(u16::MAX)).then_some(ParamValue::U16(number_meas as u16))
             }
             ParamType::I16 => whole(f64::from(i16::MIN), f64::from(i16::MAX))
-                .then_some(ParamValue::I16(number as i16)),
+                .then_some(ParamValue::I16(number_meas as i16)),
             ParamType::U32 => {
-                whole(0.0, f64::from(u32::MAX)).then_some(ParamValue::U32(number as u32))
+                whole(0.0, f64::from(u32::MAX)).then_some(ParamValue::U32(number_meas as u32))
             }
             ParamType::I32 => whole(f64::from(i32::MIN), f64::from(i32::MAX))
-                .then_some(ParamValue::I32(number as i32)),
+                .then_some(ParamValue::I32(number_meas as i32)),
             ParamType::F32 => {
-                let narrowed = number as f32;
-                narrowed.is_finite().then_some(ParamValue::F32(narrowed))
+                let narrowed = number_meas as f32;
+                narrowed.is_finite().then_some(ParamValue::F32 {
+                    value_meas: narrowed,
+                })
             }
         }
     }
@@ -100,11 +96,11 @@ impl ParamValue {
             ParamValue::I16(_) => ParamType::I16,
             ParamValue::U32(_) => ParamType::U32,
             ParamValue::I32(_) => ParamType::I32,
-            ParamValue::F32(_) => ParamType::F32,
+            ParamValue::F32 { value_meas: _ } => ParamType::F32,
         }
     }
 
-    pub fn as_f64(self) -> f64 {
+    pub fn as_f64_meas(self) -> f64 {
         match self {
             ParamValue::U8(v) => f64::from(v),
             ParamValue::I8(v) => f64::from(v),
@@ -112,7 +108,7 @@ impl ParamValue {
             ParamValue::I16(v) => f64::from(v),
             ParamValue::U32(v) => f64::from(v),
             ParamValue::I32(v) => f64::from(v),
-            ParamValue::F32(v) => f64::from(v),
+            ParamValue::F32 { value_meas: v } => f64::from(v),
         }
     }
 }
@@ -126,15 +122,14 @@ impl fmt::Display for ParamValue {
             ParamValue::I16(v) => write!(f, "{v}"),
             ParamValue::U32(v) => write!(f, "{v}"),
             ParamValue::I32(v) => write!(f, "{v}"),
-            ParamValue::F32(v) => write!(f, "{v}"),
+            ParamValue::F32 { value_meas: v } => write!(f, "{v}"),
         }
     }
 }
 
-/// The value field's 4 bytes (little-endian order of the wire float) for a value.
 pub fn encode(value: ParamValue, encoding: ParamEncoding) -> [u8; 4] {
     match encoding {
-        ParamEncoding::CCast => (value.as_f64() as f32).to_le_bytes(),
+        ParamEncoding::CCast => (value.as_f64_meas() as f32).to_le_bytes(),
         ParamEncoding::Bytewise => match value {
             ParamValue::U8(v) => [v, 0, 0, 0],
             ParamValue::I8(v) => [v as u8, 0, 0, 0],
@@ -148,12 +143,11 @@ pub fn encode(value: ParamValue, encoding: ParamEncoding) -> [u8; 4] {
             }
             ParamValue::U32(v) => v.to_le_bytes(),
             ParamValue::I32(v) => v.to_le_bytes(),
-            ParamValue::F32(v) => v.to_le_bytes(),
+            ParamValue::F32 { value_meas: v } => v.to_le_bytes(),
         },
     }
 }
 
-/// The value the 4 bytes of the value field hold.
 pub fn decode(kind: ParamType, raw: [u8; 4], encoding: ParamEncoding) -> ParamValue {
     match encoding {
         ParamEncoding::CCast => {
@@ -165,7 +159,7 @@ pub fn decode(kind: ParamType, raw: [u8; 4], encoding: ParamEncoding) -> ParamVa
                 ParamType::I16 => ParamValue::I16(number as i16),
                 ParamType::U32 => ParamValue::U32(number as u32),
                 ParamType::I32 => ParamValue::I32(number as i32),
-                ParamType::F32 => ParamValue::F32(number),
+                ParamType::F32 => ParamValue::F32 { value_meas: number },
             }
         }
         ParamEncoding::Bytewise => match kind {
@@ -175,7 +169,9 @@ pub fn decode(kind: ParamType, raw: [u8; 4], encoding: ParamEncoding) -> ParamVa
             ParamType::I16 => ParamValue::I16(i16::from_le_bytes([raw[0], raw[1]])),
             ParamType::U32 => ParamValue::U32(u32::from_le_bytes(raw)),
             ParamType::I32 => ParamValue::I32(i32::from_le_bytes(raw)),
-            ParamType::F32 => ParamValue::F32(f32::from_le_bytes(raw)),
+            ParamType::F32 => ParamValue::F32 {
+                value_meas: f32::from_le_bytes(raw),
+            },
         },
     }
 }
@@ -185,7 +181,6 @@ pub struct Param {
     pub name: String,
     pub index: u16,
     pub kind: ParamType,
-    /// The 4 bytes of the value field exactly as the vehicle sent them.
     pub raw: [u8; 4],
 }
 
@@ -197,7 +192,6 @@ impl Param {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum FetchStatus {
-    /// Nothing asked yet.
     #[default]
     Idle,
     Fetching {
@@ -205,33 +199,29 @@ pub enum FetchStatus {
         expected: u16,
     },
     Complete,
-    /// The text says what is missing; the table keeps what did arrive.
     Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WriteStatus {
-    /// Sent, waiting for the vehicle's echo.
-    Pending { value: ParamValue },
-    /// The vehicle answered with another value: it refused, and `in_effect` is what it uses.
+    Pending {
+        value: ParamValue,
+    },
     Refused {
         value: ParamValue,
         in_effect: ParamValue,
     },
-    /// No echo after the retries.
-    Unanswered { value: ParamValue },
+    Unanswered {
+        value: ParamValue,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParamTable {
-    /// By name.
     pub params: BTreeMap<String, Param>,
-    /// How this vehicle encodes values.
     pub encoding: ParamEncoding,
-    /// False until the vehicle said how it encodes values or the fallback rule was applied.
     pub encoding_known: bool,
     pub fetch: FetchStatus,
-    /// Writes under way, refused or unanswered, by name. A confirmed write is removed.
     pub writes: BTreeMap<String, WriteStatus>,
 }
 
@@ -278,7 +268,6 @@ fn kind_to_wire(kind: ParamType) -> MavParamType {
     }
 }
 
-/// The name in a 16-byte id field: up to the first zero byte, or all 16 bytes.
 fn name_from_wire(id: &[u8; 16]) -> String {
     let end = id.iter().position(|&b| b == 0).unwrap_or(id.len());
     String::from_utf8_lossy(&id[..end]).into_owned()
@@ -294,12 +283,8 @@ fn name_to_wire(name: &str) -> [u8; 16] {
 
 #[derive(Debug)]
 enum EncodingPhase {
-    /// Not connected yet.
     Idle,
-    Asking {
-        sends: u8,
-        last_send: Duration,
-    },
+    Asking { sends: u8, last_send: Duration },
     Done,
 }
 
@@ -312,9 +297,7 @@ struct Round {
 
 #[derive(Debug)]
 enum Fetch {
-    /// Not connected yet.
     Idle,
-    /// The request is out and no PARAM_VALUE has come.
     Requesting {
         sends: u8,
         last_send: Duration,
@@ -334,18 +317,14 @@ enum Fetch {
 
 #[derive(Debug)]
 struct WriteTrack {
-    /// The bytes in the PARAM_SET; `None` while the encoding is not known and nothing was sent.
     sent: Option<[u8; 4]>,
     value: ParamValue,
     sends: u8,
     last_send: Duration,
-    /// The last value a differing PARAM_VALUE reported since the first send.
     differing: Option<ParamValue>,
-    /// The write ended as refused or unanswered; only an equal echo can still change it.
     ended: bool,
 }
 
-/// The service that runs the parameter protocol.
 #[derive(Debug)]
 pub struct Params {
     access: Access,
@@ -354,7 +333,6 @@ pub struct Params {
     fetch: Fetch,
     restarts: u8,
     writes: BTreeMap<String, WriteTrack>,
-    /// The command whose end already caused the offset reads (its start and end time).
     offsets_read_for: Option<(Duration, Duration)>,
 }
 
@@ -371,8 +349,6 @@ impl Params {
         }
     }
 
-    /// The vehicle's system and component id, once the link has been `Connected`; starts the
-    /// protocol on the first time.
     fn target(&mut self, cx: &mut Ctx) -> Option<(u8, u8)> {
         let vehicle = cx.state.link.vehicle.as_ref()?;
         let target = (vehicle.system_id, vehicle.component_id);
@@ -431,7 +407,6 @@ impl Params {
         self.send_waiting_writes(target, cx);
     }
 
-    /// The first PARAM_SET of every write that waited for the encoding.
     fn send_waiting_writes(&mut self, target: (u8, u8), cx: &mut Ctx) {
         for (name, track) in &mut self.writes {
             if track.sent.is_some() {
@@ -587,11 +562,6 @@ impl Params {
         }
     }
 
-    /// The vehicle sends no PARAM_VALUE for the offsets a calibration writes or a reload restores, so
-    /// after an accepted calibration the station asks for its offsets by name, and after an accepted
-    /// reload from flash (245 param1 = 0, which can change any parameter) it fetches the whole list again,
-    /// as the Refresh button does. A name with a write of its own under way is left out: its echo
-    /// rule would take the reply for the write's answer.
     fn read_changed_offsets(&mut self, target: (u8, u8), cx: &mut Ctx) {
         if self.access != Access::Configure {
             return;
@@ -608,7 +578,7 @@ impl Params {
             return;
         }
         self.offsets_read_for = Some((record.started, ended));
-        let p = record.params;
+        let p = record.params_meas;
         let names = if record.command == MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION as u32 {
             UnsavedCalibration::offsets(p[0] == 1.0, p[4] == 4.0, p[1] == 1.0)
         } else if record.command == MavCmd::MAV_CMD_PREFLIGHT_STORAGE as u32 && p[0] == 0.0 {
@@ -767,10 +737,6 @@ impl Params {
         self.resolve_write(&name, raw, kind, downloading, cx);
     }
 
-    /// An echo for a written name. Equal bytes confirm the write. A differing value after the
-    /// PARAM_SET went out is the vehicle's refusal (it answers every PARAM_SET with exactly one
-    /// PARAM_VALUE): the write ends at once and nothing is sent again. While a list download is
-    /// under way its frames are not answers, so the value is only noted and the resend rule decides.
     fn resolve_write(
         &mut self,
         name: &str,
@@ -830,8 +796,6 @@ fn store(
     }
 }
 
-/// What an operate-only session does with a PARAM_VALUE while no download is under way (a replayed log,
-/// or a list another station asked for): it shows the entry, and asks for nothing and repairs nothing.
 fn observe(
     table: &mut ParamTable,
     name: &str,
@@ -869,7 +833,6 @@ fn observe(
     }
 }
 
-/// Requests up to `READ_ROUND_SIZE` missing indices.
 fn read_missing(target: (u8, u8), expected: u16, got: &BTreeSet<u16>, cx: &mut Ctx) -> Round {
     let requested: Vec<u16> = (0..expected)
         .filter(|index| !got.contains(index))

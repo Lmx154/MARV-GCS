@@ -1,9 +1,3 @@
-//! The Development tab driven like a person, against the real board (HIL image, battery off, transmitter off) and the
-//! real `marv-hil`: flash, connect, set the payload, open Gazebo, start the simulation for the transmitter and wait
-//! for it, change the payload live, stop, run the hop test and change the payload during its flight. A picture of the window is saved after each step to `MARV_WALKTHROUGH_DIR`
-//! (default `target/walkthrough`). Ignored by default:
-//! `cargo test -p marv-gcs --test walkthrough_development -- --ignored --nocapture`.
-
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::PathBuf;

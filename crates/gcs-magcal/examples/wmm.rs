@@ -1,6 +1,3 @@
-//! Prints the WMM2025 field for a place and date: `cargo run -p gcs-magcal --example wmm -- LAT LON HEIGHT_M YEAR`
-//! (geodetic degrees, metres above the WGS-84 ellipsoid, decimal year).
-
 fn main() {
     let args: Vec<f64> = std::env::args()
         .skip(1)

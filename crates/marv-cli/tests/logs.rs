@@ -1,6 +1,3 @@
-//! `marv-cli logs list` and `logs get` against the simulated vehicle over a real TCP socket.
-//! Every wait is bounded by the command's own deadlines.
-
 mod common;
 
 use std::time::Instant;
@@ -118,7 +115,6 @@ fn get_does_not_overwrite_a_file_unless_forced() {
 
 #[test]
 fn get_without_a_file_name_writes_nnnnnnnn_bin_in_the_current_directory() {
-    // Log 11 is used by no other test, so the name cannot collide with a parallel one.
     struct Remove(std::path::PathBuf);
     impl Drop for Remove {
         fn drop(&mut self) {
@@ -140,7 +136,6 @@ fn get_without_a_file_name_writes_nnnnnnnn_bin_in_the_current_directory() {
 
 #[test]
 fn lost_frames_are_asked_for_again_and_the_file_is_still_identical() {
-    // One frame lost in the middle of the first window, and the last frame of that window.
     let rig = Rig::with(SimConfig {
         drop_log_data: vec![
             LogDataDrop { ofs: 900, times: 1 },
@@ -163,7 +158,6 @@ fn lost_frames_are_asked_for_again_and_the_file_is_still_identical() {
 
 #[test]
 fn a_vehicle_that_stops_sending_is_a_failure_with_the_partial_file_kept() {
-    // Every frame from offset 900 on is lost, always.
     let rig = Rig::with(SimConfig {
         drop_log_data: vec![LogDataDrop {
             ofs: 900,

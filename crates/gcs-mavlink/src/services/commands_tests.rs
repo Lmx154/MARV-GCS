@@ -7,7 +7,6 @@ const REBOOT: MavCmd = MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN;
 struct Rig {
     service: Commands,
     state: VehicleState,
-    /// Every message sent, with the call's time in ms.
     log: Vec<(u64, Message)>,
 }
 
@@ -44,7 +43,10 @@ impl Rig {
     }
 
     fn send(&mut self, command: MavCmd, params: [f32; 7], now_ms: u64) {
-        let command = Command::SendCommand { command, params };
+        let command = Command::SendCommand {
+            command,
+            params_meas: params,
+        };
         self.call(now_ms, |s, cx| s.on_command(&command, cx));
     }
 
@@ -52,7 +54,6 @@ impl Rig {
         self.call(now_ms, |s, cx| s.on_tick(cx));
     }
 
-    /// Ticks every 50 ms from `from` to `to` inclusive.
     fn tick_range(&mut self, from: u64, to: u64) {
         let mut t = from;
         while t <= to {
@@ -77,7 +78,6 @@ impl Rig {
         self.ack_for(ack_data(command, result, progress, 255, 190), 1, now_ms);
     }
 
-    /// (time, command, confirmation, param1) of each COMMAND_LONG sent.
     fn sends(&self) -> Vec<(u64, MavCmd, u8, f32)> {
         self.log
             .iter()
@@ -184,7 +184,7 @@ fn the_command_is_addressed_to_the_vehicle_with_its_parameters_and_the_record_na
     let record = rig.record();
     assert_eq!(record.command, 42_430);
     assert_eq!(record.name.as_deref(), Some("MAV_CMD_MARV_DEVICE"));
-    assert_eq!(record.params[0], 3.0);
+    assert_eq!(record.params_meas[0], 3.0);
 }
 
 #[test]
@@ -275,7 +275,6 @@ fn in_progress_then_silence_is_no_result_after_20_s_counted_from_the_last_ack() 
     assert_eq!(rig.status(), CommandStatus::NoResult);
     assert_eq!(rig.record().ended, Some(Duration::from_millis(25_000)));
     assert_eq!(rig.sends().len(), 1);
-    // A late final ACK does not bring it back.
     rig.ack(STORAGE, MavResult::MAV_RESULT_ACCEPTED, 0, 26_000);
     assert_eq!(rig.status(), CommandStatus::NoResult);
 }
@@ -345,12 +344,10 @@ fn a_second_send_while_one_is_outstanding_is_refused_sends_nothing_and_is_counte
         })
     );
     assert_eq!(rig.status(), CommandStatus::Waiting);
-    // It is refused in progress too.
     rig.ack(STORAGE, MavResult::MAV_RESULT_IN_PROGRESS, 10, 300);
     rig.send(REBOOT, save(), 400);
     assert_eq!(rig.sends().len(), 1);
     assert_eq!(rig.record().refused.as_ref().map(|r| r.count), Some(3));
-    // Once it has ended a new one is sent and its record is clean.
     rig.ack(STORAGE, MavResult::MAV_RESULT_ACCEPTED, 0, 500);
     rig.send(REBOOT, save(), 600);
     assert_eq!(rig.sends().len(), 2);
@@ -431,8 +428,6 @@ fn every_result_has_its_text_and_only_accepted_is_accepted() {
     }
 }
 
-// ---------------------------------------------------------------- the cancel
-
 fn cancel() -> [f32; 7] {
     [0.0; 7]
 }
@@ -486,7 +481,6 @@ fn a_cancel_is_sent_although_the_calibration_is_outstanding() {
 fn the_cancels_own_ack_is_not_the_calibrations_final_ack_and_the_cancelled_one_is() {
     let mut rig = running_calibration();
     rig.send(CAL, cancel(), 1_000);
-    // The vehicle answers the cancel at once; the calibration is still going.
     rig.ack(CAL, MavResult::MAV_RESULT_ACCEPTED, 0, 1_050);
     assert_eq!(
         rig.status(),
@@ -497,13 +491,11 @@ fn the_cancels_own_ack_is_not_the_calibrations_final_ack_and_the_cancelled_one_i
         Some(CancelStatus::Answered("accepted"))
     );
     assert!(rig.record().outstanding());
-    // Progress ACKs still count for the calibration.
     rig.ack(CAL, MavResult::MAV_RESULT_IN_PROGRESS, 45, 1_100);
     assert_eq!(
         rig.status(),
         CommandStatus::InProgress { percent: Some(45) }
     );
-    // The final one, CANCELLED, ends it.
     rig.ack(CAL, MavResult::MAV_RESULT_CANCELLED, 0, 1_200);
     assert_eq!(
         rig.status(),
@@ -529,7 +521,6 @@ fn the_cancelled_ack_may_come_before_the_cancels_own_answer() {
             accepted: false
         }
     );
-    // The cancel was dropped with the calibration: its late answer and its timers do nothing.
     assert_eq!(rig.record().cancel, None);
     rig.ack(CAL, MavResult::MAV_RESULT_ACCEPTED, 0, 1_100);
     rig.tick_range(1_150, 10_000);
@@ -574,7 +565,6 @@ fn a_cancel_without_an_answer_is_sent_three_times_then_no_answer_and_the_calibra
         CommandStatus::InProgress { percent: Some(30) }
     );
     assert_eq!(rig.sends().len(), 4);
-    // The calibration still ends normally.
     rig.ack(CAL, MavResult::MAV_RESULT_CANCELLED, 0, 6_000);
     assert!(!rig.record().outstanding());
 }
@@ -587,7 +577,6 @@ fn a_second_cancel_while_one_waits_is_refused_and_a_zero_command_alone_is_not_a_
     assert_eq!(rig.sends().len(), 2);
     assert_eq!(rig.record().refused.as_ref().map(|r| r.count), Some(1));
 
-    // With another command outstanding an all-zero 241 is just a refused command.
     let mut rig = Rig::new();
     rig.send(STORAGE, save(), 0);
     rig.send(CAL, cancel(), 100);
@@ -595,12 +584,10 @@ fn a_second_cancel_while_one_waits_is_refused_and_a_zero_command_alone_is_not_a_
     assert_eq!(rig.record().cancel, None);
     assert_eq!(rig.record().refused.as_ref().map(|r| r.command), Some(241));
 
-    // With nothing outstanding it is an ordinary command.
     let mut rig = Rig::new();
     rig.send(CAL, cancel(), 0);
     assert_eq!(rig.sends().len(), 1);
     assert_eq!(rig.record().cancel, None);
-    // And a second all-zero one while it is outstanding is not a cancel of it.
     rig.send(CAL, cancel(), 100);
     assert_eq!(rig.sends().len(), 1);
     assert_eq!(rig.record().refused.as_ref().map(|r| r.count), Some(1));
@@ -616,7 +603,6 @@ fn done(text: &'static str, accepted: bool) -> CommandStatus {
     CommandStatus::Finished { text, accepted }
 }
 
-/// COMMAND_LONGs of the calibration itself (param1 = 1) that were sent.
 fn calibration_sends(rig: &Rig) -> Vec<u64> {
     rig.sends()
         .iter()
@@ -629,9 +615,7 @@ fn calibration_sends(rig: &Rig) -> Vec<u64> {
 fn d2_a_lost_first_progress_ack_does_not_make_the_calibration_be_sent_again_after_a_cancel() {
     let mut rig = Rig::new();
     rig.send(CAL, gyro(), 0);
-    // The calibration's first IN_PROGRESS is lost: it is still waiting. The user presses cancel.
     rig.send(CAL, cancel(), 1_000);
-    // The vehicle answers the cancel ACCEPTED; its CANCELLED is lost.
     rig.ack(CAL, ACCEPTED, 0, 1_050);
     rig.tick_range(1_100, 10_000);
     assert_eq!(
@@ -659,7 +643,6 @@ fn a_cancel_that_is_never_answered_does_not_bring_the_calibration_back_either() 
     rig.tick_range(1_050, 6_000);
     assert_eq!(calibration_sends(&rig), vec![0]);
     assert_eq!(rig.record().cancel, Some(CancelStatus::NoAnswer));
-    // Followed as before: its own 20 s rule, counted from the send of the cancel.
     rig.tick_range(6_050, 21_000);
     assert_eq!(rig.status(), CommandStatus::NoResult);
     assert_eq!(calibration_sends(&rig), vec![0]);
@@ -674,7 +657,6 @@ fn a_cancel_that_is_never_answered_does_not_bring_the_calibration_back_either() 
 fn d1_accepted_then_denied_is_a_calibration_that_finished_before_the_cancel() {
     let mut rig = running_calibration();
     rig.send(CAL, cancel(), 1_000);
-    // The calibration ends by itself, then the vehicle has nothing to cancel.
     rig.ack(CAL, ACCEPTED, 0, 1_020);
     assert!(rig.record().outstanding(), "the answer so far is only held");
     rig.ack(CAL, DENIED, 0, 1_050);
@@ -787,7 +769,6 @@ fn progress_between_the_results_of_a_cancel_stays_progress() {
         rig.status(),
         done("accepted (finished before the cancel)", true)
     );
-    // The hold of 3 s is counted from the first result, progress does not extend it.
     let mut rig = running_calibration();
     rig.send(CAL, cancel(), 1_000);
     rig.ack(CAL, ACCEPTED, 0, 1_020);
@@ -810,8 +791,6 @@ fn the_calibration_waiting_for_its_first_ack_can_be_cancelled_too() {
     assert!(!rig.record().outstanding());
 }
 
-// ---------------------------------------------------------------- calibrations in use and not saved
-
 fn accel() -> [f32; 7] {
     [0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0]
 }
@@ -820,7 +799,6 @@ fn compass() -> [f32; 7] {
     [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// A calibration with these parameters that the vehicle answers with `result`.
 fn calibrate(rig: &mut Rig, params: [f32; 7], result: MavResult, at_ms: u64) {
     rig.send(CAL, params, at_ms);
     rig.ack(CAL, MavResult::MAV_RESULT_IN_PROGRESS, 50, at_ms + 100);
@@ -860,7 +838,6 @@ fn only_an_accepted_calibration_is_in_use_and_unsaved_and_several_accumulate() {
     assert_eq!(unsaved(&rig), (true, false, false));
     calibrate(&mut rig, compass(), MavResult::MAV_RESULT_ACCEPTED, 3_000);
     assert_eq!(unsaved(&rig), (true, false, true));
-    // A later failure takes nothing back.
     calibrate(&mut rig, accel(), MavResult::MAV_RESULT_FAILED, 4_000);
     assert_eq!(unsaved(&rig), (true, false, true));
     assert!(rig.state.calibration.any());
@@ -892,7 +869,6 @@ fn a_restart_of_the_vehicle_drops_them_and_leaves_a_note_until_the_next_calibrat
     let mut rig = Rig::new();
     boot_status(&mut rig, 60_000, 0);
     calibrate(&mut rig, gyro(), MavResult::MAV_RESULT_ACCEPTED, 100);
-    // A frame slightly out of order is not a restart.
     boot_status(&mut rig, 59_500, 1_000);
     assert_eq!(unsaved(&rig), (true, false, false));
     boot_status(&mut rig, 2_000, 5_000);
@@ -905,7 +881,7 @@ fn a_restart_of_the_vehicle_drops_them_and_leaves_a_note_until_the_next_calibrat
 
 mod flight {
     use super::*;
-    use crate::flight::{FlightCommand, FlightOutcome, FlightResult};
+    use crate::flight::{FlightCommand, FlightOutcome, FlightResult, WireCommand};
 
     fn flight(rig: &mut Rig, f: FlightCommand, now_ms: u64) {
         rig.call(now_ms, |s, cx| s.on_command(&Command::Flight(f), cx));
@@ -923,13 +899,16 @@ mod flight {
             let [(_, Message::COMMAND_LONG(c))] = rig.log.as_slice() else {
                 panic!("one COMMAND_LONG for {f:?}");
             };
-            let (command, params) = f.wire();
+            let WireCommand {
+                command,
+                params_meas,
+            } = f.wire();
             assert_eq!(c.command, command);
             assert_eq!(
                 [
                     c.param1, c.param2, c.param3, c.param4, c.param5, c.param6, c.param7
                 ],
-                params
+                params_meas
             );
             assert_eq!(
                 (c.target_system, c.target_component, c.confirmation),

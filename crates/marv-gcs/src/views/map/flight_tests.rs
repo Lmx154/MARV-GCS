@@ -129,12 +129,10 @@ fn an_acceptance_is_stated_with_its_time_and_stays_until_dismissed() {
         "Start ACCEPTED by the vehicle at 00:00:09".to_string(),
     );
     assert_eq!(result_line(&flight, None, clock), Some(shown.clone()));
-    // Still there on every later frame, whatever else is dismissed.
     assert_eq!(
         result_line(&flight, Some(Some(Duration::from_secs(3))), clock),
         Some(shown)
     );
-    // Dismissed: gone.
     assert_eq!(result_line(&flight, Some(flight.sent), clock), None);
 }
 
@@ -185,15 +183,12 @@ fn no_answer_says_when_it_was_sent() {
 #[test]
 fn an_old_refusal_is_gone_when_a_new_command_is_sent() {
     let mut flight = answered(denied(6), 1, 2);
-    // The press hides the old result at once, before the session has taken the command.
     let after_press = Some(flight.sent);
     assert_eq!(result_line(&flight, after_press, clock), None);
-    // The session takes the command: the old text is replaced by the waiting line.
     flight.begin(FlightCommand::Start, Duration::from_secs(8));
     let line = result_line(&flight, after_press, clock).unwrap();
     assert_eq!(line.0, Tone::Waiting);
     assert!(!line.1.contains("REFUSED"));
-    // Answered: the new result, not the old one.
     flight.finish(
         FlightResult {
             command: FlightCommand::Start,
@@ -237,7 +232,6 @@ fn the_panel_goes_full_width_when_the_heartbeat_stops_after_a_hands_off_mode() {
         panel(&state(LinkStatus::Lost, Some(4)), secs(112)),
         Panel::FullWidth(FlightMode::Auto, secs(12))
     );
-    // The last mode was not hands-off: nothing to show; never connected: nothing.
     assert_eq!(
         panel(&state(LinkStatus::Lost, Some(1)), secs(112)),
         Panel::Hidden

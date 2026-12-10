@@ -1,10 +1,8 @@
-//! The CSV export, on synthetic logs, into a temporary folder of its own per test.
-
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 
-use crate::tests::{V, fmt_record, int, record};
+use crate::reader_tests::{V, fmt_record, int, record};
 use crate::{
     Condition, Control, Export, ExportError, ExportRequest, Reader, export_with, summary_of,
 };
@@ -57,7 +55,6 @@ fn file_of(records: &[Vec<u8>]) -> Vec<u8> {
     f
 }
 
-/// A folder of this test that is removed when the test ends.
 struct Temp(PathBuf);
 
 impl Temp {
@@ -209,18 +206,15 @@ fn numbers_read_back_to_the_same_value() {
 
 #[test]
 fn rate_limit_is_per_type_and_instance() {
-    // 10 Hz: 100 000 us. Instance 0 and instance 1 are 30 000 us out of phase.
     let i0 = [0, 40_000, 100_000, 150_000, 200_000, 290_000, 300_000];
     let i1 = [30_000, 130_000, 160_000, 230_000, 235_000, 330_000];
     let mut all: Vec<(i64, i64)> = i0.iter().map(|&t| (t, 0)).collect();
     all.extend(i1.iter().map(|&t| (t, 1)));
     all.sort();
     let mut records: Vec<Vec<u8>> = all.iter().map(|&(t, i)| imu(t, i)).collect();
-    // a type with no instance field: one instance; kept at 0, 100 000, 200 000 (149 999 is 49 999 after)
     for t in [0, 50_000, 100_000, 149_999, 200_000] {
         records.push(tv(t));
     }
-    // a type without TimeUS is not limited
     for a in [1.0, 2.0, 3.0] {
         records.push(nt(a));
     }
@@ -256,7 +250,6 @@ fn rate_limit_is_per_type_and_instance() {
     assert_eq!(t.file("log_TV.csv"), "TimeUS,V\n0,0\n100000,0\n200000,0\n");
     assert_eq!(t.file("log_NT.csv"), "A,B\n1,0\n2,0\n3,0\n");
 
-    // without a rate every record is written
     let t2 = Temp::new("rate-none");
     let e = run(&file, &["IMU"], None, None, &t2.0).unwrap();
     assert_eq!(counts(&e), [("IMU", 13, 0, 0)]);
@@ -265,16 +258,16 @@ fn rate_limit_is_per_type_and_instance() {
 #[test]
 fn condition_writes_only_the_records_while_it_holds() {
     let file = file_of(&[
-        msg(500, "m0"),  // the condition has not seen BAT: false
-        bat(1000, 15.0), // false
-        msg(1500, "m1"), // false
-        bat(2000, 13.0), // makes it true: written
-        msg(2500, "m2"), // true
-        bat(3000, 12.0), // true
-        bat(4000, 15.0), // makes it false: not written
-        msg(4500, "m3"), // false
-        bat(5000, 10.0), // true again
-        msg(5500, "m4"), // true until the end
+        msg(500, "m0"),
+        bat(1000, 15.0),
+        msg(1500, "m1"),
+        bat(2000, 13.0),
+        msg(2500, "m2"),
+        bat(3000, 12.0),
+        bat(4000, 15.0),
+        msg(4500, "m3"),
+        bat(5000, 10.0),
+        msg(5500, "m4"),
     ]);
     let t = Temp::new("condition");
     let e = run(&file, &["BAT", "MSG"], None, Some("BAT.Volt < 14"), &t.0).unwrap();
@@ -285,7 +278,6 @@ fn condition_writes_only_the_records_while_it_holds() {
     );
     assert_eq!(t.file("log_MSG.csv"), "TimeUS,Message\n2500,m2\n5500,m4\n");
 
-    // the rate limit sees only what the condition let through: 1 Hz keeps the first of the three
     let t2 = Temp::new("condition-rate");
     let e = run(&file, &["BAT"], Some(1.0), Some("BAT.Volt < 14"), &t2.0).unwrap();
     assert_eq!(counts(&e), [("BAT", 1, 2, 2)]);
@@ -313,7 +305,6 @@ fn an_existing_target_file_is_refused_before_anything_is_written() {
 #[test]
 fn a_type_without_a_written_row_makes_no_file() {
     let file = file_of(&[msg(1, "a"), bat(2, 15.0), bat(3, 16.0), msg(4, "b")]);
-    // none of the rows passes the condition; MSG is not in the condition and is chosen too
     let t = Temp::new("norows");
     let e = run(&file, &["BAT", "ABSENT"], None, Some("BAT.Volt < 0"), &t.0).unwrap();
     assert_eq!(counts(&e), [("BAT", 0, 0, 2), ("ABSENT", 0, 0, 0)]);
@@ -328,7 +319,6 @@ fn a_type_without_a_written_row_makes_no_file() {
 
 #[test]
 fn cancel_leaves_the_files_written_so_far() {
-    // 50 000 records of 16 bytes: 800 000 bytes, a progress report every 256 KiB
     let mut file = header();
     for i in 0..50_000 {
         file.extend(imu(i * 1000, 0));
@@ -378,7 +368,6 @@ fn unusable_requests_and_failures_are_errors() {
     assert_eq!(err.error.kind(), io::ErrorKind::InvalidInput);
     assert!(!t.0.exists());
 
-    // the folder is a file: the first file cannot be made, nothing is claimed as written
     fs::create_dir_all(&t.0).unwrap();
     let blocker = t.0.join("blocker");
     fs::write(&blocker, "x").unwrap();

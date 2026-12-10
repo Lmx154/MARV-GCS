@@ -1,6 +1,3 @@
-//! `marv-cli log tune`: known-answer tests on synthetic logs written with the firmware's record layouts, read back
-//! through the crate's own reader, plus the arguments. Files only: no link, no vehicle.
-
 mod common;
 
 use std::path::PathBuf;
@@ -9,8 +6,6 @@ use std::sync::OnceLock;
 use common::{TempDir, run};
 use marv_cli::args::{Parsed, parse};
 use serde_json::Value;
-
-// ----------------------------------------------------------------------------------------------- the log writer
 
 fn padded(text: &str, size: usize) -> Vec<u8> {
     let mut v = text.as_bytes().to_vec();
@@ -32,7 +27,6 @@ const DMD: u8 = 141;
 const MOT: u8 = 142;
 const PARM: u8 = 129;
 
-/// The firmware's definitions (fw-core/src/dflog.rs), with its lengths.
 fn header(with_tuning: bool) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend(fmt(PARM, "PARM", "QNff", "TimeUS,Name,Value,Default", 35));
@@ -98,12 +92,9 @@ impl Rng {
     }
 }
 
-// ------------------------------------------------------------------------------------------ the synthetic flight
-
 const FS: f64 = 800.0;
 const DT_US: u64 = 1250;
 const SECONDS: f64 = 110.0;
-/// The rotor tone, Hz (not on a bin of the 2048-sample Welch: 800 / 2048 = 0.39 Hz).
 const TONE_HZ: f64 = 123.4;
 const ROLL_DELAY_S: f64 = 0.0413;
 const ROLL_TAU_S: f64 = 0.060;
@@ -111,12 +102,9 @@ const PITCH_DELAY_S: f64 = 0.020;
 const PITCH_ZETA: f64 = 0.4;
 const PITCH_WN: f64 = 2.0 * 2.0 * std::f64::consts::PI;
 const NOISE: f64 = 0.01;
-/// DMD records with the roll saturation bit set, in the quiet middle of the flight.
 const SAT_RECORDS: usize = 40;
 
-/// Steps and doublets (a step up then a step down, back to back): (start s, amplitude, [(duration s, sign)]).
 fn schedule(first: f64, n: usize) -> Vec<(f64, f64)> {
-    // (time of an edge in s, level after the edge)
     let mut edges = Vec::new();
     for i in 0..n {
         let t = first + 4.6 * i as f64;
@@ -130,8 +118,6 @@ fn schedule(first: f64, n: usize) -> Vec<(f64, f64)> {
     edges
 }
 
-/// The target as a staircase (a sample holds its value) and the response of `step` (the unit step response of the
-/// plant, delayed) summed over the edges: exact for a staircase input and a delay that is not a whole sample.
 fn drive(
     edges: &[(f64, f64)],
     n: usize,
@@ -166,15 +152,12 @@ fn drive(
 struct Options {
     tuning: bool,
     tone: bool,
-    /// Roll and pitch targets a square wave of 2 s period from 2 s on (never hover-like), and the gyro only the
-    /// tone: no noise, no plant response.
     manoeuvre: bool,
 }
 
 fn synthetic(o: &Options) -> Vec<u8> {
     let n = (SECONDS * FS) as usize;
     let mut f = header(o.tuning);
-    // Gains at the start, one rewritten inside the span.
     for (name, v) in [
         ("ATC_ANG_RP_P", 4.5),
         ("ATC_ANG_YAW_P", 1.35),
@@ -256,7 +239,6 @@ fn synthetic(o: &Options) -> Vec<u8> {
             torque[a] = p[a] + i[a] + d[a];
         }
         g_prev = g;
-        // A gain rewritten inside the span: in force from the next arming.
         if k == (30.0 * FS) as usize {
             f.extend(parm(t_us, "ATC_RAT_RLL_P", 0.2));
         }
@@ -299,7 +281,6 @@ fn tune_json(path: &std::path::Path, extra: &str) -> Value {
     serde_json::from_str(&out.out).expect("JSON on stdout")
 }
 
-/// The analysis of the standard synthetic flight, run once for all the tests.
 fn flight() -> &'static Value {
     static DOC: OnceLock<Value> = OnceLock::new();
     DOC.get_or_init(|| {
@@ -320,8 +301,6 @@ fn flight() -> &'static Value {
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
 }
-
-// ------------------------------------------------------------------------------------------------- known answers
 
 #[test]
 fn the_delay_and_time_constant_of_a_known_lag_are_recovered() {
@@ -346,14 +325,12 @@ fn the_delay_and_time_constant_of_a_known_lag_are_recovered() {
         (tau / ROLL_TAU_S - 1.0).abs() <= 0.10,
         "time constant {tau} against {ROLL_TAU_S}"
     );
-    // The cross-correlation lag is the apparent delay: it lies between the dead time and dead time + tau.
     let lag = num(&roll["cross_correlation_lag_s"]["median"]);
     assert!(
         lag > ROLL_DELAY_S && lag < ROLL_DELAY_S + 1.5 * ROLL_TAU_S,
         "lag {lag}"
     );
     assert_eq!(roll["fit"]["events_used"].as_u64().unwrap(), n);
-    // Negative control: a first-order lag does not overshoot.
     let overshoot = num(&roll["overshoot_pct"]["median"]);
     assert!(
         overshoot < 3.0,
@@ -369,14 +346,12 @@ fn the_minus_3_db_frequency_is_recovered() {
     let truth = 1.0 / (2.0 * std::f64::consts::PI * ROLL_TAU_S);
     println!("roll: -3 dB at {f3:.3} Hz (true {truth:.3})");
     assert!((f3 / truth - 1.0).abs() <= 0.10, "{f3} against {truth}");
-    // Its phase lag: delay plus first-order lag at that frequency.
     let want = (360.0 * f3 * ROLL_DELAY_S)
         + (2.0 * std::f64::consts::PI * f3 * ROLL_TAU_S)
             .atan()
             .to_degrees();
     let got = num(&roll["bandwidth_3db"]["phase_lag_deg"]);
     assert!((got - want).abs() < 6.0, "phase lag {got} against {want}");
-    // Where the coherence is high the table has numbers, and every row carries its coherence.
     assert!(
         roll["rows"]
             .as_array()
@@ -417,7 +392,6 @@ fn an_axis_with_a_zero_target_says_insufficient_excitation() {
             .unwrap()
             .contains("insufficient excitation")
     );
-    // The same in the text.
     let dir = TempDir::new("tune-text");
     let path = write(
         &dir,
@@ -501,7 +475,6 @@ fn without_the_tone_no_peak_is_related_to_a_rotor() {
 fn context_terms_and_saturation_are_traceable() {
     let span = &flight()["spans"][0];
     let ctx = &span["context"];
-    // Gains: the PARM at the start, not the one rewritten inside the span.
     assert_eq!(ctx["gains"]["logged"], true);
     let gain = |n: &str| {
         ctx["gains"]["values"]
@@ -518,24 +491,20 @@ fn context_terms_and_saturation_are_traceable() {
     assert_eq!(changed[0]["name"], "ATC_RAT_RLL_P");
     assert!((num(&ctx["notch"]["ntch_on_fraction"]) - 1.0).abs() < 1e-12);
     assert_eq!(num(&ctx["notch"]["rpm_notch_en"]), 1.0);
-    // Modes: Angle then Position at 70 s.
     let modes = ctx["modes"].as_array().unwrap();
     assert_eq!(modes[0]["mode"], "Angle");
     assert_eq!(modes[1]["mode"], "Position");
     assert!((num(&modes[1]["start_s"]) - 70.0).abs() < 0.01);
-    // Airborne from 2 s: the ground second is not in it.
     assert!(
         (num(&ctx["airborne_s"]) - (SECONDS - 2.0)).abs() < 0.05,
         "{}",
         ctx["airborne_s"]
     );
-    // Saturation: exactly SAT_RECORDS of the airborne DMD records, on the roll bit only.
     let sat = &ctx["saturation"];
     let records = num(&sat["records"]);
     assert!((num(&sat["any"]) - SAT_RECORDS as f64 / records).abs() < 1e-12);
     assert_eq!(num(&sat["bits"][0]["fraction"]), num(&sat["any"]));
     assert_eq!(num(&sat["bits"][1]["fraction"]), 0.0);
-    // The controller terms: the trim is the mean I, and the P term implies the gain it was made with.
     let roll = &span["axes"][0]["terms"];
     assert!((num(&roll["hover_like"]["mean_i_nm"]) - 0.012).abs() < 1e-6);
     assert!(
@@ -550,7 +519,6 @@ fn context_terms_and_saturation_are_traceable() {
         num(&hf["rms_d_nm"]) > num(&hf["rms_p_nm"]),
         "the D term carries the white gyro noise: {hf}"
     );
-    // No observation recommends a value or a direction.
     for o in span["observations"].as_array().unwrap() {
         let o = o.as_str().unwrap().to_lowercase();
         for word in [
@@ -580,13 +548,11 @@ fn from_and_to_limit_the_analysis() {
             manoeuvre: false,
         }),
     );
-    // Only the roll events: pitch has none inside 0..60 s.
     let doc = tune_json(&path, "--to 60");
     let span = &doc["spans"][0];
     assert_eq!(span["axes"][0]["excitation"]["usable"], 8);
     assert_eq!(span["axes"][1]["excitation"]["usable"], 0);
     assert!(num(&span["context"]["window_s"][1]) <= 60.0 + 1e-6);
-    // A window with no armed time.
     let doc = tune_json(&path, "--from 200");
     assert_eq!(doc["spans"].as_array().unwrap().len(), 0);
 }
@@ -619,7 +585,6 @@ fn a_log_without_the_new_records_gets_its_context_and_says_what_needs_newer_firm
             out.out
         );
     }
-    // The gains were logged here; an old log has none of the ATC_ names: use a log with no PARM at all.
     let doc = tune_json(&path, "");
     assert_eq!(doc["has_pidt"], false);
     assert_eq!(doc["spans"][0]["axes"][0]["response"]["made"], false);
@@ -630,7 +595,6 @@ fn a_log_without_the_new_records_gets_its_context_and_says_what_needs_newer_firm
             .len()
             >= 3
     );
-    // No numbers of sections 2 to 6 are made up.
     assert!(!out.out.contains("(apparent delay"));
 }
 
@@ -706,8 +670,6 @@ fn the_header_prints_every_constant_and_a_flag_changes_it() {
     assert_eq!(num(&c["default"]), 0.1);
 }
 
-// ------------------------------------------------------------------------------------------------- the arguments
-
 fn args(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
 }
@@ -723,7 +685,8 @@ fn the_arguments_parse_and_fail_cleanly() {
     assert!(c.json);
     assert_eq!((c.from_s, c.to_s), (Some(1.5), Some(9.0)));
     assert_eq!(
-        c.settings.get(marv_cli::log_tune::settings::Id::Coherence),
+        c.settings
+            .get_meas(marv_cli::log_tune::settings::Id::Coherence),
         0.7
     );
     assert_eq!(
@@ -742,7 +705,6 @@ fn the_arguments_parse_and_fail_cleanly() {
     assert!(e("log tune a.BIN --coherence").contains("needs a value"));
     assert_eq!(parse(&args("log tune --help")), Ok(Parsed::Help));
     assert!(marv_cli::args::USAGE.contains("log tune"));
-    // `log report` is unchanged.
     assert!(matches!(
         parse(&args("log report r.BIN --mass-kg 1 --kf 1e-5")),
         Ok(Parsed::Log(_))
@@ -779,7 +741,6 @@ fn continuous_manoeuvring_still_gives_the_noise_figures_over_the_whole_airborne_
     assert_eq!(noise["basis"], "whole airborne time");
     assert!(noise["hover_like"].is_null(), "no hover-like run: {noise}");
     let bin = num(&noise["bin_hz"]);
-    // The gyro: 0.02 at TONE_HZ and 0.01 at twice it, so rms sqrt(0.02^2/2 + 0.01^2/2) above 50 Hz.
     let want_g = (0.02f64.powi(2) / 2.0 + 0.01f64.powi(2) / 2.0).sqrt();
     for axis in 0..3 {
         let a = &noise["axes"][axis];
@@ -802,7 +763,6 @@ fn continuous_manoeuvring_still_gives_the_noise_figures_over_the_whole_airborne_
             "{top}"
         );
     }
-    // The D torque of roll: the sampled derivative of the tone, amplitude kd * a * 2 sin(pi f / fs) * fs.
     let amp = |kd: f64, a: f64, f: f64| kd * a * 2.0 * (std::f64::consts::PI * f / FS).sin() * FS;
     let want_d =
         ((amp(0.00746, 0.02, TONE_HZ).powi(2) + amp(0.00746, 0.01, 2.0 * TONE_HZ).powi(2)) / 2.0)

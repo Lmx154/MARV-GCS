@@ -1,5 +1,3 @@
-//! `marv-cli session export` and `session list`: files only, no link and no vehicle.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
