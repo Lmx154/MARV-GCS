@@ -1134,7 +1134,7 @@ impl Development {
         self.flash.log.clear();
         self.flash.hil_image = hil_image;
         self.flash.estimator = estimator.name;
-        self.flash.controller = controller.name;
+        self.flash.controller = controller.identity;
         self.flash.result = FlashResult::Running;
         self.flash.built = false;
         self.flash.failure = None;

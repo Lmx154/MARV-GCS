@@ -72,10 +72,10 @@ pub const ESTIMATORS: [Estimator; 8] = [
         name: "MahonyBaro",
         feature: Some("est-mahony-baro"),
         sensors: "IMU, barometer",
-        provides: "",
+        provides: "attitude (tilt), rates, height and vertical speed; no heading, horizontal velocity or position",
         modes: "Angle, Altitude",
-        notes: "",
-        availability: Availability::Coming,
+        notes: "Mahony's attitude with a barometer vertical filter. The Position switch position flies Altitude. Missions and return to launch are refused. Radio loss in the air makes the board land on barometer height.",
+        availability: Availability::Available,
         hil_only: false,
     },
     Estimator {
@@ -92,10 +92,10 @@ pub const ESTIMATORS: [Estimator; 8] = [
         name: "UKF2",
         feature: Some("est-ukf2"),
         sensors: "IMU, barometer",
-        provides: "",
+        provides: "attitude (tilt), rates, height and vertical speed; no heading, horizontal velocity or position",
         modes: "Angle, Altitude",
-        notes: "an unscented Kalman filter on the IMU and barometer",
-        availability: Availability::Coming,
+        notes: "An unscented Kalman filter on the IMU and barometer (EKF2's model under a sigma-point transform, its work spread over five IMU steps). The Position switch position flies Altitude. Missions and return to launch are refused.",
+        availability: Availability::Available,
         hil_only: true,
     },
 ];
@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_data_with_the_default_first_and_six_available() {
+    fn the_list_is_data_with_the_default_first_and_all_eight_available() {
         assert_eq!(ESTIMATORS[0].name, "ESKF3");
         assert_eq!(ESTIMATORS[0].feature, None);
         let available: Vec<&str> = ESTIMATORS
@@ -208,12 +208,33 @@ mod tests {
             .collect();
         assert_eq!(
             available,
-            ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1", "EKF2"]
+            [
+                "ESKF3",
+                "Mahony",
+                "ESKF1",
+                "ESKF2",
+                "EKF1",
+                "MahonyBaro",
+                "EKF2",
+                "UKF2"
+            ]
+        );
+        assert!(
+            ESTIMATORS
+                .iter()
+                .all(|e| e.availability != Availability::Coming)
         );
         let mut features: Vec<&str> = ESTIMATORS.iter().filter_map(|e| e.feature).collect();
         features.sort_unstable();
         features.dedup();
         assert_eq!(features.len(), 7);
+        assert!(!named("MahonyBaro").hil_only);
+        assert!(
+            named("MahonyBaro")
+                .notes
+                .contains("land on barometer height")
+        );
+        assert!(named("UKF2").notes.contains("five IMU steps"));
     }
 
     #[test]

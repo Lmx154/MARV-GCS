@@ -167,7 +167,7 @@ fn the_flash_command_is_the_run_script_with_the_hil_feature_or_none() {
 }
 
 #[test]
-fn the_flash_command_carries_the_estimator_feature_and_a_coming_one_is_refused() {
+fn the_flash_command_carries_the_estimator_feature_and_a_lab_controller_is_refused_without_hil() {
     let mahony = ESTIMATORS[1];
     let spec = flash_spec(Path::new("/fw"), &mahony.features(true));
     assert_eq!(
@@ -179,16 +179,10 @@ fn the_flash_command_carries_the_estimator_feature_and_a_coming_one_is_refused()
         vec![("FEATURES".to_string(), "est-mahony".to_string())]
     );
     let mut development = Development::new(None, Some("/home/u".into()), wake());
-    let coming = ESTIMATORS[5];
     assert!(
         development
-            .start_flash_with(&coming, &CONTROLLERS[0], true)
-            .is_err_and(|e| e.contains("MahonyBaro"))
-    );
-    assert!(
-        development
-            .start_flash_with(&ESTIMATORS[0], &CONTROLLERS[2], true)
-            .is_err_and(|e| e.contains("LQI"))
+            .start_flash_with(&ESTIMATORS[0], &CONTROLLERS[2], false)
+            .is_err_and(|e| e.contains("LQI") && e.contains("HIL only"))
     );
     assert_eq!(development.flash.result, FlashResult::Idle);
 }

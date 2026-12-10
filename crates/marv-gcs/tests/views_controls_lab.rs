@@ -81,41 +81,39 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
     ] {
         h.get_by_role_and_label(Role::RadioButton, name);
     }
-    for name in ["LQI", "Geometric SO(3)", "LADRC", "INDI"] {
-        assert!(
-            h.get_by_role_and_label(Role::RadioButton, name)
-                .accesskit_node()
-                .is_disabled(),
-            "{name} is coming, not selectable"
-        );
-    }
-    for name in ["CascadedPid", "LQR"] {
+    for name in [
+        "CascadedPid",
+        "LQR",
+        "LQI",
+        "Geometric SO(3)",
+        "LADRC",
+        "INDI",
+        "ESKF3",
+        "Mahony",
+        "ESKF1",
+        "ESKF2",
+        "EKF1",
+        "MahonyBaro",
+        "EKF2",
+        "UKF2",
+    ] {
         assert!(
             !h.get_by_role_and_label(Role::RadioButton, name)
                 .accesskit_node()
-                .is_disabled()
-        );
-    }
-    for name in ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1", "EKF2"] {
-        assert!(
-            !h.get_by_role_and_label(Role::RadioButton, name)
-                .accesskit_node()
-                .is_disabled()
-        );
-    }
-    for name in ["MahonyBaro", "UKF2"] {
-        assert!(
-            h.get_by_role_and_label(Role::RadioButton, name)
-                .accesskit_node()
                 .is_disabled(),
-            "{name} is coming, not selectable"
+            "{name} is available, selectable"
         );
     }
-    assert_eq!(h.query_all_by_label("Coming").count(), 6);
-    assert_eq!(h.query_all_by_label("Available").count(), 8);
+    assert_eq!(h.query_all_by_label("Coming").count(), 0);
+    assert_eq!(h.query_all_by_label("Available").count(), 14);
     assert_eq!(h.query_all_by_label("Lab · HIL only").count(), 8);
     h.get_by_label("cascaded PID (rate+attitude+altitude+position)");
-    h.get_by_label("LQR attitude+rate (lab)");
+    h.get_by_label("LQR with integral action, attitude and rate (lab)");
+    h.get_by_label("geometric attitude law on SO(3) with gyroscopic cancellation (lab)");
+    h.get_by_label("linear active disturbance rejection, per-axis observer (lab)");
+    h.get_by_label(
+        "incremental nonlinear dynamic inversion on measured rotor speed, model fallback (lab)",
+    );
     h.get_by_label("IMU, barometer, compass, GNSS");
     h.get_by_label("IMU only");
     assert_eq!(h.query_all_by_label("Angle only").count(), 3);
@@ -141,6 +139,47 @@ fn choosing_mahony_changes_the_features_and_the_flash_button() {
     h.get_by_role_and_label(Role::RadioButton, "ESKF3").click();
     h.run();
     h.get_by_label("Build features: none (the default flight image)");
+}
+
+#[test]
+fn mahony_baro_allows_the_normal_image_and_ukf2_does_not() {
+    let mut h = harness(VehicleState::default(), false);
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "MahonyBaro")
+        .click();
+    h.run();
+    h.get_by_label("Build features: hil,est-mahony-baro");
+    h.get_by_label("Normal flight image").click();
+    h.run();
+    h.get_by_label("Build features: est-mahony-baro");
+    h.get_by_label("Flash MahonyBaro (normal image)");
+    h.get_by_role_and_label(Role::RadioButton, "UKF2").click();
+    h.run();
+    h.get_by_label("Build features: hil,est-ukf2");
+    h.get_by_label("Flash UKF2 (HIL image)");
+    assert!(
+        h.get_by_label("Normal flight image")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn the_notes_of_the_new_images_are_shown() {
+    let mut h = harness(VehicleState::default(), false);
+    h.run();
+    h.get_by_label_contains("land on barometer height");
+    h.get_by_label_contains("sigma-point transform");
+    h.get_by_label_contains("1704 us vs 1613 us limit");
+    h.get_by_label_contains("1648 us vs 1613 us limit");
+    h.get_by_label_contains("[STAT] CTL line");
+}
+
+#[test]
+fn a_board_reporting_so3_is_named_as_such() {
+    let mut h = harness(connected_with(&["estimator ESKF3, controller SO3"]), true);
+    h.run();
+    h.get_by_label("The board reports: SO3");
 }
 
 #[test]

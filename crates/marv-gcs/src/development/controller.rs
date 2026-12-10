@@ -3,6 +3,7 @@ use super::estimator::{Availability, Estimator, feature_text};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Controller {
     pub name: &'static str,
+    pub identity: &'static str,
     pub feature: Option<&'static str>,
     pub kind: &'static str,
     pub notes: &'static str,
@@ -10,12 +11,21 @@ pub struct Controller {
     pub hil_only: bool,
 }
 
+const LADRC_NOTE: &str = "Replaces only the attitude and rate loops; the thrust, altitude and position loops stay \
+CascadedPid's. A bad torque falls back to the PID. HIL timing: ESC-pacing gate marginal (1704 us vs 1613 us limit); \
+flight and IMU timing pass.";
+
+const INDI_NOTE: &str = "Replaces only the attitude and rate loops; the thrust, altitude and position loops stay \
+CascadedPid's. A bad torque falls back to the PID. HIL timing: ESC-pacing gate marginal (1648 us vs 1613 us limit); \
+flight and IMU timing pass. The board reports rotor-model use in its [STAT] CTL line.";
+
 const LAB_NOTE: &str = "Replaces only the attitude and rate loops; the thrust, altitude and position loops stay \
 CascadedPid's. A bad torque falls back to the PID.";
 
 pub const CONTROLLERS: [Controller; 6] = [
     Controller {
         name: "CascadedPid",
+        identity: "CascadedPid",
         feature: None,
         kind: "cascaded PID (rate+attitude+altitude+position)",
         notes: "The default flight controller.",
@@ -24,6 +34,7 @@ pub const CONTROLLERS: [Controller; 6] = [
     },
     Controller {
         name: "LQR",
+        identity: "LQR",
         feature: Some("ctl-lqr"),
         kind: "LQR attitude+rate (lab)",
         notes: LAB_NOTE,
@@ -32,34 +43,38 @@ pub const CONTROLLERS: [Controller; 6] = [
     },
     Controller {
         name: "LQI",
+        identity: "LQI",
         feature: Some("ctl-lqi"),
-        kind: "LQI attitude+rate (lab)",
+        kind: "LQR with integral action, attitude and rate (lab)",
         notes: LAB_NOTE,
-        availability: Availability::Coming,
+        availability: Availability::Available,
         hil_only: true,
     },
     Controller {
         name: "Geometric SO(3)",
+        identity: "SO3",
         feature: Some("ctl-so3"),
-        kind: "geometric SO(3) attitude+rate (lab)",
+        kind: "geometric attitude law on SO(3) with gyroscopic cancellation (lab)",
         notes: LAB_NOTE,
-        availability: Availability::Coming,
+        availability: Availability::Available,
         hil_only: true,
     },
     Controller {
         name: "LADRC",
+        identity: "LADRC",
         feature: Some("ctl-ladrc"),
-        kind: "LADRC attitude+rate (lab)",
-        notes: LAB_NOTE,
-        availability: Availability::Coming,
+        kind: "linear active disturbance rejection, per-axis observer (lab)",
+        notes: LADRC_NOTE,
+        availability: Availability::Available,
         hil_only: true,
     },
     Controller {
         name: "INDI",
+        identity: "INDI",
         feature: Some("ctl-indi"),
-        kind: "INDI attitude+rate (lab)",
-        notes: LAB_NOTE,
-        availability: Availability::Coming,
+        kind: "incremental nonlinear dynamic inversion on measured rotor speed, model fallback (lab)",
+        notes: INDI_NOTE,
+        availability: Availability::Available,
         hil_only: true,
     },
 ];
@@ -112,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_has_the_default_first_and_lqr_the_only_lab_controller_available() {
+    fn the_list_has_the_default_first_and_every_lab_controller_available() {
         assert_eq!(CONTROLLERS[0].name, "CascadedPid");
         assert_eq!(CONTROLLERS[0].feature, None);
         let available: Vec<&str> = CONTROLLERS
@@ -120,7 +135,22 @@ mod tests {
             .filter(|c| c.available())
             .map(|c| c.name)
             .collect();
-        assert_eq!(available, ["CascadedPid", "LQR"]);
+        assert_eq!(
+            available,
+            [
+                "CascadedPid",
+                "LQR",
+                "LQI",
+                "Geometric SO(3)",
+                "LADRC",
+                "INDI"
+            ]
+        );
+        assert!(
+            CONTROLLERS
+                .iter()
+                .all(|c| c.availability != Availability::Coming)
+        );
         let lab: Vec<&str> = CONTROLLERS
             .iter()
             .filter(|c| c.hil_only)
@@ -133,6 +163,24 @@ mod tests {
             features,
             ["ctl-lqr", "ctl-lqi", "ctl-so3", "ctl-ladrc", "ctl-indi"]
         );
+    }
+
+    #[test]
+    fn the_board_identity_names_are_the_ones_it_prints() {
+        let identities: Vec<&str> = CONTROLLERS.iter().map(|c| c.identity).collect();
+        assert_eq!(
+            identities,
+            ["CascadedPid", "LQR", "LQI", "SO3", "LADRC", "INDI"]
+        );
+        assert_eq!(named("Geometric SO(3)").identity, "SO3");
+    }
+
+    #[test]
+    fn the_timing_notes_are_on_ladrc_and_indi_only() {
+        assert!(named("LADRC").notes.contains("1704 us vs 1613 us"));
+        assert!(named("INDI").notes.contains("1648 us vs 1613 us"));
+        assert!(named("INDI").notes.contains("[STAT] CTL line"));
+        assert!(!named("LQR").notes.contains("HIL timing"));
     }
 
     #[test]
