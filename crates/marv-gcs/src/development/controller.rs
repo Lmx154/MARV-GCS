@@ -28,6 +28,13 @@ again from nominal each flight. The board reports the estimate and its update co
 
 const GEOL1_NOTE: &str = "Removes the SO(3) law's steady tilt under a constant disturbance.";
 
+const EMPC_NOTE: &str = "Solves the constrained per-axis problem offline into 7 regions per axis (1.4 KB of tables in SRAM); \
+the lightest lab controller per step. HIL timing: ESC-pacing gate marginal (1691 us vs 1613 us limit); flight and IMU \
+timing pass.";
+
+const LMPC_NOTE: &str = "Solves the same problem online with 20 fixed iterations each step; the board reports unconverged \
+solves and the last residual in its [STAT] CTL line.";
+
 const STSMC_NOTE: &str = "Rejects slow disturbances without a steady error but is soft against fast or large ones (its \
 disturbance estimate ramps at about 0.1 N m/s on roll); expect larger tilt in gusts.";
 
@@ -118,8 +125,8 @@ pub const CONTROLLERS: [Controller; 11] = [
         identity: "EMPC",
         feature: Some("ctl-empc"),
         kind: "explicit model predictive control, 7 regions per axis (lab)",
-        notes: LAB_NOTE,
-        availability: Availability::Coming,
+        notes: EMPC_NOTE,
+        availability: Availability::Available,
         hil_only: true,
     },
     Controller {
@@ -127,8 +134,8 @@ pub const CONTROLLERS: [Controller; 11] = [
         identity: "LMPC",
         feature: Some("ctl-lmpc"),
         kind: "online model predictive control, 20 fixed FISTA iterations (lab)",
-        notes: LAB_NOTE,
-        availability: Availability::Coming,
+        notes: LMPC_NOTE,
+        availability: Availability::Available,
         hil_only: true,
     },
 ];
@@ -200,7 +207,9 @@ mod tests {
                 "INDI",
                 "AINDI",
                 "GeoL1",
-                "STSMC"
+                "STSMC",
+                "EMPC",
+                "LMPC"
             ]
         );
         let coming: Vec<&str> = CONTROLLERS
@@ -208,7 +217,7 @@ mod tests {
             .filter(|c| c.availability == Availability::Coming)
             .map(|c| c.name)
             .collect();
-        assert_eq!(coming, ["EMPC", "LMPC"]);
+        assert!(coming.is_empty());
         let lab: Vec<&str> = CONTROLLERS
             .iter()
             .filter(|c| c.hil_only)
@@ -279,14 +288,23 @@ mod tests {
     }
 
     #[test]
-    fn the_two_mpc_rows_are_coming_and_refused_and_the_new_lab_rows_build() {
+    fn the_two_mpc_rows_are_available_hil_only_and_the_new_lab_rows_build() {
         let eskf3 = ESTIMATORS[0];
         for name in ["EMPC", "LMPC"] {
             let c = named(name);
             assert_eq!(c.name, name);
-            assert!(!c.available());
+            assert!(c.available());
+            assert!(c.hil_only);
             assert!(combination_error(&ESTIMATORS[1], &c).is_some());
+            assert_eq!(
+                feature_string(&eskf3, &c, true),
+                format!("hil,{}", c.feature.unwrap_or_default())
+            );
         }
+        assert!(named("EMPC").notes.contains("1691 us vs 1613 us"));
+        assert!(named("EMPC").notes.contains("7 regions per axis"));
+        assert!(named("LMPC").notes.contains("[STAT] CTL line"));
+        assert!(named("LMPC").notes.contains("20 fixed iterations"));
         assert_eq!(
             feature_string(&eskf3, &named("AINDI"), true),
             "hil,ctl-aindi"

@@ -96,6 +96,8 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
         "AINDI",
         "GeoL1",
         "STSMC",
+        "EMPC",
+        "LMPC",
         "ESKF3",
         "Mahony",
         "ESKF1",
@@ -112,16 +114,8 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
             "{name} is available, selectable"
         );
     }
-    for name in ["EMPC", "LMPC"] {
-        assert!(
-            h.get_by_role_and_label(Role::RadioButton, name)
-                .accesskit_node()
-                .is_disabled(),
-            "{name} is coming, refused"
-        );
-    }
-    assert_eq!(h.query_all_by_label("Coming").count(), 2);
-    assert_eq!(h.query_all_by_label("Available").count(), 17);
+    assert_eq!(h.query_all_by_label("Coming").count(), 0);
+    assert_eq!(h.query_all_by_label("Available").count(), 19);
     assert_eq!(h.query_all_by_label("Lab · HIL only").count(), 13);
     h.get_by_label("cascaded PID (rate+attitude+altitude+position)");
     h.get_by_label("LQR with integral action, attitude and rate (lab)");
@@ -130,6 +124,7 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
     h.get_by_label(
         "incremental nonlinear dynamic inversion on measured rotor speed, model fallback (lab)",
     );
+    h.get_by_label("Solves the same problem online with 20 fixed iterations each step; the board reports unconverged solves and the last residual in its [STAT] CTL line.");
     h.get_by_label("IMU, barometer, compass, GNSS");
     h.get_by_label("IMU only");
     assert_eq!(h.query_all_by_label("Angle only").count(), 3);
@@ -188,10 +183,13 @@ fn the_notes_of_the_new_images_are_shown() {
     h.get_by_label_contains("sigma-point transform");
     h.get_by_label_contains("1704 us vs 1613 us limit");
     h.get_by_label_contains("1648 us vs 1613 us limit");
-    assert_eq!(h.query_all_by_label_contains("[STAT] CTL line").count(), 2);
+    assert_eq!(h.query_all_by_label_contains("[STAT] CTL line").count(), 3);
     h.get_by_label_contains("update counts in its [STAT] CTL line");
     h.get_by_label_contains("steady tilt under a constant disturbance");
     h.get_by_label_contains("expect larger tilt in gusts");
+    h.get_by_label_contains("1691 us vs 1613 us limit");
+    h.get_by_label_contains("7 regions per axis (1.4 KB of tables in SRAM)");
+    h.get_by_label_contains("unconverged solves and the last residual");
 }
 
 #[test]
