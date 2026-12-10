@@ -9,6 +9,7 @@ use super::development::{
 };
 use super::hud;
 use super::{View, ViewCtx};
+use crate::development::live;
 use crate::development::{
     Availability, Development, ESTIMATORS, Estimator, FlashResult, Identity, Image, Verdict,
     feature_text, parse_identity, verdict,
@@ -27,11 +28,19 @@ ground station keeps the newest one since the link opened. An image built before
 is sent at start-up only, so a link opened after the board started does not see it: restart the board to read it.";
 const FEATURES_HELP: &str = "The firmware's tools/run.sh builds with the cargo features named in its FEATURES \
 variable and flashes the result through the debug probe, as the Development tab does.";
-const LIVE_NOTE: &str = "The board sends no estimator state over the link (no estimated position, velocity or filter \
-health), only the messages listed here.";
+const LIVE_NOTE: &str = "The estimator messages come over the USB link at about 10 Hz, not over the radio link, and \
+stop when the flight core has no fresh estimate. The filter's innovation ratios are not sent. The attitude panel on the \
+left draws from ATTITUDE_QUATERNION when no ATTITUDE message arrives; its heading shows -- without a valid heading.";
+const NO_ESTIMATE: &str = "This firmware sends no estimator state: none of ATTITUDE_QUATERNION, LOCAL_POSITION_NED or \
+ESTIMATOR_STATUS has arrived. An image built before they were added does not send them, and a link over the radio \
+does not carry them.";
+const STALE_TEXT: &str = "Stale: the board has stopped sending the estimator messages, which it does when the flight \
+core has no fresh estimate. The values are hidden until they come back.";
+const MODES_HELP: &str = "Angle needs a valid tilt. Altitude also needs height and vertical speed. Position, \
+missions and return to launch also need heading, horizontal velocity and horizontal position.";
 const MODE_NOTE: &str = "The heartbeat names who is flying (pilot, stored mission, return, landing, stopped); it does not \
 say which of Angle, Altitude or Position the switch selects.";
-const NO_ATTITUDE: &str = "No attitude message received: this firmware does not send one.";
+const NO_ATTITUDE: &str = "No attitude message received.";
 const STALE_AFTER: Duration = Duration::from_secs(3);
 
 pub struct ControlsLab {
@@ -120,7 +129,7 @@ impl View for ControlsLab {
         ui.add_space(theme::GAP_MEAS);
         running(ui, dev, cx, self.identity.as_ref(), now);
         ui.add_space(theme::GAP_MEAS);
-        live(ui, cx);
+        live(ui, cx, self.identity.as_ref());
         ui.add_space(theme::GAP_MEAS);
         controller(ui, self.identity.as_ref());
     }
@@ -381,16 +390,195 @@ fn age_text(age: Duration) -> String {
     format!("{:.0} s ago", age.as_secs_f64())
 }
 
-fn live(ui: &mut egui::Ui, cx: &ViewCtx) {
+fn state_word(valid: Option<bool>) -> (&'static str, egui::Color32) {
+    match valid {
+        Some(true) => ("valid", status::GREEN),
+        Some(false) => ("not valid", status::YELLOW),
+        None => ("unknown", status::GREY),
+    }
+}
+
+fn validity_table(ui: &mut egui::Ui, validity: &live::Validity) {
+    egui::Grid::new("controls_lab_validity")
+        .num_columns(2)
+        .spacing([24.0, 4.0])
+        .show(ui, |ui| {
+            for (name, valid) in [
+                ("Tilt (roll and pitch)", validity.tilt),
+                ("Body rates", validity.rates),
+                ("Heading (yaw)", validity.heading),
+                ("Velocity north and east", validity.velocity_ne),
+                ("Velocity down", validity.velocity_d),
+                ("Position north and east", validity.position_ne),
+                ("Position down (height)", validity.position_d),
+            ] {
+                let (word, colour) = state_word(valid);
+                ui.label(name);
+                ui.horizontal(|ui| {
+                    theme::status_dot(ui, colour);
+                    ui.colored_label(colour, word);
+                });
+                ui.end_row();
+            }
+        });
+}
+
+pub fn attitude_text(estimate: &live::Estimate) -> (String, String) {
+    let Some(quat) = estimate.tilt_quat().and_then(live::euler) else {
+        let text = "not valid".to_string();
+        return (text.clone(), text);
+    };
+    let tilt = format!(
+        "roll {:.1}°  pitch {:.1}°",
+        quat.roll_rad.to_degrees(),
+        quat.pitch_rad.to_degrees()
+    );
+    let yaw = if estimate.heading_valid() {
+        format!("{:03}°", hud::heading_deg(quat.yaw_rad))
+    } else {
+        "not valid (no heading)".to_string()
+    };
+    (tilt, yaw)
+}
+
+pub fn rates_text(estimate: &live::Estimate) -> String {
+    match estimate
+        .attitude
+        .filter(live::Seen::fresh)
+        .and_then(|seen| seen.value.rates_rads)
+    {
+        Some([roll, pitch, yaw]) => format!(
+            "roll {:.1} °/s  pitch {:.1} °/s  yaw {:.1} °/s",
+            roll.to_degrees(),
+            pitch.to_degrees(),
+            yaw.to_degrees()
+        ),
+        None => "not valid".to_string(),
+    }
+}
+
+fn metres(value_m: Option<f64>, unit: &str) -> String {
+    value_m.map_or_else(
+        || "not valid".to_string(),
+        |value| format!("{:.2} {unit}", value + 0.0),
+    )
+}
+
+fn pair(north: Option<f64>, east: Option<f64>, unit: &str) -> String {
+    match (north, east) {
+        (Some(north), Some(east)) => format!("north {north:.2} {unit}  east {east:.2} {unit}"),
+        _ => "not valid".to_string(),
+    }
+}
+
+pub fn modes_line(validity: &live::Validity) -> String {
+    let modes = live::modes(validity);
+    if validity.tilt.is_none() {
+        "Which modes the board can fly is unknown until the estimator messages are fresh."
+            .to_string()
+    } else if modes.is_empty() {
+        "With what is valid now the board can fly no mode: there is no valid tilt.".to_string()
+    } else {
+        format!(
+            "With what is valid now this estimator can fly: {}.",
+            modes.join(", ")
+        )
+    }
+}
+
+fn estimate_values(ui: &mut egui::Ui, estimate: &live::Estimate) {
+    let position = estimate
+        .position
+        .filter(live::Seen::fresh)
+        .map(|seen| seen.value);
+    let status = estimate
+        .status
+        .filter(live::Seen::fresh)
+        .map(|seen| seen.value);
+    let (tilt, yaw) = attitude_text(estimate);
+    let none_position = || live::Position {
+        north_m: None,
+        east_m: None,
+        down_m: None,
+        north_mps: None,
+        east_mps: None,
+        down_mps: None,
+    };
+    let position = position.unwrap_or_else(none_position);
+    let climb = position.down_mps.map(|down| -down);
+    let height = position.down_m.map(|down| -down);
+    egui::Grid::new("controls_lab_values")
+        .num_columns(2)
+        .spacing([24.0, 4.0])
+        .show(ui, |ui| {
+            for (name, text) in [
+                ("Roll and pitch", tilt),
+                ("Yaw (heading)", yaw),
+                ("Body rates", rates_text(estimate)),
+                ("Height (up from the start point)", metres(height, "m")),
+                ("Vertical speed (up positive)", metres(climb, "m/s")),
+                (
+                    "Position from the start point",
+                    pair(position.north_m, position.east_m, "m"),
+                ),
+                (
+                    "Velocity over the ground",
+                    pair(position.north_mps, position.east_mps, "m/s"),
+                ),
+                (
+                    "Horizontal position accuracy (1 sigma)",
+                    metres(status.and_then(|s| s.horizontal_accuracy_m), "m"),
+                ),
+                (
+                    "Vertical position accuracy (1 sigma)",
+                    metres(status.and_then(|s| s.vertical_accuracy_m), "m"),
+                ),
+            ] {
+                ui.label(theme::muted(name));
+                ui.label(theme::value(text));
+                ui.end_row();
+            }
+        });
+}
+
+fn message_line(
+    store: &gcs_mavlink::services::messages::MessageStore,
+    now: Duration,
+    message: &str,
+    about: &str,
+    stale_after: Duration,
+) -> (String, egui::Color32) {
+    match store.entry(message, 0) {
+        Some(entry) => {
+            let age = now.saturating_sub(entry.last_seen);
+            let stale = age > stale_after;
+            let colour = if stale { status::YELLOW } else { status::GREEN };
+            let tail = if stale { ", stale" } else { "" };
+            (
+                format!(
+                    "{message} ({about}): {:.1} Hz, last {}{tail}",
+                    entry.rate_hz,
+                    age_text(age)
+                ),
+                colour,
+            )
+        }
+        None => (format!("{message} ({about}): not received"), status::GREY),
+    }
+}
+
+fn live(ui: &mut egui::Ui, cx: &ViewCtx, identity: Option<&Identity>) {
     theme::section(ui, "5 · Live from the board", |ui| {
-        let connected = cx.now.is_some() && cx.state.link.status == LinkStatus::Connected;
-        if !connected {
+        let Some(now) = cx
+            .now
+            .filter(|_| cx.state.link.status == LinkStatus::Connected)
+        else {
             ui.colored_label(
                 status::GREY,
                 "Not connected: nothing to show. Connect the ground station in step 4.",
             );
             return;
-        }
+        };
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::muted("Flight state:"));
             match cx.state.flight.mode_code {
@@ -399,48 +587,70 @@ fn live(ui: &mut egui::Ui, cx: &ViewCtx) {
             };
             help(ui, MODE_NOTE);
         });
-        let data = hud::data(&cx.state.messages, cx.now);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted("Attitude:"));
-            match data.attitude {
-                Some(attitude) => ui.label(theme::value(format!(
-                    "roll {:.1}°  pitch {:.1}°  heading {:03}°",
-                    attitude.roll_rad.to_degrees(),
-                    attitude.pitch_rad.to_degrees(),
-                    hud::heading_deg(attitude.yaw_rad)
-                ))),
-                None => ui.label(NO_ATTITUDE),
-            };
-        });
+        let estimate = live::read(&cx.state.messages, now);
+        if !estimate.any_received() {
+            state_line(ui, status::YELLOW, NO_ESTIMATE);
+            let data = hud::data(&cx.state.messages, cx.now);
+            if let Some(attitude) = data.attitude {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::muted("Attitude (ATTITUDE):"));
+                    ui.label(theme::value(format!(
+                        "roll {:.1}°  pitch {:.1}°",
+                        attitude.roll_rad.to_degrees(),
+                        attitude.pitch_rad.to_degrees(),
+                    )));
+                });
+            } else {
+                ui.label(NO_ATTITUDE);
+            }
+        } else if !estimate.any_fresh() {
+            state_line(ui, status::YELLOW, STALE_TEXT);
+        } else {
+            ui.separator();
+            ui.label(theme::muted("What is valid right now"));
+            validity_table(ui, &estimate.validity());
+            ui.add_space(theme::GAP_MEAS);
+            ui.label(theme::muted("The estimate"));
+            estimate_values(ui, &estimate);
+            ui.add_space(theme::GAP_MEAS);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(modes_line(&estimate.validity()));
+                help(ui, MODES_HELP);
+            });
+            if let Some(known) =
+                identity.and_then(|i| ESTIMATORS.iter().find(|e| e.name == i.estimator))
+            {
+                ui.label(theme::muted(format!(
+                    "The {} row in step 2 lists: {}.",
+                    known.name, known.modes
+                )));
+            }
+            ui.separator();
+        }
         ui.label(theme::muted("Messages the board sends:"));
-        for (message, about) in [
-            ("HIGHRES_IMU", "IMU readings"),
-            ("SCALED_PRESSURE", "barometer"),
-            ("GPS_RAW_INT", "GNSS fix"),
-            ("ATTITUDE", "attitude"),
+        for (message, about, stale_after) in [
+            (
+                live::QUATERNION_MESSAGE,
+                "attitude and rates",
+                live::STALE_AFTER,
+            ),
+            (
+                live::POSITION_MESSAGE,
+                "velocity and position",
+                live::STALE_AFTER,
+            ),
+            (
+                live::STATUS_MESSAGE,
+                "validity flags and accuracy",
+                live::STALE_AFTER,
+            ),
+            ("HIGHRES_IMU", "IMU readings", STALE_AFTER),
+            ("SCALED_PRESSURE", "barometer", STALE_AFTER),
+            ("GPS_RAW_INT", "GNSS fix", STALE_AFTER),
+            ("ATTITUDE", "attitude", STALE_AFTER),
         ] {
-            let line = match cx.state.messages.entry(message, 0) {
-                Some(entry) => {
-                    let age = cx
-                        .now
-                        .map_or(Duration::ZERO, |now| now.saturating_sub(entry.last_seen));
-                    let colour = if age > STALE_AFTER {
-                        status::YELLOW
-                    } else {
-                        status::GREEN
-                    };
-                    (
-                        format!(
-                            "{message} ({about}): {:.1} Hz, last {}",
-                            entry.rate_hz,
-                            age_text(age)
-                        ),
-                        colour,
-                    )
-                }
-                None => (format!("{message} ({about}): not received"), status::GREY),
-            };
-            state_line(ui, line.1, &line.0);
+            let (text, colour) = message_line(&cx.state.messages, now, message, about, stale_after);
+            state_line(ui, colour, &text);
         }
         ui.label(theme::muted(LIVE_NOTE));
     });

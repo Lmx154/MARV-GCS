@@ -8,6 +8,7 @@ use gcs_mavlink::services::messages::{MessageEntry, MessageStore};
 use gcs_mavlink::{LinkStatus, VehicleState};
 
 use super::sidebar;
+use crate::development::live;
 use crate::status::GREY;
 
 pub const PANEL_DEFAULT_WIDTH_MEAS: f32 = 320.0;
@@ -27,7 +28,7 @@ const ARC_TICKS: [f32; 5] = [10.0, 20.0, 30.0, 45.0, 60.0];
 pub struct Attitude {
     pub roll_rad: f64,
     pub pitch_rad: f64,
-    pub yaw_rad: f64,
+    pub yaw_rad: Option<f64>,
 }
 
 pub(super) struct Data {
@@ -55,7 +56,16 @@ pub(super) fn data(store: &MessageStore, now: Option<Duration>) -> Data {
         Some(Attitude {
             roll_rad: e.number_meas("roll")?,
             pitch_rad: e.number_meas("pitch")?,
-            yaw_rad: e.number_meas("yaw")?,
+            yaw_rad: Some(e.number_meas("yaw")?),
+        })
+    });
+    let attitude = attitude.or_else(|| {
+        let estimate = live::read(store, now?);
+        let angles = live::euler(estimate.tilt_quat()?)?;
+        Some(Attitude {
+            roll_rad: angles.roll_rad,
+            pitch_rad: angles.pitch_rad,
+            yaw_rad: estimate.heading_valid().then_some(angles.yaw_rad),
         })
     });
     let gps = fresh(store, "GPS_RAW_INT", now, GPS_STALE);
@@ -192,7 +202,7 @@ fn instrument(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>, ma
         &painter,
         rect,
         &colours,
-        data.attitude.map(|a| a.yaw_rad),
+        data.attitude.and_then(|a| a.yaw_rad),
         data.course,
     );
     draw_aircraft(&painter, rect, &colours);
@@ -242,7 +252,8 @@ fn instrument(ui: &mut egui::Ui, state: &VehicleState, now: Option<Duration>, ma
             ui,
             format!(
                 "Heading {}",
-                a.map_or("--".into(), |a| format!("{}°", heading_deg(a.yaw_rad)))
+                a.and_then(|a| a.yaw_rad)
+                    .map_or("--".into(), |yaw| format!("{}°", heading_deg(yaw)))
             ),
         );
     });

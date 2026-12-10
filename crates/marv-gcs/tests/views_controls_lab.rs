@@ -3,6 +3,7 @@ use std::time::Duration;
 use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use gcs_mavlink::services::messages::{Field, FieldValue, MessageEntry, MessageKey};
 use gcs_mavlink::services::texts::{Severity, TextEntry};
 use gcs_mavlink::{Access, LinkStatus, VehicleState};
 use marv_gcs::views::{self, ViewCtx};
@@ -121,6 +122,151 @@ fn a_board_without_the_identity_line_is_unknown_and_one_with_it_is_named() {
     assert_eq!(h.query_all_by_label("Angle only").count(), 3);
     h.get_by_label("Flight state:");
     h.get_by_label("not reported yet");
-    h.get_by_label("No attitude message received: this firmware does not send one.");
+    assert_eq!(
+        h.query_all_by_label_contains("This firmware sends no estimator state")
+            .count(),
+        1
+    );
+    h.get_by_label("No attitude message received.");
     h.get_by_label("HIGHRES_IMU (IMU readings): not received");
+}
+
+fn num(name: &str, value: f64) -> Field {
+    Field {
+        name: name.into(),
+        value: FieldValue::Number { value_meas: value },
+    }
+}
+
+fn put(state: &mut VehicleState, id: u32, name: &str, fields: Vec<Field>, seen: f64) {
+    state.messages.entries.insert(
+        MessageKey {
+            system_id: 1,
+            component_id: 1,
+            message_id: id,
+            instance: 0,
+        },
+        MessageEntry {
+            name: name.into(),
+            label: name.into(),
+            count: 1,
+            rate_hz: 10.0,
+            last_seen: Duration::from_secs_f64(seen),
+            fields,
+        },
+    );
+}
+
+fn estimate_state(seen: f64, flags: &str, down: f64) -> VehicleState {
+    let mut state = connected_with(&[]);
+    let tilt = 10.0_f64.to_radians() / 2.0;
+    put(
+        &mut state,
+        31,
+        "ATTITUDE_QUATERNION",
+        vec![
+            num("q1", tilt.cos()),
+            num("q2", tilt.sin()),
+            num("q3", 0.0),
+            num("q4", 0.0),
+            num("rollspeed", 0.5),
+            num("pitchspeed", 0.0),
+            num("yawspeed", 0.0),
+        ],
+        seen,
+    );
+    put(
+        &mut state,
+        32,
+        "LOCAL_POSITION_NED",
+        vec![
+            num("x", f64::NAN),
+            num("y", f64::NAN),
+            num("z", down),
+            num("vx", f64::NAN),
+            num("vy", f64::NAN),
+            num("vz", -0.25),
+        ],
+        seen,
+    );
+    put(
+        &mut state,
+        230,
+        "ESTIMATOR_STATUS",
+        vec![
+            num("pos_horiz_accuracy", f64::NAN),
+            num("pos_vert_accuracy", 0.4),
+            Field {
+                name: "flags".into(),
+                value: FieldValue::Text(flags.into()),
+            },
+        ],
+        seen,
+    );
+    state
+}
+
+#[test]
+fn a_board_with_height_but_no_heading_shows_what_is_valid_and_what_it_can_fly() {
+    let state = estimate_state(
+        29.95,
+        "ESTIMATOR_VELOCITY_VERT | ESTIMATOR_POS_VERT_ABS",
+        -2.5,
+    );
+    let mut h = harness(state, true);
+    h.run();
+    h.get_by_label("What is valid right now");
+    assert_eq!(h.query_all_by_label("valid").count(), 4);
+    assert_eq!(h.query_all_by_label("not valid").count(), 6);
+    h.get_by_label("roll 10.0°  pitch 0.0°");
+    h.get_by_label("not valid (no heading)");
+    h.get_by_label("roll 28.6 °/s  pitch 0.0 °/s  yaw 0.0 °/s");
+    h.get_by_label("2.50 m");
+    h.get_by_label("0.25 m/s");
+    h.get_by_label("0.40 m");
+    h.get_by_label("With what is valid now this estimator can fly: Angle, Altitude.");
+    h.get_by_label("ATTITUDE_QUATERNION (attitude and rates): 10.0 Hz, last 0 s ago");
+    h.get_by_label("ESTIMATOR_STATUS (validity flags and accuracy): 10.0 Hz, last 0 s ago");
+    assert!(
+        h.query_by_label_contains("This firmware sends no estimator state")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_full_estimate_shows_the_heading_and_can_fly_every_mode() {
+    let mut state = estimate_state(29.95, "ESTIMATOR_ATTITUDE", -1.0);
+    for name in ["x", "y", "vx", "vy"] {
+        let entry = state
+            .messages
+            .entries
+            .values_mut()
+            .find(|e| e.name == "LOCAL_POSITION_NED")
+            .expect("position message");
+        for field in &mut entry.fields {
+            if field.name == name {
+                field.value = FieldValue::Number { value_meas: 1.5 };
+            }
+        }
+    }
+    let mut h = harness(state, true);
+    h.run();
+    h.get_by_label("roll 10.0°  pitch 0.0°");
+    h.get_by_label("000°");
+    h.get_by_label("north 1.50 m  east 1.50 m");
+    h.get_by_label("north 1.50 m/s  east 1.50 m/s");
+}
+
+#[test]
+fn a_stream_that_stopped_is_stale_and_hides_the_values() {
+    let state = estimate_state(20.0, "ESTIMATOR_ATTITUDE", -1.0);
+    let mut h = harness(state, true);
+    h.run();
+    assert_eq!(
+        h.query_all_by_label_contains("Stale: the board has stopped")
+            .count(),
+        1
+    );
+    assert!(h.query_by_label("What is valid right now").is_none());
+    h.get_by_label("ATTITUDE_QUATERNION (attitude and rates): 10.0 Hz, last 10 s ago, stale");
 }

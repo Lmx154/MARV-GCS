@@ -436,8 +436,9 @@ pub(super) fn link_row(ui: &mut egui::Ui, dev: &mut Development, cx: &ViewCtx, n
         ),
         (true, LinkStatus::Connecting) => ("Connecting the ground station…", status::YELLOW),
         (true, LinkStatus::Connected) => (
-            "The ground station is connected: the Map tab shows the drone at its GPS position. This firmware sends no \
-             attitude, so the attitude panel on the left stays empty.",
+            "The ground station is connected: the Map tab shows the drone at its GPS position. An image that sends the \
+             estimator messages fills the attitude panel on the left and the Controls Lab tab; an older image sends no \
+             attitude and the panel stays empty.",
             status::GREEN,
         ),
         (true, LinkStatus::Lost) => (

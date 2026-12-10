@@ -127,6 +127,56 @@ fn attitude_values_are_shown_in_degrees() {
     });
 }
 
+fn with_quaternion(state: &mut VehicleState, flags: &str, seen: f64) {
+    let half = 20.0_f64.to_radians() / 2.0;
+    put(
+        state,
+        31,
+        "ATTITUDE_QUATERNION",
+        vec![
+            number("q1", half.cos()),
+            number("q2", half.sin()),
+            number("q3", 0.0),
+            number("q4", 0.0),
+        ],
+        seen,
+    );
+    put(
+        state,
+        230,
+        "ESTIMATOR_STATUS",
+        vec![Field {
+            name: "flags".into(),
+            value: FieldValue::Text(flags.into()),
+        }],
+        seen,
+    );
+}
+
+#[test]
+fn a_quaternion_without_heading_fills_roll_and_pitch_and_leaves_heading_empty() {
+    let mut state = connected();
+    with_quaternion(&mut state, "", 9.9);
+    draw(&state, secs(10), |h| {
+        h.get_by_label("Roll 20.0°");
+        h.get_by_label("Pitch 0.0°");
+        h.get_by_label("Heading --");
+        assert!(h.query_by_label("no attitude from the vehicle").is_none());
+    });
+}
+
+#[test]
+fn a_quaternion_with_heading_shows_it_and_a_stale_one_shows_nothing() {
+    let mut state = connected();
+    with_quaternion(&mut state, "ESTIMATOR_ATTITUDE", 9.9);
+    draw(&state, secs(10), |h| {
+        h.get_by_label("Heading 0°");
+    });
+    draw(&state, secs(20), |h| {
+        h.get_by_label("no attitude from the vehicle");
+    });
+}
+
 #[test]
 fn the_text_lines_start_below_the_drawing() {
     let mut state = connected();
