@@ -107,7 +107,7 @@ pub fn result_line(
 /// The laptop's local time of day, HH:MM:SS, at `unix_secs` seconds after the Unix epoch.
 pub fn local_clock(unix_secs: u64) -> String {
     let t = libc::time_t::try_from(unix_secs).unwrap_or(0);
-    // SAFETY: `tm` is plain data that `localtime_r` fills in; it is read only when `localtime_r` returned non-null.
+    // SAFETY: MARV-S-004
     let tm = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&t, &mut tm).is_null() {

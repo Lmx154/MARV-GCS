@@ -16,7 +16,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use gcs_mavlink::services::missions::MissionStatus;
-use gcs_mavlink::{Access, Command, LinkStatus, Session, SessionConfig};
+use gcs_mavlink::{Access, Command, LinkStatus, Session, SessionConfig, VehicleState};
 use gcs_sim::{SimConfig, SimVehicle};
 use gcs_transport::Endpoint;
 use marv_gcs::missions::{Store, Waypoint};
@@ -126,38 +126,52 @@ struct Window {
     harness: Harness<'static>,
     store: Store,
     forwarded: Rc<RefCell<Vec<String>>>,
+    session: Rc<Session>,
+    input: Rc<RefCell<(VehicleState, Duration)>>,
+    started: Instant,
 }
 
 impl Window {
     fn open(session: &Rc<Session>, store: &Store) -> Window {
-        let session = Rc::clone(session);
-        let forwarded: Rc<RefCell<Vec<String>>> = Rc::default();
         let started = Instant::now();
+        let input = Rc::new(RefCell::new((session.state().clone(), started.elapsed())));
+        let forwarded: Rc<RefCell<Vec<String>>> = Rc::default();
         let mut view = views::map_with_store(Some(store.clone()));
         let f = forwarded.clone();
-        let mut harness = Harness::builder()
+        let frame = Rc::clone(&input);
+        let to = Rc::clone(session);
+        let harness = Harness::builder()
             .with_size(egui::vec2(1500.0, 1300.0))
             .build_ui(move |ui| {
-                let state = session.state().clone();
+                let (state, now) = &*frame.borrow();
                 let mut commands: Vec<Command> = Vec::new();
                 let mut cx = ViewCtx {
-                    state: &state,
+                    state,
                     commands: &mut commands,
-                    now: Some(started.elapsed()),
+                    now: Some(*now),
                     access: Access::Configure,
                 };
                 view.ui(ui, &mut cx);
                 for command in commands {
                     f.borrow_mut().push(format!("{command:?}"));
-                    session.send(command);
+                    to.send(command);
                 }
             });
-        harness.run();
-        Window {
+        let mut window = Window {
             harness,
             store: store.clone(),
             forwarded,
-        }
+            session: Rc::clone(session),
+            input,
+            started,
+        };
+        window.run();
+        window
+    }
+
+    fn run(&mut self) {
+        *self.input.borrow_mut() = (self.session.state().clone(), self.started.elapsed());
+        self.harness.run();
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -180,7 +194,7 @@ impl Window {
 
     fn click(&mut self, label: &str) {
         self.harness.get_by_label(label).click();
-        self.harness.run();
+        self.run();
     }
 
     /// A button that asks first: the press, then Confirm.
@@ -194,7 +208,7 @@ impl Window {
     fn wait_for(&mut self, text: &str, seconds: f64) {
         let deadline = Instant::now() + Duration::from_secs_f64(seconds);
         loop {
-            self.harness.run();
+            self.run();
             if self.shows(text) {
                 return;
             }
@@ -290,11 +304,11 @@ fn upload_read_edit_and_clear_of_the_contracts_example() {
 
     // Edit one point (the altitude of the second): it differs, and the file follows the edit only.
     window.harness.get_by_label("altitude of point 2").click();
-    window.harness.run();
+    window.run();
     window.harness.event(egui::Event::Text("20".to_string()));
-    window.harness.run();
+    window.run();
     window.harness.key_press(egui::Key::Enter);
-    window.harness.run();
+    window.run();
     let (edited, height) = store.load("mission").unwrap();
     assert_eq!(height, Some(30.0), "the edit saves the return height too");
     assert_eq!(edited.len(), 3);

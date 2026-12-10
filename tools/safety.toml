@@ -1,0 +1,11 @@
+[MARV-S-001]
+claim = "`kill` takes two integers and touches no memory; `pid` is a process this child started, checked by its start time just before, so no unrelated process is signalled."
+
+[MARV-S-002]
+claim = "`kill` takes two integers and touches no memory; `-pid` is the process group the child leads (spawned with `process_group(0)`), so only the child and what it started are signalled."
+
+[MARV-S-003]
+claim = "`kill` with signal 0 takes two integers, touches no memory and sends nothing: it only asks whether the process exists."
+
+[MARV-S-004]
+claim = "`tm` is plain data that `localtime_r` fills in; it is read only when `localtime_r` returned non-null."

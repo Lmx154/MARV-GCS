@@ -694,10 +694,10 @@ impl View for MapView {
                 }
                 waypoints.interact_and_draw(ui, response, projector, on_vehicle.as_deref());
                 overlay_status(ui, response.rect, status);
-                if let (Some((text, at)), Some(now)) = (notice, cx_now) {
-                    if now.saturating_sub(*at) < Duration::from_secs(NOTICE_SECS) {
-                        overlay_notice(ui, response.rect, text);
-                    }
+                if let (Some((text, at)), Some(now)) = (notice, cx_now)
+                    && now.saturating_sub(*at) < Duration::from_secs(NOTICE_SECS)
+                {
+                    overlay_notice(ui, response.rect, text);
                 }
                 let attribution = overlay_attribution(ui, response.rect, layer.credit());
                 overlay_compass(ui, response.rect, attribution);

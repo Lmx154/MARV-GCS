@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use gcs_transport::{Endpoint, Link, READ_TIMEOUT, open};
 
-/// A free local port: bind port 0, read it back, release it.
 fn free_addr() -> SocketAddr {
     let s = UdpSocket::bind("127.0.0.1:0").unwrap();
     s.local_addr().unwrap()

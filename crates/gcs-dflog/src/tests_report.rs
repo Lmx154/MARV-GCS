@@ -1650,7 +1650,7 @@ fn a_vehicle_that_really_rotates_is_explained_by_the_gyro() {
     ));
     let f = g.runs[0].figures.as_ref().expect("figures");
     let last = RUN_END - BIN;
-    for a in 0..2 {
+    for (a, rate_a) in rate.iter().enumerate() {
         let shift = mean_over(last, RUN_END, |t| rot(t, a));
         let s = f.max_shift[a].as_ref().unwrap();
         near_deg(s.value, shift);
@@ -1659,7 +1659,7 @@ fn a_vehicle_that_really_rotates_is_explained_by_the_gyro() {
         near_deg(f.gyro_end[a], end);
         let u = f.max_unexplained[a].as_ref().unwrap();
         // Like with like: the bin mean of the integral is that of the estimate, to within a sample of rotation.
-        let one_sample = rate[a].abs().to_degrees() * STEP as f64 / 1e6;
+        let one_sample = rate_a.abs().to_degrees() * STEP as f64 / 1e6;
         assert!(u.value.abs() < one_sample, "{} vs {one_sample}", u.value);
         // The accelerometer agrees with the estimate within the tilt of a mean.
         let acc = f.max_accel_shift[a].as_ref().unwrap();

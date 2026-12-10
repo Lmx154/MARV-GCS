@@ -388,7 +388,10 @@ struct Vehicle {
     no_return_item: bool,
 }
 
-#[allow(deprecated)] // the frame 6 of the contract is `MAV_FRAME_GLOBAL_RELATIVE_ALT_INT`
+#[allow(
+    deprecated,
+    reason = "the frame 6 of the contract is `MAV_FRAME_GLOBAL_RELATIVE_ALT_INT`"
+)]
 impl Vehicle {
     /// A vehicle that holds `list` and the return height `RET_Z`.
     fn holding(list: Vec<MissionPoint>) -> Self {

@@ -35,7 +35,8 @@ is never saved: a restart brings back the saved one.";
 const TRANSMITTER_ABOUT: &str = "Turn your ELRS transmitter on. Arm with its arm switch; its mode switch picks Angle, \
 Altitude or Position. To fly a mission from the GCS, connect the GCS over the radio link (the board accepts mission \
 Start only from the radio), then upload and start it from the Map tab as in real life.";
-pub const SAME_IMAGE: &str = "Both use the same HIL image; the simulator restarts the board when you switch.";
+pub const SAME_IMAGE: &str =
+    "Both use the same HIL image; the simulator restarts the board when you switch.";
 const WIND_NOTE: &str = "The wind model is simple (a drag of 0.2 N for each m/s): it shows how the drone holds against \
 a push, not how it would do in real wind.";
 const LINK_HELP: &str = "Updates per second: how many motor commands the board sends the simulator each second. About \
@@ -268,7 +269,9 @@ fn board(
                 .flash
                 .started_at
                 .zip(dev.flash.took)
-                .is_some_and(|(at, took)| now.saturating_duration_since(at + took) < RESTART_AFTER_FLASH);
+                .is_some_and(|(at, took)| {
+                    now.saturating_duration_since(at + took) < RESTART_AFTER_FLASH
+                });
         ui.horizontal_wrapped(|ui| {
             let (text, colour) = if restarting {
                 (
@@ -337,7 +340,9 @@ fn board(
         if dev.flash.result != FlashResult::Idle {
             egui::CollapsingHeader::new("Flash details")
                 .id_salt("development_flash_details")
-                .show(ui, |ui| log_area(ui, "development_flash_log", &dev.flash.log));
+                .show(ui, |ui| {
+                    log_area(ui, "development_flash_log", &dev.flash.log)
+                });
         }
         ui.separator();
         link_row(ui, dev, cx, now);
@@ -618,8 +623,7 @@ fn vehicle(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState) {
 }
 
 fn wind_dial(ui: &mut egui::Ui, from_deg: &mut f64, speed: f64) {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(DIAL, DIAL), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(DIAL, DIAL), Sense::click_and_drag());
     if (response.dragged() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
@@ -630,7 +634,8 @@ fn wind_dial(ui: &mut egui::Ui, from_deg: &mut f64, speed: f64) {
                 .round();
         }
     }
-    let response = response.on_hover_text("Wind direction: click or drag where the wind comes from");
+    let response =
+        response.on_hover_text("Wind direction: click or drag where the wind comes from");
     let painter = ui.painter_at(rect.expand(2.0));
     let centre = rect.center();
     let radius = DIAL / 2.0 - 12.0;
@@ -663,9 +668,8 @@ fn wind_dial(ui: &mut egui::Ui, from_deg: &mut f64, speed: f64) {
         colour,
         egui::Stroke::NONE,
     ));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Image, true, "Wind direction dial")
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Wind direction dial"));
 }
 
 fn gazebo(ui: &mut egui::Ui, dev: &mut Development) {
@@ -820,7 +824,10 @@ fn fly(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState, now: Inst
             readout(ui, &status);
         }
         hover(ui, dev, state);
-        if fly_run && !running && let Some(summary) = dev.hil.state.summary.clone() {
+        if fly_run
+            && !running
+            && let Some(summary) = dev.hil.state.summary.clone()
+        {
             ui.add_space(theme::GAP);
             ui.label(theme::title_text("How the last flight went"));
             summary_table(ui, "development_fly_summary", &summary);
@@ -828,7 +835,9 @@ fn fly(ui: &mut egui::Ui, dev: &mut Development, state: &VehicleState, now: Inst
         if fly_run {
             egui::CollapsingHeader::new("Simulator messages")
                 .id_salt("development_fly_log")
-                .show(ui, |ui| log_area(ui, "development_hil_log", &dev.hil.state.log));
+                .show(ui, |ui| {
+                    log_area(ui, "development_hil_log", &dev.hil.state.log)
+                });
         }
     });
 }
@@ -905,7 +914,10 @@ fn readout(ui: &mut egui::Ui, status: &Status) {
             )));
             ui.end_row();
             ui.label(theme::muted("Position"));
-            ui.label(theme::value(position_words(status.ned_m[0], status.ned_m[1])));
+            ui.label(theme::value(position_words(
+                status.ned_m[0],
+                status.ned_m[1],
+            )));
             ui.end_row();
             ui.label(theme::muted("Motors"));
             ui.label(theme::value(if status.armed_looking {
@@ -1042,7 +1054,9 @@ fn tests(ui: &mut egui::Ui, dev: &mut Development, now: Instant) {
                         "about {:.0} s",
                         info.seconds + RESTART_S
                     )))
-                    .on_hover_text("The script's own length plus the board restart and settling time");
+                    .on_hover_text(
+                        "The script's own length plus the board restart and settling time",
+                    );
                     if running_test.as_deref() == Some(info.name.as_str()) {
                         if ui.button(format!("Stop {}", info.title)).clicked() {
                             dev.stop_hil();
@@ -1068,12 +1082,7 @@ fn tests(ui: &mut egui::Ui, dev: &mut Development, now: Instant) {
         if dev.hil.running() {
             let (text, colour) = match dev.hil.state.phase {
                 Phase::Ready => (format!("{title} is flying…"), status::GREEN),
-                phase => phase_line(
-                    phase,
-                    dev.hil.state.settle_left(now),
-                    Control::Sticks,
-                    None,
-                ),
+                phase => phase_line(phase, dev.hil.state.settle_left(now), Control::Sticks, None),
             };
             state_line(ui, colour, &text);
             if let Some(status) = dev.hil.state.status.clone() {
@@ -1093,6 +1102,8 @@ fn tests(ui: &mut egui::Ui, dev: &mut Development, now: Instant) {
         }
         egui::CollapsingHeader::new("Test messages")
             .id_salt("development_test_log")
-            .show(ui, |ui| log_area(ui, "development_test_log_area", &dev.hil.state.log));
+            .show(ui, |ui| {
+                log_area(ui, "development_test_log_area", &dev.hil.state.log)
+            });
     });
 }

@@ -27,7 +27,10 @@ pub struct Frame {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)] // `Known(Message)` is the specified shape of the public API
+#[allow(
+    clippy::large_enum_variant,
+    reason = "`Known(Message)` is the specified shape of the public API"
+)]
 pub enum Body {
     /// Id in the dialect, checksum good, decoded.
     Known(Message),
@@ -55,7 +58,10 @@ pub struct Deframer {
     peak: usize,
 }
 
-#[allow(clippy::large_enum_variant)] // short-lived return value, never stored
+#[allow(
+    clippy::large_enum_variant,
+    reason = "short-lived return value, never stored"
+)]
 enum Step {
     /// Not enough bytes yet to decide about the candidate at the start of the buffer.
     Wait,

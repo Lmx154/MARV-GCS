@@ -43,7 +43,13 @@ fn tasks() -> Vec<Task> {
     };
     entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        })
         .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
         .filter_map(|text| parse_stat(&text))
         .collect()
@@ -199,7 +205,11 @@ impl Proc {
     fn scan(&mut self) {
         let all = tasks();
         for task in descendants(&all, self.child.id()) {
-            if !self.known.iter().any(|known| known.pid == task.pid && known.start == task.start) {
+            if !self
+                .known
+                .iter()
+                .any(|known| known.pid == task.pid && known.start == task.start)
+            {
                 self.known.push(task);
             }
         }
@@ -281,8 +291,7 @@ fn signal_pid(pid: u32, signal: i32) {
     if let Ok(pid) = i32::try_from(pid)
         && pid > 1
     {
-        // SAFETY: `kill` takes two integers and touches no memory; `pid` is a process this child started, checked
-        // by its start time just before, so no unrelated process is signalled.
+        // SAFETY: MARV-S-001
         unsafe {
             libc::kill(pid, signal);
         }
@@ -293,8 +302,7 @@ fn signal_group(pid: u32, signal: i32) {
     if let Ok(pid) = i32::try_from(pid)
         && pid > 1
     {
-        // SAFETY: `kill` takes two integers and touches no memory; `-pid` is the process group the child leads
-        // (spawned with `process_group(0)`), so only the child and what it started are signalled.
+        // SAFETY: MARV-S-002
         unsafe {
             libc::kill(-pid, signal);
         }
@@ -512,7 +520,7 @@ mod tests {
         drop(proc);
         let deadline = Instant::now() + Duration::from_secs(5);
         let gone = loop {
-            // SAFETY: signal 0 only asks whether the process exists.
+            // SAFETY: MARV-S-003
             let alive = unsafe { libc::kill(pid, 0) } == 0
                 && std::fs::read_to_string(format!("/proc/{pid}/stat"))
                     .is_ok_and(|s| !s.contains(") Z "));
@@ -539,10 +547,34 @@ mod tests {
         );
         assert_eq!(parse_stat("garbage"), None);
         let all = [
-            Task { pid: 10, parent: 1, group: 10, start: 0, name: "sh".to_string() },
-            Task { pid: 11, parent: 10, group: 10, start: 0, name: "ruby".to_string() },
-            Task { pid: 12, parent: 11, group: 12, start: 0, name: "server".to_string() },
-            Task { pid: 13, parent: 1, group: 13, start: 0, name: "other".to_string() },
+            Task {
+                pid: 10,
+                parent: 1,
+                group: 10,
+                start: 0,
+                name: "sh".to_string(),
+            },
+            Task {
+                pid: 11,
+                parent: 10,
+                group: 10,
+                start: 0,
+                name: "ruby".to_string(),
+            },
+            Task {
+                pid: 12,
+                parent: 11,
+                group: 12,
+                start: 0,
+                name: "server".to_string(),
+            },
+            Task {
+                pid: 13,
+                parent: 1,
+                group: 13,
+                start: 0,
+                name: "other".to_string(),
+            },
         ];
         let pids: Vec<u32> = descendants(&all, 10).iter().map(|t| t.pid).collect();
         assert_eq!(pids, [11, 12]);
@@ -550,16 +582,18 @@ mod tests {
 
     #[test]
     fn a_grandchild_in_a_group_of_its_own_is_ended_with_the_child() {
-        let Ok(mut proc) = Proc::spawn(
-            &sh("setsid sh -c 'sleep 33' & echo $!; sleep 30"),
-            &wake(),
-        ) else {
+        let Ok(mut proc) = Proc::spawn(&sh("setsid sh -c 'sleep 33' & echo $!; sleep 30"), &wake())
+        else {
             panic!("sh starts");
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut pid = None;
         while pid.is_none() && Instant::now() < deadline {
-            pid = proc.poll().lines.first().and_then(|l| l.parse::<i32>().ok());
+            pid = proc
+                .poll()
+                .lines
+                .first()
+                .and_then(|l| l.parse::<i32>().ok());
             thread::sleep(Duration::from_millis(5));
         }
         let Some(pid) = pid else {

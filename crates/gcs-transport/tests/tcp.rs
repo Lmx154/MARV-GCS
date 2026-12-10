@@ -124,7 +124,6 @@ fn reader_and_writer_work_from_two_threads() {
     let echo = {
         let mut peer2 = peer.try_clone().unwrap();
         thread::spawn(move || {
-            // Peer sends 1000 bytes while the link is writing 1000 bytes.
             let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
             peer2.write_all(&data).unwrap();
         })

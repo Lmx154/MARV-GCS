@@ -495,7 +495,10 @@ mod tests {
         let Some(learned) = hover_notice("HOVREF 9.7 N (lvl 642) learned") else {
             panic!("a notice");
         };
-        assert!(learned.contains("hovering takes 9.7 N (the weight of 0.989 kg)"), "{learned}");
+        assert!(
+            learned.contains("hovering takes 9.7 N (the weight of 0.989 kg)"),
+            "{learned}"
+        );
         assert!(
             hover_notice("HOVREF not saved: refused; in force until reboot")
                 .is_some_and(|t| t.contains("used until the board restarts"))

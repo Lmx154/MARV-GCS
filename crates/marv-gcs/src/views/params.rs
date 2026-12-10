@@ -530,7 +530,10 @@ fn counts(shown: usize, total: usize, searching: bool) -> String {
 
 /// One top-level section. While searching, the ids differ from the ones of the user's own state, and
 /// a section or group with a match is held open, so that clearing the search brings back the user's.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the section's view state is passed as separate borrows"
+)]
 fn scope_section(
     ui: &mut egui::Ui,
     table: &ParamTable,

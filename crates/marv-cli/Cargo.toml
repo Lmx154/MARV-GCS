@@ -20,3 +20,8 @@ serde_json.workspace = true
 [dev-dependencies]
 gcs-sim.workspace = true
 
+[package.metadata.marv]
+forbidden-deps = ["eframe", "egui", "winit", "wgpu", "glow"]
+
+[lints]
+workspace = true

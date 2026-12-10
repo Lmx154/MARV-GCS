@@ -8,7 +8,7 @@ macro_rules! settings {
     ($( $id:ident, $name:literal, $flag:literal, $unit:literal, $default:expr, $lo:expr, $hi:expr, $kind:ident, $source:literal; )*) => {
         /// The index of a setting in [`Settings`].
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        #[allow(clippy::enum_variant_names)]
+        #[allow(clippy::enum_variant_names, reason = "the variants are the settings' own names, generated from the table")]
         pub enum Id { $( $id, )* }
 
         /// What a setting is: a number, a whole number, or a power of two (a Welch segment length).

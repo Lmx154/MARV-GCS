@@ -256,7 +256,7 @@ fn a_tile_that_is_not_an_image_is_discarded_so_it_is_fetched_again() {
 
 /// Needs a network: `cargo test -p marv-gcs -- --ignored live`.
 #[test]
-#[ignore]
+#[ignore = "needs a network"]
 fn live_the_real_servers_answer_over_https_and_the_tiles_decode() {
     let dir = folder("live");
     let f = Fetcher::new(

@@ -55,7 +55,10 @@ fn run(vehicle: &mut SimVehicle, from_ms: u64, to_ms: u64) -> Vec<u8> {
 #[test]
 fn angle_rows_of_the_worked_example_table() {
     // (MIN, TRIM, MAX, REV, DZ), then (pwm, output).
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the rows of the worked example table, written as they are printed"
+    )]
     let rows: &[((i32, i32, i32, bool, i32), &[(u16, i16)])] = &[
         (
             (1100, 1500, 1900, false, 0),
@@ -126,7 +129,10 @@ fn angle_rows_of_the_worked_example_table() {
 #[test]
 fn throttle_rows_of_the_worked_example_table() {
     // (MIN, MAX, REV, DZ), then (pwm, output).
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the rows of the worked example table, written as they are printed"
+    )]
     let rows: &[((i32, i32, bool, i32), &[(u16, i16)])] = &[
         (
             (1100, 1900, false, 0),

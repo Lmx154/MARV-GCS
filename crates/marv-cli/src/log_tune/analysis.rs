@@ -887,7 +887,10 @@ fn hf_of(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the per-axis inputs of one analysis pass, passed as separate borrows"
+)]
 fn terms_of(
     steps: &Steps,
     chunks: &[Chunk],

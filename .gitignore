@@ -1,3 +1,7 @@
 target/
 /logs/
 *.tlog
+
+*.md
+!/README.md
+!/CLAUDE.md

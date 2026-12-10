@@ -2,11 +2,8 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::str::FromStr;
 
-/// Baud rate used when a serial endpoint string does not give one.
 pub const DEFAULT_BAUD: u32 = 115_200;
 
-/// Where to connect. Text form: `tcp:127.0.0.1:5760`, `serial:/dev/ttyACM0:115200`,
-/// `serial:COM3` (baud defaults to 115200), `udp:0.0.0.0:14550` (the local address to listen on).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Endpoint {
     Serial { path: String, baud: u32 },
@@ -14,7 +11,6 @@ pub enum Endpoint {
     Udp { bind: SocketAddr },
 }
 
-/// A string that is not a valid [`Endpoint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseEndpointError(String);
 

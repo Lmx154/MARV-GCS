@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 
@@ -159,10 +159,10 @@ fn serve(tiles_answer: &'static str) -> String {
     base
 }
 
-fn fetcher(base: &str, dir: &PathBuf) -> Fetcher {
+fn fetcher(base: &str, dir: &Path) -> Fetcher {
     let base = base.to_string();
     Fetcher::with(
-        Some(dir.clone()),
+        Some(dir.to_path_buf()),
         Arc::new(AtomicBool::new(false)),
         reqwest::blocking::Client::builder()
             .no_proxy()

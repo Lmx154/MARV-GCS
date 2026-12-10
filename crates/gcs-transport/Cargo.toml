@@ -8,3 +8,11 @@ publish.workspace = true
 
 [dependencies]
 serialport.workspace = true
+
+[package.metadata.marv]
+comment-free = true
+unit-names = true
+forbidden-deps = ["mavlink", "gcs-mavlink", "eframe", "egui", "winit", "wgpu", "glow"]
+
+[lints]
+workspace = true

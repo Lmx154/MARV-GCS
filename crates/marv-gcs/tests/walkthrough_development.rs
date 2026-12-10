@@ -93,7 +93,10 @@ fn until(
     loop {
         h.step();
         if done(h) {
-            println!("WALKTHROUGH {what} after {:.1} s", start.elapsed().as_secs_f64());
+            println!(
+                "WALKTHROUGH {what} after {:.1} s",
+                start.elapsed().as_secs_f64()
+            );
             return;
         }
         if start.elapsed() > limit {
@@ -140,32 +143,48 @@ fn a_person_flies_the_simulated_drone_from_the_development_tab() {
     frames_for(&mut h, Duration::from_secs(2));
     shot(&mut h, "00-open");
 
-    until(&mut h, "the HIL image is detected", Duration::from_secs(10), |h| {
-        has(h, "The board runs the HIL image")
-    });
+    until(
+        &mut h,
+        "the HIL image is detected",
+        Duration::from_secs(10),
+        |h| has(h, "The board runs the HIL image"),
+    );
     shot(&mut h, "01-board-hil");
 
     click(&mut h, "Flash HIL image");
     frames_for(&mut h, Duration::from_secs(12));
     shot(&mut h, "02-flash-progress");
     until(&mut h, "the flash is done", Duration::from_secs(240), |h| {
-        !has(h, "Building the firmware") && !has(h, "Checking the build") &&
-        (has(h, "Done in") || has(h, "The flash failed") || has(h, "Not flashed"))
+        !has(h, "Building the firmware")
+            && !has(h, "Checking the build")
+            && (has(h, "Done in") || has(h, "The flash failed") || has(h, "Not flashed"))
     });
     shot(&mut h, "03-flash-done");
     print_labels(&h, "Not flashed");
-    assert!(has(&h, "the board now runs the HIL image"), "the flash ended well");
-    until(&mut h, "the board is back with the HIL image", Duration::from_secs(40), |h| {
-        has(h, "The board runs the HIL image")
-    });
+    assert!(
+        has(&h, "the board now runs the HIL image"),
+        "the flash ended well"
+    );
+    until(
+        &mut h,
+        "the board is back with the HIL image",
+        Duration::from_secs(40),
+        |h| has(h, "The board runs the HIL image"),
+    );
 
     click(&mut h, "Connect the GCS to the board");
-    until(&mut h, "the GCS is connected", Duration::from_secs(20), |h| {
-        has(h, "The ground station is connected")
-    });
-    until(&mut h, "the hover reference is read", Duration::from_secs(90), |h| {
-        has(h, "N: the thrust that holds")
-    });
+    until(
+        &mut h,
+        "the GCS is connected",
+        Duration::from_secs(20),
+        |h| has(h, "The ground station is connected"),
+    );
+    until(
+        &mut h,
+        "the hover reference is read",
+        Duration::from_secs(90),
+        |h| has(h, "N: the thrust that holds"),
+    );
     shot(&mut h, "04-connected");
 
     h.get_by_role_and_label(Role::SpinButton, "Extra payload")
@@ -188,9 +207,12 @@ fn a_person_flies_the_simulated_drone_from_the_development_tab() {
     until(&mut h, "ready", Duration::from_secs(40), |h| {
         has(h, "Ready, waiting for your transmitter")
     });
-    until(&mut h, "the GCS is back after the restart", Duration::from_secs(30), |h| {
-        has(h, "The ground station is connected")
-    });
+    until(
+        &mut h,
+        "the GCS is back after the restart",
+        Duration::from_secs(30),
+        |h| has(h, "The ground station is connected"),
+    );
     frames_for(&mut h, Duration::from_secs(3));
     print_labels(&h, "In the simulator now");
     print_labels(&h, "m above the start");
@@ -220,9 +242,12 @@ fn a_person_flies_the_simulated_drone_from_the_development_tab() {
     until(&mut h, "the hop flies", Duration::from_secs(60), |h| {
         has(h, "Hop is flying")
     });
-    until(&mut h, "the hop is in the air", Duration::from_secs(30), |h| {
-        altitude(h).is_some_and(|a| a > 2.0)
-    });
+    until(
+        &mut h,
+        "the hop is in the air",
+        Duration::from_secs(30),
+        |h| altitude(h).is_some_and(|a| a > 2.0),
+    );
     print_labels(&h, "m above the start");
     shot(&mut h, "12-hop-flying-heavy");
     h.get_by_role_and_label(Role::SpinButton, "Extra payload")

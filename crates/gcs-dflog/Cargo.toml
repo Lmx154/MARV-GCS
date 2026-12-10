@@ -7,3 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+
+[package.metadata.marv]
+forbidden-deps = ["eframe", "egui", "winit", "wgpu", "glow"]
+
+[lints]
+workspace = true

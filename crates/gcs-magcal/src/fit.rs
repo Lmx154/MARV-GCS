@@ -182,7 +182,7 @@ fn steps<const N: usize>(
 }
 
 /// `lm_sphere_fit_iteration`, lm_fit.cpp:44-174.
-#[allow(clippy::needless_range_loop)] // index loops as in the C++
+#[allow(clippy::needless_range_loop, reason = "index loops as in the C++")]
 fn sphere_iteration(samples: &[Vec3], params: &mut Params, result: &mut Iteration) {
     let n = samples.len() as f64;
     let mut jtj = [[0.0f64; 4]; 4];
@@ -241,7 +241,7 @@ fn sphere_iteration(samples: &[Vec3], params: &mut Params, result: &mut Iteratio
 }
 
 /// `lm_ellipsoid_fit_iteration`, lm_fit.cpp:176-312.
-#[allow(clippy::needless_range_loop)] // index loops as in the C++
+#[allow(clippy::needless_range_loop, reason = "index loops as in the C++")]
 fn ellipsoid_iteration(samples: &[Vec3], params: &mut Params, result: &mut Iteration) {
     let n = samples.len() as f64;
     let mut jtj = [[0.0f64; 9]; 9];

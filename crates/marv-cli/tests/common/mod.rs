@@ -1,5 +1,8 @@
 //! A simulated vehicle on a real TCP socket, and the CLI run against it. Every wait is bounded.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test binaries, each using a part of it"
+)]
 
 use std::io::Write;
 use std::net::TcpListener;

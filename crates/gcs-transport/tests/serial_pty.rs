@@ -1,5 +1,3 @@
-//! Serial tests against a pty pair made by socat. A missing socat is a failure, not a skip.
-
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -66,7 +64,6 @@ fn pty_pair() -> (Socat, String, String) {
     (s, a, b)
 }
 
-/// Link on one pty, a plain file on the other (read by a thread, chunks arrive on the channel).
 fn setup() -> (Socat, Link, File, Receiver<Vec<u8>>) {
     let (socat, a, b) = pty_pair();
     let link = open(&Endpoint::Serial {

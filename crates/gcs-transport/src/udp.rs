@@ -1,25 +1,3 @@
-//! The UDP link: a socket bound to a local address, a peer learned from what arrives.
-//!
-//! Endpoint text: `udp:ADDR:PORT`, the LOCAL address to listen on (`udp:0.0.0.0:14550`). The radio
-//! (for instance the WiFi backpack of an ExpressLRS transmitter) sends to that port.
-//!
-//! - **Peer.** It is the source address of the most recent datagram received, empty ones included.
-//!   Before any datagram has arrived there is no peer: a `write` succeeds and the bytes are
-//!   discarded. After that every `write` call is sent to the peer as one datagram. There is no
-//!   authentication: whoever sent last is the peer.
-//! - **Reader.** It presents a byte stream. A datagram larger than the caller's buffer is kept
-//!   and returned over the next reads, in order, nothing lost (the receive buffer takes the largest
-//!   possible datagram, 65 535 bytes). An empty datagram is skipped, never `Ok(0)`.
-//! - **Errors.** Reads: `Interrupted` is retried; `WouldBlock` and `TimedOut` (the socket timeout
-//!   expired) give `TimedOut`; `ConnectionRefused`, `ConnectionReset`, `NetworkUnreachable`,
-//!   `HostUnreachable` and `NetworkDown` (a peer that went away, or a WiFi network that dropped)
-//!   are "nothing yet": they are retried until [`READ_TIMEOUT`] has passed, then `TimedOut`; every
-//!   other error is returned and means the link is down. Writes: `Interrupted` is retried; those
-//!   same five kinds count as success (the bytes are discarded, as UDP allows); every other error
-//!   is returned and means the link is down. A radio that is switched off and on again leaves the link usable with no
-//!   reconnect.
-//! - **Halves.** The socket is cloned for the writer; the peer is shared through a mutex.
-
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use crate::{Endpoint, Link, OpenError, READ_TIMEOUT};
 
-/// Room for the largest datagram UDP can carry.
 const MAX_DATAGRAM: usize = 65_535;
 
 type Peer = Arc<Mutex<Option<SocketAddr>>>;
@@ -36,7 +13,6 @@ fn lock(peer: &Peer) -> MutexGuard<'_, Option<SocketAddr>> {
     peer.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A peer that went away or a network that is down: not a reason to drop the link.
 fn is_gone(kind: io::ErrorKind) -> bool {
     matches!(
         kind,
@@ -72,7 +48,6 @@ struct UdpReader {
     socket: UdpSocket,
     peer: Peer,
     buf: Vec<u8>,
-    /// The bytes of the last datagram that were not returned yet are `buf[start..end]`.
     start: usize,
     end: usize,
 }

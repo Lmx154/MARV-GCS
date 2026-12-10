@@ -1,5 +1,8 @@
 //! Shared synthetic-data helpers for the procedure tests (not a test file itself).
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test binaries, each using a part of it"
+)]
 
 use gcs_magcal::Vec3;
 

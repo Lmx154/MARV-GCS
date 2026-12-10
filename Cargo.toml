@@ -29,7 +29,6 @@ gcs-dflog = { path = "crates/gcs-dflog" }
 mavlink = { version = "=0.21.0", default-features = false, features = ["std", "serde", "dialect-common", "mav2-message-extensions"] }
 marv-dialect = { git = "https://github.com/Lmx154/marv-dialect.git", rev = "af6baa107046219dee49cd88c81f9809c134e761", features = ["std", "serde"] }
 serialport = "4.10.1"
-serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
@@ -42,6 +41,11 @@ walkers = { version = "0.65.0", features = ["mvt"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "blocking", "system-proxy"] }
 # The desktop's own file picker through the XDG desktop portal (D-Bus, libdbus loaded at run time): no GTK.
 rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "deny"
+disallowed_methods = "deny"
+disallowed_macros = "deny"
 
 [profile.dev]
 # Line tables only: backtraces keep file and line, and linking the many test binaries (each with the Map tab's

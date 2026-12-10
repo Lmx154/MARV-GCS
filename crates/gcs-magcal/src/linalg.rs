@@ -30,7 +30,10 @@ pub fn norm(a: Vec3) -> f64 {
 }
 
 /// True when the symmetric matrix `m` is positive definite (a Cholesky factorisation succeeds).
-#[allow(clippy::needless_range_loop)] // index loops are the plain form of the factorisation
+#[allow(
+    clippy::needless_range_loop,
+    reason = "index loops are the plain form of the factorisation"
+)]
 pub fn is_positive_definite(m: &Mat3) -> bool {
     let mut l = [[0.0f64; 3]; 3];
     for i in 0..3 {
@@ -54,7 +57,10 @@ pub fn is_positive_definite(m: &Mat3) -> bool {
 
 /// The inverse of an N x N matrix by Gauss-Jordan elimination with partial pivoting; `None` when it is singular
 /// (a zero or non-finite pivot) or the result is not finite.
-#[allow(clippy::needless_range_loop)] // index loops are the plain form of the elimination
+#[allow(
+    clippy::needless_range_loop,
+    reason = "index loops are the plain form of the elimination"
+)]
 pub fn invert<const N: usize>(m: &[[f64; N]; N]) -> Option<[[f64; N]; N]> {
     let mut a = *m;
     let mut inv = [[0.0f64; N]; N];
@@ -102,7 +108,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::needless_range_loop)]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "index loops check the product element by element"
+    )]
     fn inverse_times_matrix_is_identity() {
         let m = [
             [4.0, 1.0, 0.5, 0.0],

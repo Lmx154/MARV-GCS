@@ -452,15 +452,21 @@ pub fn describe_script(name: &str, text: &str) -> ScriptInfo {
         .filter(|line| !line.is_empty());
     let about = match stem {
         "hop" => "Takes off to about 3 m, holds there, then lands and disarms.".to_string(),
-        "demo" => "Takes off and flies a pattern: forward, sideways, a turn and back, then lands.".to_string(),
+        "demo" => "Takes off and flies a pattern: forward, sideways, a turn and back, then lands."
+            .to_string(),
         "benchmark" => {
-            "Three hops in a row; its result tells how well the board and the USB link keep up.".to_string()
+            "Three hops in a row; its result tells how well the board and the USB link keep up."
+                .to_string()
         }
         _ => comment.unwrap_or_else(|| format!("Transmitter commands from {name}.")),
     };
     let mut title = stem.replace(['-', '_'], " ");
     if let Some(first) = title.get(..1) {
-        title = format!("{}{}", first.to_uppercase(), title.get(1..).unwrap_or_default());
+        title = format!(
+            "{}{}",
+            first.to_uppercase(),
+            title.get(1..).unwrap_or_default()
+        );
     }
     ScriptInfo {
         name: name.to_string(),
@@ -717,7 +723,8 @@ pub enum Phase {
 }
 
 const CONSOLE_WORDS: [&str; 12] = [
-    "arm", "disarm", "mode", "mission", "thr", "stick", "center", "payload", "thrust", "wind", "status", "mute",
+    "arm", "disarm", "mode", "mission", "thr", "stick", "center", "payload", "thrust", "wind",
+    "status", "mute",
 ];
 
 fn echoed(rest: &str) -> bool {

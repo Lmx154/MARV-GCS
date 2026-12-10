@@ -286,7 +286,12 @@ fn the_presets_set_the_total_mass_from_the_card_and_keep_the_wind() {
     let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
     assert_eq!(
         names,
-        ["Stock", "Light 992 g", "Heavy rig 1518 g", "Props worn 0.85"]
+        [
+            "Stock",
+            "Light 992 g",
+            "Heavy rig 1518 g",
+            "Props worn 0.85"
+        ]
     );
     PRESETS[2].apply(&mut env, Some(0.914));
     assert!((env.payload_kg - 0.604).abs() < 1e-9);
@@ -412,8 +417,16 @@ fn the_scripts_are_the_text_files_of_the_hil_folder_in_order() {
 #[test]
 fn the_scripts_are_described_and_timed_and_the_card_mass_is_read() {
     let dir = Dir::new();
-    dir.file("sim/hil/hop.txt", "center\nsleep 2\narm\nsleep 3.5\nquit\n", false);
-    dir.file("sim/hil/spin_up.txt", "# Spins the motors up and down.\nsleep 1\n", false);
+    dir.file(
+        "sim/hil/hop.txt",
+        "center\nsleep 2\narm\nsleep 3.5\nquit\n",
+        false,
+    );
+    dir.file(
+        "sim/hil/spin_up.txt",
+        "# Spins the motors up and down.\nsleep 1\n",
+        false,
+    );
     dir.file("sim/hil/plain.txt", "arm\nsleep x\n", false);
     dir.file(
         "sim/marv-card/marv.toml",
@@ -808,7 +821,8 @@ fn a_scripted_run_passes_the_script_and_a_user_run_passes_rc_none_and_sends_noth
     poll_until(&mut development, |d| !d.hil.running());
     let log: Vec<&String> = development.hil.state.log.iter().collect();
     assert!(
-        log.iter().any(|l| l.starts_with("hil: args --rc none --payload-kg")),
+        log.iter()
+            .any(|l| l.starts_with("hil: args --rc none --payload-kg")),
         "{log:?}"
     );
     assert!(
@@ -905,7 +919,10 @@ fn the_flash_progress_grows_with_time_and_waits_below_full_until_done() {
     assert!((half - 0.5).abs() < 0.01, "{half}");
     assert_eq!(flash.progress(t0 + Duration::from_secs(600)), 0.95);
     flash.took = Some(Duration::from_secs(30));
-    assert_eq!(flash.elapsed(t0 + Duration::from_secs(600)), Duration::from_secs(30));
+    assert_eq!(
+        flash.elapsed(t0 + Duration::from_secs(600)),
+        Duration::from_secs(30)
+    );
 }
 
 #[test]
@@ -978,7 +995,10 @@ fn a_test_asked_for_while_flying_ends_the_flight_and_then_runs() {
         development.switch_to(Run::Test("nope.txt".to_string())),
         Err("there is no test nope.txt in the hil folder".to_string())
     );
-    assert_eq!(development.switch_to(Run::Test("hop.txt".to_string())), Ok(()));
+    assert_eq!(
+        development.switch_to(Run::Test("hop.txt".to_string())),
+        Ok(())
+    );
     assert_eq!(development.queued, Some(Run::Test("hop.txt".to_string())));
     poll_until(&mut development, |d| {
         d.hil.running_test() == Some("hop.txt")

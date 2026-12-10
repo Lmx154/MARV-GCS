@@ -457,7 +457,10 @@ fn summary(
 }
 
 /// True when this box's Spin button was clicked.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the box's messages and ages are passed as separate borrows"
+)]
 fn motor_box(
     ui: &mut egui::Ui,
     store: &MessageStore,

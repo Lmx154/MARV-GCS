@@ -1,0 +1,3 @@
+watched = ["rust-toolchain.toml", "tools/safety.toml", "tools/units.toml", "tools/review.toml"]
+root_package = "marv-gcs-workspace"
+package_parent = "crates"

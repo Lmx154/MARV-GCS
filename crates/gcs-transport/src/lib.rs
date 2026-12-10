@@ -1,15 +1,3 @@
-//! Byte transports for the ground station.
-//!
-//! Layer rule: this crate moves bytes and nothing else. It must never depend on `mavlink` or on
-//! `gcs-mavlink`. The MAVLink layer sits on top of it and takes any `Read` / `Write` pair.
-//!
-//! Contract of every [`Link`] reader:
-//! - `read` returns as soon as at least one byte is available;
-//! - with no data for [`READ_TIMEOUT`] it returns an error of kind `TimedOut` (never `WouldBlock`)
-//!   and loses no bytes;
-//! - `Ok(0)` or any other error means the link is down for good;
-//! - the two halves may be used from two threads at once; dropping both closes the link.
-
 mod endpoint;
 mod serial;
 mod tcp;
@@ -21,16 +9,13 @@ use std::time::Duration;
 pub use endpoint::{DEFAULT_BAUD, Endpoint, ParseEndpointError};
 pub use serial::{PortInfo, UsbInfo, list_serial_ports};
 
-/// How long a `read` waits for data before it returns a `TimedOut` error.
 pub const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// An open byte link: the two halves can be moved to different threads.
 pub struct Link {
     pub reader: Box<dyn io::Read + Send>,
     pub writer: Box<dyn io::Write + Send>,
 }
 
-/// Why an endpoint could not be opened.
 #[derive(Debug)]
 pub struct OpenError {
     endpoint: String,
@@ -48,7 +33,6 @@ impl OpenError {
         }
     }
 
-    /// The endpoint that failed, in its `Display` form.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
@@ -66,7 +50,6 @@ impl std::error::Error for OpenError {
     }
 }
 
-/// Open the endpoint and return its reader and writer halves.
 pub fn open(endpoint: &Endpoint) -> Result<Link, OpenError> {
     match endpoint {
         Endpoint::Serial { path, baud } => serial::open(endpoint, path, *baud),
@@ -75,8 +58,6 @@ pub fn open(endpoint: &Endpoint) -> Result<Link, OpenError> {
     }
 }
 
-/// Wraps a reader so that it follows the contract: `WouldBlock` becomes `TimedOut` and an
-/// interrupted system call is retried.
 pub(crate) struct Reader<R>(pub(crate) R);
 
 impl<R: io::Read> io::Read for Reader<R> {

@@ -189,7 +189,8 @@ fn an_hdop_that_is_not_available_prints_n_a() {
     );
     assert_eq!(ran.code, 0, "{}", ran.err);
     assert!(ran.out.contains("hdop n/a"), "{}", ran.out);
-    assert!(!ran.out.contains("327"), "{}", ran.out);
+    let without_path = ran.out.replace(&dir.0.display().to_string(), "");
+    assert!(!without_path.contains("327"), "{}", ran.out);
 }
 
 #[test]

@@ -30,3 +30,6 @@ libc = "0.2"
 gcs-sim.workspace = true
 egui_kittest = { workspace = true, features = ["wgpu"] }
 serialport.workspace = true
+
+[lints]
+workspace = true

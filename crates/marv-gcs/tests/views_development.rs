@@ -49,12 +49,19 @@ fn the_page_is_six_steps_in_order_with_their_controls() {
         h.get_by_label(title);
     }
     h.get_by_label_contains("so no motor can spin");
-    h.get_by_label("Both use the same HIL image; the simulator restarts the board when you switch.");
+    h.get_by_label(
+        "Both use the same HIL image; the simulator restarts the board when you switch.",
+    );
     h.get_by_label("Flash HIL image");
     h.get_by_label("Restore flight image");
     h.get_by_label("Connect the GCS to the board");
     h.get_by_label("The ground station is not connected to the board.");
-    for preset in ["Stock", "Light 992 g", "Heavy rig 1518 g", "Props worn 0.85"] {
+    for preset in [
+        "Stock",
+        "Light 992 g",
+        "Heavy rig 1518 g",
+        "Props worn 0.85",
+    ] {
         h.get_by_label(preset);
     }
     h.get_by_role_and_label(Role::SpinButton, "Extra payload");
@@ -66,7 +73,9 @@ fn the_page_is_six_steps_in_order_with_their_controls() {
     h.get_by_label_contains("The wind model is simple");
     h.get_by_label("Show in Gazebo (MARV world)");
     h.get_by_label_contains("Gazebo is closed. The button opens the MARV world");
-    h.get_by_label_contains("Arm with its arm switch; its mode switch picks Angle, Altitude or Position");
+    h.get_by_label_contains(
+        "Arm with its arm switch; its mode switch picks Angle, Altitude or Position",
+    );
     h.get_by_label_contains("the board accepts mission Start only from the radio");
     h.get_by_label("Start simulation");
     h.get_by_label("Not running. Start it once step 2 shows the HIL image.");
@@ -80,7 +89,13 @@ fn the_page_is_six_steps_in_order_with_their_controls() {
 fn there_are_no_on_screen_sticks() {
     let mut h = harness();
     h.run();
-    for name in ["Arm", "Disarm", "Center", "On-screen sticks (no radio needed)", "My ELRS transmitter"] {
+    for name in [
+        "Arm",
+        "Disarm",
+        "Center",
+        "On-screen sticks (no radio needed)",
+        "My ELRS transmitter",
+    ] {
         assert!(h.query_by_label(name).is_none(), "{name} is gone");
     }
     assert!(h.query_all_by_label("Throttle").next().is_none());
@@ -93,7 +108,9 @@ fn a_preset_selects_itself_and_the_flight_image_needs_a_second_click() {
     h.run();
     h.get_by_label("Props worn 0.85").click();
     h.run();
-    let on = |h: &Harness, name: &str| h.get_by_label(name).accesskit_node().toggled() == Some(Toggled::True);
+    let on = |h: &Harness, name: &str| {
+        h.get_by_label(name).accesskit_node().toggled() == Some(Toggled::True)
+    };
     assert!(on(&h, "Props worn 0.85"));
     assert!(!on(&h, "Stock"));
     if !h
