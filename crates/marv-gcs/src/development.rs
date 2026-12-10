@@ -4,11 +4,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+mod controller;
 mod estimator;
 pub mod live;
 mod parse;
 mod process;
 
+pub use controller::{
+    CONTROLLERS, Controller, FALLBACK_TEXT, LAB_WITH_ESTIMATOR, build_features, combination_error,
+    feature_string,
+};
 pub use estimator::{
     Availability, ESTIMATORS, Estimator, Identity, Verdict, feature_text, parse_identity, verdict,
 };
@@ -872,6 +877,7 @@ pub struct Flash {
     pub result: FlashResult,
     pub hil_image: bool,
     pub estimator: &'static str,
+    pub controller: &'static str,
     pub built: bool,
     pub failure: Option<String>,
     pub started_at: Option<Instant>,
@@ -890,6 +896,7 @@ impl Default for Flash {
             result: FlashResult::Idle,
             hil_image: true,
             estimator: ESTIMATORS[0].name,
+            controller: CONTROLLERS[0].name,
             built: false,
             failure: None,
             started_at: None,
@@ -1076,12 +1083,13 @@ impl Development {
     }
 
     pub fn start_flash(&mut self, hil_image: bool) -> Result<(), String> {
-        self.start_flash_with(&ESTIMATORS[0], hil_image)
+        self.start_flash_with(&ESTIMATORS[0], &CONTROLLERS[0], hil_image)
     }
 
     pub fn start_flash_with(
         &mut self,
         estimator: &Estimator,
+        controller: &Controller,
         hil_image: bool,
     ) -> Result<(), String> {
         if !estimator.available() {
@@ -1092,6 +1100,18 @@ impl Development {
                 "{} is a lab estimator and lab estimators are HIL only: build a lab est-* feature with hil",
                 estimator.name
             ));
+        }
+        if !controller.available() {
+            return Err(format!("{} is not in the firmware yet", controller.name));
+        }
+        if controller.hil_only && !hil_image {
+            return Err(format!(
+                "{} is a lab controller and lab controllers are HIL only: build a lab ctl-* feature with hil",
+                controller.name
+            ));
+        }
+        if let Some(refusal) = combination_error(estimator, controller) {
+            return Err(refusal);
         }
         if self.busy() {
             return Err("wait for the flash or stop the simulation first".to_string());
@@ -1108,12 +1128,13 @@ impl Development {
             ));
         }
         self.flash.slot.start(
-            &flash_spec(&firmware, &estimator.features(hil_image)),
+            &flash_spec(&firmware, &build_features(estimator, controller, hil_image)),
             &self.wake,
         )?;
         self.flash.log.clear();
         self.flash.hil_image = hil_image;
         self.flash.estimator = estimator.name;
+        self.flash.controller = controller.name;
         self.flash.result = FlashResult::Running;
         self.flash.built = false;
         self.flash.failure = None;

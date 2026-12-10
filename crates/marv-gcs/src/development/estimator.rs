@@ -82,10 +82,10 @@ pub const ESTIMATORS: [Estimator; 8] = [
         name: "EKF2",
         feature: Some("est-ekf2"),
         sensors: "IMU, barometer",
-        provides: "",
+        provides: "attitude (tilt), rates, height and vertical speed; no heading, horizontal velocity or position",
         modes: "Angle, Altitude",
-        notes: "EKF1 plus the barometer",
-        availability: Availability::Coming,
+        notes: "EKF1 plus a barometer vertical channel, from the Controls Lab. Altitude is valid; heading, horizontal velocity and position never are, so the Position switch position flies Altitude. Missions and return to launch are refused.",
+        availability: Availability::Available,
         hil_only: true,
     },
     Estimator {
@@ -147,20 +147,31 @@ pub enum Verdict {
     Reported,
     Matches,
     Mismatch { expected: String, found: String },
+    ControllerMismatch { expected: String, found: String },
 }
 
-pub fn verdict(flashed: Option<&str>, connected: bool, identity: Option<&Identity>) -> Verdict {
+pub fn verdict(
+    flashed: Option<(&str, &str)>,
+    connected: bool,
+    identity: Option<&Identity>,
+) -> Verdict {
     if !connected {
         return Verdict::NotConnected;
     }
     match (flashed, identity) {
         (_, None) => Verdict::Unknown,
         (None, Some(_)) => Verdict::Reported,
-        (Some(expected), Some(found)) if found.estimator == expected => Verdict::Matches,
-        (Some(expected), Some(found)) => Verdict::Mismatch {
+        (Some((expected, _)), Some(found)) if found.estimator != expected => Verdict::Mismatch {
             expected: expected.to_string(),
             found: found.estimator.clone(),
         },
+        (Some((_, expected)), Some(found)) if found.controller != expected => {
+            Verdict::ControllerMismatch {
+                expected: expected.to_string(),
+                found: found.controller.clone(),
+            }
+        }
+        (Some(_), Some(_)) => Verdict::Matches,
     }
 }
 
@@ -187,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_data_with_the_default_first_and_five_available() {
+    fn the_list_is_data_with_the_default_first_and_six_available() {
         assert_eq!(ESTIMATORS[0].name, "ESKF3");
         assert_eq!(ESTIMATORS[0].feature, None);
         let available: Vec<&str> = ESTIMATORS
@@ -195,7 +206,10 @@ mod tests {
             .filter(|e| e.available())
             .map(|e| e.name)
             .collect();
-        assert_eq!(available, ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1"]);
+        assert_eq!(
+            available,
+            ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1", "EKF2"]
+        );
         let mut features: Vec<&str> = ESTIMATORS.iter().filter_map(|e| e.feature).collect();
         features.sort_unstable();
         features.dedup();
@@ -246,16 +260,27 @@ mod tests {
             controller: "CascadedPid".to_string(),
         };
         assert_eq!(
-            verdict(Some("Mahony"), false, Some(&found("Mahony"))),
+            verdict(
+                Some(("Mahony", "CascadedPid")),
+                false,
+                Some(&found("Mahony"))
+            ),
             Verdict::NotConnected
         );
-        assert_eq!(verdict(Some("Mahony"), true, None), Verdict::Unknown);
         assert_eq!(
-            verdict(Some("Mahony"), true, Some(&found("Mahony"))),
+            verdict(Some(("Mahony", "CascadedPid")), true, None),
+            Verdict::Unknown
+        );
+        assert_eq!(
+            verdict(
+                Some(("Mahony", "CascadedPid")),
+                true,
+                Some(&found("Mahony"))
+            ),
             Verdict::Matches
         );
         assert_eq!(
-            verdict(Some("Mahony"), true, Some(&found("ESKF3"))),
+            verdict(Some(("Mahony", "CascadedPid")), true, Some(&found("ESKF3"))),
             Verdict::Mismatch {
                 expected: "Mahony".to_string(),
                 found: "ESKF3".to_string()
@@ -264,6 +289,28 @@ mod tests {
         assert_eq!(
             verdict(None, true, Some(&found("ESKF3"))),
             Verdict::Reported
+        );
+        let lqr = Identity {
+            estimator: "ESKF3".to_string(),
+            controller: "LQR".to_string(),
+        };
+        assert_eq!(
+            verdict(Some(("ESKF3", "CascadedPid")), true, Some(&lqr)),
+            Verdict::ControllerMismatch {
+                expected: "CascadedPid".to_string(),
+                found: "LQR".to_string()
+            }
+        );
+        assert_eq!(
+            verdict(Some(("ESKF3", "LQR")), true, Some(&lqr)),
+            Verdict::Matches
+        );
+        assert_eq!(
+            verdict(Some(("Mahony", "LQR")), true, Some(&lqr)),
+            Verdict::Mismatch {
+                expected: "Mahony".to_string(),
+                found: "ESKF3".to_string()
+            }
         );
     }
 }

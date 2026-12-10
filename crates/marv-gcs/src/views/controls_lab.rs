@@ -11,8 +11,9 @@ use super::hud;
 use super::{View, ViewCtx};
 use crate::development::live;
 use crate::development::{
-    Availability, Development, ESTIMATORS, Estimator, FlashResult, Identity, Image, Verdict,
-    feature_text, parse_identity, verdict,
+    Availability, CONTROLLERS, Controller, Development, ESTIMATORS, Estimator, FALLBACK_TEXT,
+    FlashResult, Identity, Image, LAB_WITH_ESTIMATOR, Verdict, build_features, feature_text,
+    parse_identity, verdict,
 };
 use crate::{status, theme};
 
@@ -21,8 +22,8 @@ sensor readings into the attitude, velocity and position the controllers act on.
 when its firmware is built: pick one below, flash it, and the board reports which one it really runs. To fly a \
 flashed HIL image in the simulator, go on to the Development tab.";
 pub const IDENTITY_UNKNOWN: &str = "unknown (image predates the identity line)";
-pub const CONTROLLER_ROW: &str =
-    "CascadedPid (the only controller today); controller choice comes after the estimators";
+pub const FALLBACK_LINE: &str = "The lab controller's safety fallback has latched: the board flies the PID torque until it \
+is reset. (LQR torque refused: PID torque until reset)";
 const HIL_ONLY_REASON: &str = "lab estimators fly in HIL only; flying the real vehicle needs it promoted into the locked flight code";
 const IDENTITY_HELP: &str = "The board sends one text line when it starts: \"estimator <name>, controller <name>\". The \
 ground station keeps the newest one since the link opened. An image built before the line existed sends none. The line \
@@ -49,8 +50,10 @@ pub struct ControlsLab {
     opened: Instant,
     confirm: Confirm,
     selected: usize,
+    selected_controller: usize,
     hil: bool,
     texts_seen: u64,
+    fallback: bool,
     identity: Option<Identity>,
     flash_seen: Option<Instant>,
 }
@@ -62,8 +65,10 @@ impl ControlsLab {
             opened: Instant::now(),
             confirm: Confirm::default(),
             selected: 0,
+            selected_controller: 0,
             hil: true,
             texts_seen: 0,
+            fallback: false,
             identity: None,
             flash_seen: None,
         }
@@ -82,6 +87,15 @@ impl ControlsLab {
             .take(fresh)
             .find_map(|entry| parse_identity(&entry.text));
         self.texts_seen = texts.total;
+        if texts
+            .entries
+            .iter()
+            .rev()
+            .take(fresh)
+            .any(|entry| entry.text.contains(FALLBACK_TEXT))
+        {
+            self.fallback = true;
+        }
         if found.is_some() {
             self.identity = found;
         }
@@ -96,6 +110,7 @@ impl View for ControlsLab {
     fn session_changed(&mut self) {
         self.texts_seen = 0;
         self.identity = None;
+        self.fallback = false;
     }
 
     fn update(&mut self, state: &VehicleState, _now: Option<Duration>) {
@@ -103,6 +118,7 @@ impl View for ControlsLab {
         if started != self.flash_seen {
             self.flash_seen = started;
             self.identity = None;
+            self.fallback = false;
         }
         self.read_identity(state);
     }
@@ -115,13 +131,18 @@ impl View for ControlsLab {
         let dev = &mut *guard;
         intro(ui, dev);
         ui.add_space(theme::GAP_MEAS);
-        estimators(ui, &mut self.selected);
+        let lab = CONTROLLERS[self.selected_controller.min(CONTROLLERS.len() - 1)].lab();
+        if lab {
+            self.selected = 0;
+        }
+        estimators(ui, &mut self.selected, lab);
         ui.add_space(theme::GAP_MEAS);
         let chosen = ESTIMATORS[self.selected.min(ESTIMATORS.len() - 1)];
+        let chosen_controller = CONTROLLERS[self.selected_controller.min(CONTROLLERS.len() - 1)];
         flash(
             ui,
             dev,
-            &chosen,
+            (&chosen, &chosen_controller),
             &mut self.hil,
             &mut self.confirm,
             clock,
@@ -132,7 +153,15 @@ impl View for ControlsLab {
         ui.add_space(theme::GAP_MEAS);
         live(ui, cx, self.identity.as_ref());
         ui.add_space(theme::GAP_MEAS);
-        controller(ui, self.identity.as_ref());
+        controller(
+            ui,
+            &mut self.selected_controller,
+            ESTIMATORS[self.selected.min(ESTIMATORS.len() - 1)]
+                .feature
+                .is_some(),
+            self.identity.as_ref(),
+            self.fallback,
+        );
     }
 }
 
@@ -153,7 +182,7 @@ pub fn availability_text(availability: Availability) -> (&'static str, egui::Col
     }
 }
 
-fn estimators(ui: &mut egui::Ui, selected: &mut usize) {
+fn estimators(ui: &mut egui::Ui, selected: &mut usize, lab_controller: bool) {
     theme::section(ui, "2 · Estimators", |ui| {
         ui.label(
             "Choose the estimator to flash. The ones marked Coming are not in the firmware yet.",
@@ -162,7 +191,13 @@ fn estimators(ui: &mut egui::Ui, selected: &mut usize) {
             ui.separator();
             ui.horizontal(|ui| {
                 let button = RadioButton::new(*selected == index, estimator.name);
-                if ui.add_enabled(estimator.available(), button).clicked() {
+                let allowed =
+                    estimator.available() && (!lab_controller || estimator.feature.is_none());
+                let mut response = ui.add_enabled(allowed, button);
+                if estimator.available() && lab_controller && estimator.feature.is_some() {
+                    response = response.on_disabled_hover_text(LAB_WITH_ESTIMATOR);
+                }
+                if response.clicked() {
                     *selected = index;
                 }
                 let (text, colour) = availability_text(estimator.availability);
@@ -210,9 +245,15 @@ fn image_text(image: Image) -> (&'static str, egui::Color32) {
     }
 }
 
-fn flash_reason(dev: &Development, estimator: &Estimator) -> Option<&'static str> {
+fn flash_reason(
+    dev: &Development,
+    estimator: &Estimator,
+    controller: &Controller,
+) -> Option<&'static str> {
     if !estimator.available() {
         Some("this estimator is not in the firmware yet")
+    } else if !controller.available() {
+        Some("this controller is not in the firmware yet")
     } else if dev.flash.working() {
         Some("a flash is running")
     } else if dev.hil.running() {
@@ -225,25 +266,26 @@ fn flash_reason(dev: &Development, estimator: &Estimator) -> Option<&'static str
 fn flash(
     ui: &mut egui::Ui,
     dev: &mut Development,
-    estimator: &Estimator,
+    (estimator, controller): (&Estimator, &Controller),
     hil: &mut bool,
     confirm: &mut Confirm,
     clock: Option<Duration>,
     now: Instant,
 ) {
     theme::section(ui, "3 · Flash an image", |ui| {
-        if estimator.hil_only {
+        let lab = estimator.hil_only || controller.hil_only;
+        if lab {
             *hil = true;
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Image");
             ui.radio_value(hil, true, "HIL image (motors compiled out)");
-            ui.add_enabled_ui(!estimator.hil_only, |ui| {
+            ui.add_enabled_ui(!lab, |ui| {
                 ui.radio_value(hil, false, "Normal flight image")
                     .on_disabled_hover_text(HIL_ONLY_REASON);
             });
         });
-        let features = estimator.features(*hil);
+        let features = build_features(estimator, controller, *hil);
         ui.horizontal_wrapped(|ui| {
             let text = if features.is_empty() {
                 "none (the default flight image)".to_string()
@@ -262,9 +304,13 @@ fn flash(
                  when you flash it.",
             );
         }
-        let reason = flash_reason(dev, estimator);
+        let reason = flash_reason(dev, estimator, controller);
         let kind = if *hil { "HIL image" } else { "normal image" };
-        let label = format!("Flash {} ({kind})", estimator.name);
+        let label = if controller.feature.is_some() {
+            format!("Flash {} with {} ({kind})", estimator.name, controller.name)
+        } else {
+            format!("Flash {} ({kind})", estimator.name)
+        };
         ui.horizontal(|ui| {
             let go = if *hil {
                 primary(ui, &label, reason)
@@ -272,7 +318,7 @@ fn flash(
                 confirm.button(ui, clock, &label, reason)
             };
             if go {
-                dev.notice = dev.start_flash_with(estimator, *hil).err();
+                dev.notice = dev.start_flash_with(estimator, controller, *hil).err();
             }
             if dev.flash.working() && ui.button("Cancel flash").clicked() {
                 dev.stop_flash();
@@ -336,6 +382,13 @@ pub fn verdict_line(verdict: &Verdict, identity: Option<&Identity>) -> (String, 
             format!("{} This is what you flashed.", identity_text(identity)),
             status::GREEN,
         ),
+        Verdict::ControllerMismatch { expected, found } => (
+            format!(
+                "WARNING: you flashed controller {expected} but the board reports controller {found}. The board is \
+                 not running what you asked for: flash again and check the Flash details."
+            ),
+            status::RED,
+        ),
         Verdict::Mismatch { expected, found } => (
             format!(
                 "WARNING: you flashed {expected} but the board reports {found}. The board is not running what you \
@@ -364,7 +417,8 @@ fn running(
 ) {
     theme::section(ui, "4 · What the board runs", |ui| {
         let connected = cx.now.is_some() && cx.state.link.status == LinkStatus::Connected;
-        let flashed = (dev.flash.result == FlashResult::Flashed).then_some(dev.flash.estimator);
+        let flashed = (dev.flash.result == FlashResult::Flashed)
+            .then_some((dev.flash.estimator, dev.flash.controller));
         let outcome = verdict(flashed, connected, identity);
         let (text, colour) = verdict_line(&outcome, identity);
         ui.horizontal_wrapped(|ui| {
@@ -666,13 +720,53 @@ fn live(ui: &mut egui::Ui, cx: &ViewCtx, identity: Option<&Identity>) {
     });
 }
 
-fn controller(ui: &mut egui::Ui, identity: Option<&Identity>) {
+fn controller(
+    ui: &mut egui::Ui,
+    selected: &mut usize,
+    other_estimator: bool,
+    identity: Option<&Identity>,
+    fallback: bool,
+) {
     theme::section(ui, "6 · Controller", |ui| {
-        ui.label(CONTROLLER_ROW);
+        ui.label(
+            "Choose the controller to flash. Lab controllers replace only the attitude and rate loops; the thrust, \
+             altitude and position loops stay CascadedPid's, and a bad torque falls back to the PID. The ones \
+             marked Coming are not in the firmware yet.",
+        );
+        for (index, controller) in CONTROLLERS.iter().enumerate() {
+            ui.separator();
+            ui.horizontal(|ui| {
+                let button = RadioButton::new(*selected == index, controller.name);
+                let blocked = controller.lab() && other_estimator;
+                let mut response = ui.add_enabled(controller.available() && !blocked, button);
+                if controller.available() && blocked {
+                    response = response.on_disabled_hover_text(LAB_WITH_ESTIMATOR);
+                }
+                if response.clicked() {
+                    *selected = index;
+                }
+                let (text, colour) = availability_text(controller.availability);
+                theme::status_dot(ui, colour);
+                ui.colored_label(colour, text);
+                if controller.hil_only {
+                    ui.colored_label(status::YELLOW, "Lab · HIL only");
+                }
+            });
+            for (title, text) in [("Kind", controller.kind), ("Note", controller.notes)] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::muted(format!("{title}:")));
+                    ui.label(text);
+                });
+            }
+        }
+        ui.separator();
         if let Some(identity) = identity {
             ui.label(
                 RichText::new(format!("The board reports: {}", identity.controller)).monospace(),
             );
+        }
+        if fallback {
+            ui.colored_label(status::RED, FALLBACK_LINE);
         }
     });
 }
@@ -699,6 +793,18 @@ mod tests {
         assert_eq!(colour, status::RED);
         assert!(
             text.starts_with("WARNING: you flashed Mahony but the board reports ESKF3."),
+            "{text}"
+        );
+        let controller_mismatch = Verdict::ControllerMismatch {
+            expected: "CascadedPid".to_string(),
+            found: "LQR".to_string(),
+        };
+        let (text, colour) = verdict_line(&controller_mismatch, Some(&found));
+        assert_eq!(colour, status::RED);
+        assert!(
+            text.starts_with(
+                "WARNING: you flashed controller CascadedPid but the board reports controller LQR."
+            ),
             "{text}"
         );
         let (text, colour) = verdict_line(&Verdict::Matches, Some(&found));

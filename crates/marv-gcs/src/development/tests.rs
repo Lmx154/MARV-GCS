@@ -182,8 +182,13 @@ fn the_flash_command_carries_the_estimator_feature_and_a_coming_one_is_refused()
     let coming = ESTIMATORS[5];
     assert!(
         development
-            .start_flash_with(&coming, true)
+            .start_flash_with(&coming, &CONTROLLERS[0], true)
             .is_err_and(|e| e.contains("MahonyBaro"))
+    );
+    assert!(
+        development
+            .start_flash_with(&ESTIMATORS[0], &CONTROLLERS[2], true)
+            .is_err_and(|e| e.contains("LQI"))
     );
     assert_eq!(development.flash.result, FlashResult::Idle);
 }
@@ -200,8 +205,34 @@ fn a_lab_estimator_is_refused_without_hil_and_names_the_rule() {
     let mut development = Development::new(None, Some("/home/u".into()), wake());
     assert!(
         development
-            .start_flash_with(&ekf1, false)
+            .start_flash_with(&ekf1, &CONTROLLERS[0], false)
             .is_err_and(|e| e.contains("EKF1") && e.contains("HIL only"))
+    );
+    assert_eq!(development.flash.result, FlashResult::Idle);
+}
+
+#[test]
+fn a_lab_controller_carries_its_feature_and_is_refused_without_hil_or_with_another_estimator() {
+    let lqr = CONTROLLERS[1];
+    assert_eq!(lqr.name, "LQR");
+    let spec = flash_spec(
+        Path::new("/fw"),
+        &build_features(&ESTIMATORS[0], &lqr, true),
+    );
+    assert_eq!(
+        spec.env,
+        vec![("FEATURES".to_string(), "hil,ctl-lqr".to_string())]
+    );
+    let mut development = Development::new(None, Some("/home/u".into()), wake());
+    assert!(
+        development
+            .start_flash_with(&ESTIMATORS[0], &lqr, false)
+            .is_err_and(|e| e.contains("LQR") && e.contains("HIL only"))
+    );
+    assert!(
+        development
+            .start_flash_with(&ESTIMATORS[1], &lqr, true)
+            .is_err_and(|e| e.contains("ESKF3 estimator only"))
     );
     assert_eq!(development.flash.result, FlashResult::Idle);
 }

@@ -71,14 +71,17 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
     ] {
         h.get_by_role_and_label(Role::RadioButton, name);
     }
-    for name in ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1"] {
-        assert!(
-            !h.get_by_role_and_label(Role::RadioButton, name)
-                .accesskit_node()
-                .is_disabled()
-        );
+    for name in [
+        "CascadedPid",
+        "LQR",
+        "LQI",
+        "Geometric SO(3)",
+        "LADRC",
+        "INDI",
+    ] {
+        h.get_by_role_and_label(Role::RadioButton, name);
     }
-    for name in ["MahonyBaro", "EKF2", "UKF2"] {
+    for name in ["LQI", "Geometric SO(3)", "LADRC", "INDI"] {
         assert!(
             h.get_by_role_and_label(Role::RadioButton, name)
                 .accesskit_node()
@@ -86,18 +89,39 @@ fn the_page_is_six_sections_with_every_estimator_and_the_controller_row() {
             "{name} is coming, not selectable"
         );
     }
-    assert_eq!(h.query_all_by_label("Coming").count(), 3);
-    assert_eq!(h.query_all_by_label("Available").count(), 5);
-    assert_eq!(h.query_all_by_label("Lab · HIL only").count(), 3);
+    for name in ["CascadedPid", "LQR"] {
+        assert!(
+            !h.get_by_role_and_label(Role::RadioButton, name)
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+    for name in ["ESKF3", "Mahony", "ESKF1", "ESKF2", "EKF1", "EKF2"] {
+        assert!(
+            !h.get_by_role_and_label(Role::RadioButton, name)
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+    for name in ["MahonyBaro", "UKF2"] {
+        assert!(
+            h.get_by_role_and_label(Role::RadioButton, name)
+                .accesskit_node()
+                .is_disabled(),
+            "{name} is coming, not selectable"
+        );
+    }
+    assert_eq!(h.query_all_by_label("Coming").count(), 6);
+    assert_eq!(h.query_all_by_label("Available").count(), 8);
+    assert_eq!(h.query_all_by_label("Lab · HIL only").count(), 8);
+    h.get_by_label("cascaded PID (rate+attitude+altitude+position)");
+    h.get_by_label("LQR attitude+rate (lab)");
     h.get_by_label("IMU, barometer, compass, GNSS");
     h.get_by_label("IMU only");
     assert_eq!(h.query_all_by_label("Angle only").count(), 3);
     assert_eq!(h.query_all_by_label_contains("descend blind").count(), 3);
     h.get_by_label("Build features: hil");
     h.get_by_label("Flash ESKF3 (HIL image)");
-    h.get_by_label(
-        "CascadedPid (the only controller today); controller choice comes after the estimators",
-    );
     h.get_by_label("Connect the ground station to the board to read which estimator it runs.");
     h.get_by_label("Not connected: nothing to show. Connect the ground station in step 4.");
 }
@@ -136,6 +160,77 @@ fn a_lab_estimator_snaps_to_hil_and_disables_the_normal_image() {
         h.get_by_label("Normal flight image")
             .accesskit_node()
             .is_disabled()
+    );
+}
+
+#[test]
+fn choosing_lqr_forces_eskf3_and_disables_the_other_estimators_and_the_reverse() {
+    let mut h = harness(VehicleState::default(), false);
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "Mahony").click();
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::RadioButton, "LQR")
+            .accesskit_node()
+            .is_disabled(),
+        "LQR is blocked with a non-default estimator"
+    );
+    h.get_by_role_and_label(Role::RadioButton, "ESKF3").click();
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "LQR").click();
+    h.run();
+    h.get_by_label("Build features: hil,ctl-lqr");
+    h.get_by_label("Flash ESKF3 with LQR (HIL image)");
+    assert!(
+        h.get_by_label("Normal flight image")
+            .accesskit_node()
+            .is_disabled()
+    );
+    for name in ["Mahony", "ESKF1", "ESKF2", "EKF1", "EKF2"] {
+        assert!(
+            h.get_by_role_and_label(Role::RadioButton, name)
+                .accesskit_node()
+                .is_disabled(),
+            "{name} is blocked with a lab controller"
+        );
+    }
+    assert!(
+        !h.get_by_role_and_label(Role::RadioButton, "ESKF3")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::RadioButton, "CascadedPid")
+        .click();
+    h.run();
+    h.get_by_label("Build features: hil");
+    assert!(
+        !h.get_by_role_and_label(Role::RadioButton, "Mahony")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn a_controller_other_than_the_one_flashed_is_not_a_match_and_the_fallback_text_is_a_red_line() {
+    let mut h = harness(connected_with(&["estimator ESKF3, controller LQR"]), true);
+    h.run();
+    h.get_by_label("The board reports: LQR");
+    assert!(
+        h.query_by_label_contains("safety fallback has latched")
+            .is_none()
+    );
+    let mut h = harness(
+        connected_with(&[
+            "estimator ESKF3, controller LQR",
+            "LQR torque refused: PID torque until reset",
+        ]),
+        true,
+    );
+    h.run();
+    assert_eq!(
+        h.query_all_by_label_contains("safety fallback has latched")
+            .count(),
+        1
     );
 }
 
