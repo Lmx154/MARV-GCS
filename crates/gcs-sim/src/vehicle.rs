@@ -62,6 +62,7 @@ pub struct SimConfig {
     pub user: Option<CalibrationUser>,
     pub refuse_params: Vec<String>,
     pub silent_after_param_sets: u32,
+    pub warn_after_writes: Option<(String, u64)>,
     pub list_differs: Vec<String>,
     pub drop_mission_rx_every: u32,
     pub drop_mission_tx_every: u32,
@@ -138,6 +139,7 @@ impl Default for SimConfig {
             user: None,
             refuse_params: Vec::new(),
             silent_after_param_sets: 0,
+            warn_after_writes: None,
             list_differs: Vec::new(),
             drop_mission_rx_every: 0,
             drop_mission_tx_every: 0,
@@ -206,6 +208,7 @@ pub struct SimVehicle {
     echoes_dropped: u32,
     held_echo: Option<(usize, u64)>,
     param_sets_received: u32,
+    warning_due_ms: Option<u64>,
     logs_out: Outbox,
     last_heartbeat_ms: Option<u64>,
     armed: bool,
@@ -288,6 +291,7 @@ impl SimVehicle {
             echoes_dropped: 0,
             held_echo: None,
             param_sets_received: 0,
+            warning_due_ms: None,
             logs_out: Outbox {
                 drops: config_drops,
                 ..Outbox::default()
@@ -372,6 +376,7 @@ impl SimVehicle {
         }
         self.emit_params(&mut out);
         self.emit_held_echo(&mut out);
+        self.emit_write_warning(now_ms, &mut out);
         self.emit_action(now_ms, &mut out);
         self.emit_logs(now_ms, &mut out);
         self.emit_due(now_ms, &mut out);
@@ -650,6 +655,15 @@ impl SimVehicle {
         self.push_frame(&message, out);
     }
 
+    fn emit_write_warning(&mut self, now_ms: u64, out: &mut Vec<u8>) {
+        if self.warning_due_ms.is_some_and(|due| now_ms >= due) {
+            self.warning_due_ms = None;
+            if let Some((text, _)) = self.config.warn_after_writes.clone() {
+                self.push_text_with(MavSeverity::MAV_SEVERITY_WARNING, &text, out);
+            }
+        }
+    }
+
     fn push_text(&mut self, text: &str, out: &mut Vec<u8>) {
         self.push_text_with(MavSeverity::MAV_SEVERITY_INFO, text, out);
     }
@@ -839,6 +853,9 @@ impl SimVehicle {
                 if refusal.is_none() {
                     for (at, value) in changes {
                         self.config.params[at].value = value;
+                    }
+                    if let Some((_, delay_ms)) = &self.config.warn_after_writes {
+                        self.warning_due_ms = Some(self.now_ms + delay_ms);
                     }
                 }
                 if self.config.silent_after_param_sets != 0

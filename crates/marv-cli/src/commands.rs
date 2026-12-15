@@ -3,13 +3,14 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use gcs_mavlink::param_file::{self, ParamEntry};
 use gcs_mavlink::services::logs::{DownloadStatus, EXIT_WAIT, ListStatus, LogList};
 use gcs_mavlink::services::messages::{FieldValue, MessageEntry, flags_text};
 use gcs_mavlink::services::missions::{
     MissionFailure, MissionPhase, MissionPoint, MissionStatus, MissionsState, result_meaning,
 };
-use gcs_mavlink::services::params::FetchStatus;
-use gcs_mavlink::services::texts::TextEntry;
+use gcs_mavlink::services::params::{FetchStatus, WriteStatus};
+use gcs_mavlink::services::texts::{Severity, TextEntry};
 use gcs_mavlink::tlog::LogSink;
 use gcs_mavlink::{
     Access, Command as SessionCommand, CommandRecord, CommandStatus, FlightCommand, LinkStatus,
@@ -25,6 +26,7 @@ use crate::waypoints;
 
 const POLL: Duration = Duration::from_millis(10);
 const REASON_GRACE: Duration = Duration::from_millis(300);
+const TEXT_WINDOW: Duration = Duration::from_secs(3);
 const LIST_DEADLINE: Duration = Duration::from_secs(30);
 const WRITE_DEADLINE: Duration = Duration::from_secs(8);
 const COMMAND_DEADLINE: Duration = Duration::from_secs(90);
@@ -118,6 +120,16 @@ fn run_command(
             format!("{} exists (--force overwrites it)", path.display()),
         ));
     }
+    let wanted = match &invocation.command {
+        Command::ParamDump { file, force: false } if file.exists() => {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!("{} exists (--force overwrites it)", file.display()),
+            ));
+        }
+        Command::ParamLoad { file, .. } => Some(read_param_file(file)?),
+        _ => None,
+    };
     wait_for_vehicle(session, invocation.timeout, echo)?;
     let duration = |default| invocation.duration.unwrap_or(default);
     match &invocation.command {
@@ -157,6 +169,27 @@ fn run_command(
         Command::ParamSet { name, value_meas } => {
             wait_for_params(session, access, echo)?;
             param_set(session, name, *value_meas, out, echo)
+        }
+        Command::ParamDump { file, .. } => {
+            wait_for_params(session, access, echo)?;
+            let state = session.state();
+            std::fs::write(file, param_file::to_text(&state.params)).map_err(|e| {
+                Fail::new(
+                    exit::FAILED,
+                    format!("cannot write {}: {e}", file.display()),
+                )
+            })?;
+            writeln!(
+                out,
+                "wrote {} parameters to {}",
+                state.params.params.len(),
+                file.display()
+            )?;
+            Ok(())
+        }
+        Command::ParamLoad { dry_run, .. } => {
+            wait_for_params(session, access, echo)?;
+            param_load(session, &wanted.unwrap_or_default(), *dry_run, out, echo)
         }
         Command::Record(path) => record(session, path, duration(DEFAULT_RECORD), out, echo),
         Command::LogsList => logs_list(session, out, echo),
@@ -606,6 +639,171 @@ fn param_set(
         )?;
     }
     result
+}
+
+fn read_param_file(file: &Path) -> Result<Vec<ParamEntry>, Fail> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| Fail::new(exit::FAILED, format!("cannot read {}: {e}", file.display())))?;
+    param_file::parse(&text)
+        .map_err(|why| Fail::new(exit::FAILED, format!("{}: {why}", file.display())))
+}
+
+fn is_armed(state: &VehicleState) -> bool {
+    state
+        .messages
+        .entry("HEARTBEAT", 0)
+        .is_some_and(|entry| match entry.number_meas("base_mode") {
+            Some(mode) => (mode as u32) & 128 != 0,
+            None => entry
+                .text("base_mode")
+                .is_some_and(|text| text.contains("SAFETY_ARMED")),
+        })
+}
+
+fn param_load(
+    session: &Session,
+    wanted: &[ParamEntry],
+    dry_run: bool,
+    out: &mut dyn Write,
+    echo: &mut Echo,
+) -> Outcome {
+    let (changes, problems, texts_from) = {
+        let state = session.state();
+        let (changes, problems) = param_file::changes(&state.params, wanted);
+        for (name, value) in &changes {
+            let vehicle = state
+                .params
+                .value(name)
+                .map_or_else(|| "?".to_string(), |v| v.to_string());
+            writeln!(out, "{name}\t{vehicle}\t{value}")?;
+        }
+        (changes, problems, state.texts.total)
+    };
+    for problem in &problems {
+        writeln!(out, "problem\t{problem}")?;
+    }
+    if !problems.is_empty() {
+        return Err(Fail::new(
+            exit::FAILED,
+            format!("{} problems in the file, nothing written", problems.len()),
+        ));
+    }
+    if dry_run {
+        writeln!(
+            out,
+            "dry run: {} differences, nothing written",
+            changes.len()
+        )?;
+        return Ok(());
+    }
+    if changes.is_empty() {
+        writeln!(out, "loaded 0 values, 0 refused, 0 unanswered")?;
+        return Ok(());
+    }
+    if is_armed(&session.state()) {
+        return Err(Fail::new(
+            exit::FAILED,
+            "the vehicle is armed, nothing written (disarm first)",
+        ));
+    }
+    for (name, value) in &changes {
+        send(
+            session,
+            SessionCommand::SetParam {
+                name: name.clone(),
+                value: *value,
+            },
+        )?;
+    }
+    let tally = |session: &Session| {
+        let state = session.state();
+        let (mut confirmed, mut refused, mut unanswered, mut waiting) = (0, 0, 0, 0);
+        for (name, value) in &changes {
+            match state.params.writes.get(name) {
+                Some(WriteStatus::Refused { .. }) => refused += 1,
+                Some(WriteStatus::Unanswered { .. }) => unanswered += 1,
+                Some(WriteStatus::Pending { .. }) => waiting += 1,
+                None if state.params.value(name) == Some(*value) => confirmed += 1,
+                None => waiting += 1,
+            }
+        }
+        (confirmed, refused, unanswered, waiting, closed(&state))
+    };
+    let deadline = WRITE_DEADLINE + Duration::from_millis(500) * changes.len() as u32;
+    let settled = wait_with(
+        deadline,
+        || {
+            let (_, _, _, waiting, closed) = tally(session);
+            if let Some(fail) = closed {
+                return Some(Err(fail));
+            }
+            (waiting == 0).then_some(Ok(()))
+        },
+        &mut || echo.pump(session),
+    );
+    if let Some(Err(fail)) = settled {
+        return Err(fail);
+    }
+    let end = Instant::now() + REASON_GRACE;
+    while Instant::now() < end && tally(session).1 > 0 {
+        echo.pump(session);
+        std::thread::sleep(POLL);
+    }
+    let end = Instant::now() + TEXT_WINDOW;
+    while Instant::now() < end {
+        echo.pump(session);
+        std::thread::sleep(POLL);
+    }
+    echo.pump(session);
+    let (confirmed, refused, mut unanswered, waiting, _) = tally(session);
+    unanswered += waiting;
+    let state = session.state();
+    for (name, value) in &changes {
+        match state.params.writes.get(name) {
+            Some(WriteStatus::Refused { in_effect, .. }) => {
+                writeln!(
+                    out,
+                    "refused\t{name}\tasked {value}, the vehicle keeps {in_effect}"
+                )?;
+            }
+            Some(_) => writeln!(out, "no answer\t{name}")?,
+            None if state.params.value(name) != Some(*value) => {
+                writeln!(out, "no answer\t{name}")?;
+            }
+            None => {}
+        }
+    }
+    let fresh = usize::try_from(state.texts.total.saturating_sub(texts_from))
+        .unwrap_or(usize::MAX)
+        .min(state.texts.entries.len());
+    let reported: Vec<String> = state
+        .texts
+        .entries
+        .iter()
+        .skip(state.texts.entries.len() - fresh)
+        .filter(|entry| entry.severity <= Severity::Warning)
+        .map(|entry| {
+            format!(
+                "{}: {}",
+                entry.severity.name(),
+                entry.text.replace(['\n', '\t'], " ")
+            )
+        })
+        .collect();
+    if confirmed > 0 {
+        writeln!(out, "not saved to flash: run param save to keep the values")?;
+    }
+    writeln!(
+        out,
+        "loaded {confirmed} values, {refused} refused, {unanswered} unanswered"
+    )?;
+    if !reported.is_empty() {
+        writeln!(out, "the vehicle reported: {}", reported.join("; "))?;
+    }
+    if refused + unanswered > 0 || !reported.is_empty() {
+        return Err(Fail::new(exit::FAILED, ""));
+    }
+    Ok(())
 }
 
 fn echo_count(state: &VehicleState) -> u64 {

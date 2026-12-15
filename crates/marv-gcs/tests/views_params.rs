@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use gcs_mavlink::services::params::{
     FetchStatus, Param, ParamTable, ParamType, ParamValue, WriteStatus,
 };
+use gcs_mavlink::services::texts::{Severity, TextEntry};
 use gcs_mavlink::{Access, Command, VehicleState};
 use marv_gcs::views::{self, View, ViewCtx};
 
@@ -632,4 +633,138 @@ fn hovering_a_known_name_shows_its_description_and_range_and_an_unknown_one_noth
     harness.run();
     assert!(harness.query_by_label_contains("Allowed:").is_none());
     assert_eq!(harness.query_all_by_label("uT").count(), 1);
+}
+
+fn text(severity: Severity, text: &str) -> TextEntry {
+    TextEntry {
+        time: Duration::ZERO,
+        severity,
+        text: text.to_string(),
+        system_id: 1,
+        component_id: 1,
+    }
+}
+
+fn push_text(state: &Rc<RefCell<VehicleState>>, severity: Severity, words: &str) {
+    let mut state = state.borrow_mut();
+    state.texts.entries.push_back(text(severity, words));
+    state.texts.total += 1;
+}
+
+#[test]
+fn a_finished_batch_shows_its_summary_and_the_warnings_until_three_seconds_after() {
+    let state = Rc::new(RefCell::new(VehicleState {
+        params: complete_table(),
+        ..VehicleState::default()
+    }));
+    push_text(&state, Severity::Warning, "an old warning");
+    let now = Rc::new(Cell::new(Duration::from_secs(10)));
+    let (shared, clock) = (state.clone(), now.clone());
+    let mut view = views::all()
+        .into_iter()
+        .find(|v| v.name() == "Parameters")
+        .expect("Parameters view is registered");
+    let mut h = Harness::builder()
+        .with_size(eframe::egui::vec2(900.0, 500.0))
+        .build_ui(move |ui| {
+            let mut commands = Vec::new();
+            let mut cx = ViewCtx {
+                state: &shared.borrow(),
+                commands: &mut commands,
+                now: Some(clock.get()),
+                access: Access::Configure,
+            };
+            view.ui(ui, &mut cx);
+        });
+    h.run();
+    open_groups(&mut h);
+    type_into(&mut h, "value of AAA_ONE", "7");
+    type_into(&mut h, "value of BBB_TWO", "8");
+    h.get_by_label("Write changes (2)").click();
+    h.run();
+    h.get_by_label("Writing: 2 waiting for the vehicle");
+
+    {
+        let mut s = state.borrow_mut();
+        s.params.params.get_mut("AAA_ONE").unwrap().raw = [7, 0, 0, 0];
+        s.params.writes.insert(
+            "BBB_TWO".into(),
+            WriteStatus::Refused {
+                value: ParamValue::U8(8),
+                in_effect: ParamValue::U8(1),
+            },
+        );
+    }
+    push_text(&state, Severity::Info, "just information");
+    push_text(
+        &state,
+        Severity::Warning,
+        "gains refused: ratio rule, set in force kept",
+    );
+    now.set(Duration::from_secs(11));
+    h.run();
+    h.get_by_label("Write finished: 1 confirmed, 1 refused, 0 no answer");
+    h.get_by_label("Vehicle WARNING: gains refused: ratio rule, set in force kept");
+    assert!(h.query_by_label("Vehicle INFO: just information").is_none());
+    assert!(
+        h.query_by_label("Vehicle WARNING: an old warning")
+            .is_none(),
+        "a text from before the first write is not the batch's"
+    );
+
+    push_text(&state, Severity::Error, "late but inside the window");
+    now.set(Duration::from_millis(13_900));
+    h.run();
+    h.get_by_label("Vehicle ERROR: late but inside the window");
+
+    now.set(Duration::from_secs(14));
+    h.run();
+    push_text(&state, Severity::Error, "after the window");
+    h.run();
+    h.get_by_label("Write finished: 1 confirmed, 1 refused, 0 no answer");
+    h.get_by_label("Vehicle ERROR: late but inside the window");
+    assert!(
+        h.query_by_label("Vehicle ERROR: after the window")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_batch_with_every_echo_matching_and_no_text_has_a_clean_summary() {
+    let state = Rc::new(RefCell::new(VehicleState {
+        params: complete_table(),
+        ..VehicleState::default()
+    }));
+    let shared = state.clone();
+    let mut view = views::all()
+        .into_iter()
+        .find(|v| v.name() == "Parameters")
+        .expect("Parameters view is registered");
+    let mut h = Harness::builder()
+        .with_size(eframe::egui::vec2(900.0, 500.0))
+        .build_ui(move |ui| {
+            let mut commands = Vec::new();
+            let mut cx = ViewCtx {
+                state: &shared.borrow(),
+                commands: &mut commands,
+                now: Some(Duration::from_secs(1)),
+                access: Access::Configure,
+            };
+            view.ui(ui, &mut cx);
+        });
+    h.run();
+    open_groups(&mut h);
+    type_into(&mut h, "value of AAA_ONE", "7");
+    h.get_by_label("Write changes (1)").click();
+    h.run();
+    state
+        .borrow_mut()
+        .params
+        .params
+        .get_mut("AAA_ONE")
+        .unwrap()
+        .raw = [7, 0, 0, 0];
+    h.run();
+    h.get_by_label("Write finished: 1 confirmed, 0 refused, 0 no answer");
+    assert!(h.query_by_label_contains("Vehicle ").is_none());
 }

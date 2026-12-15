@@ -1,13 +1,16 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use gcs_mavlink::Command;
+use gcs_mavlink::VehicleState;
 use gcs_mavlink::dialect::MavCmd;
 use gcs_mavlink::param_file;
 use gcs_mavlink::param_info;
 use gcs_mavlink::services::params::{FetchStatus, ParamTable, ParamValue, WriteStatus};
+use gcs_mavlink::services::texts::Severity;
 
 use super::actions::{self, Confirm};
 use super::presets::{self, DebugFlag};
@@ -16,6 +19,7 @@ use crate::{status, theme};
 
 const OTHER_GROUP: &str = "(other)";
 const DEFAULT_PATH: &str = "marv.param";
+const TEXT_WINDOW: Duration = Duration::from_secs(3);
 
 pub struct Params {
     state: State,
@@ -70,6 +74,70 @@ struct State {
     outcome: String,
     problems: Vec<String>,
     confirm: Confirm,
+    batch: Option<Batch>,
+}
+
+struct Batch {
+    sent: Vec<(String, ParamValue)>,
+    texts_from: u64,
+    confirmed: usize,
+    refused: usize,
+    unanswered: usize,
+    waiting: usize,
+    settled_at: Option<Duration>,
+    closed: bool,
+    texts: Vec<(Severity, String)>,
+}
+
+impl Batch {
+    fn tally(&mut self, table: &ParamTable) {
+        (self.confirmed, self.refused, self.unanswered, self.waiting) = (0, 0, 0, 0);
+        for (name, value) in &self.sent {
+            match table.writes.get(name) {
+                Some(WriteStatus::Refused { .. }) => self.refused += 1,
+                Some(WriteStatus::Unanswered { .. }) => self.unanswered += 1,
+                Some(WriteStatus::Pending { .. }) => self.waiting += 1,
+                None if table.value(name) == Some(*value) => self.confirmed += 1,
+                None => self.waiting += 1,
+            }
+        }
+    }
+
+    fn update(&mut self, state: &VehicleState, now: Option<Duration>) {
+        if self.closed {
+            return;
+        }
+        self.tally(&state.params);
+        if self.waiting == 0
+            && let Some(now) = now
+        {
+            self.settled_at.get_or_insert(now);
+        }
+        let fresh = usize::try_from(state.texts.total.saturating_sub(self.texts_from))
+            .unwrap_or(usize::MAX)
+            .min(state.texts.entries.len());
+        let skip = state.texts.entries.len() - fresh;
+        self.texts = state
+            .texts
+            .entries
+            .iter()
+            .skip(skip)
+            .filter(|entry| entry.severity <= Severity::Warning)
+            .map(|entry| (entry.severity, entry.text.clone()))
+            .collect();
+        if let (Some(settled), Some(now)) = (self.settled_at, now)
+            && now >= settled + TEXT_WINDOW
+        {
+            self.closed = true;
+        }
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "Write finished: {} confirmed, {} refused, {} no answer",
+            self.confirmed, self.refused, self.unanswered
+        )
+    }
 }
 
 impl Default for State {
@@ -82,6 +150,7 @@ impl Default for State {
             outcome: String::new(),
             problems: Vec::new(),
             confirm: Confirm::default(),
+            batch: None,
         }
     }
 }
@@ -262,8 +331,23 @@ impl State {
             .collect()
     }
 
-    fn write(&mut self, table: &ParamTable, debug: bool, commands: &mut Vec<Command>) {
-        for (name, value) in self.sendable(table, debug) {
+    fn write(&mut self, state: &VehicleState, debug: bool, commands: &mut Vec<Command>) {
+        let sendable = self.sendable(&state.params, debug);
+        if sendable.is_empty() {
+            return;
+        }
+        self.batch = Some(Batch {
+            sent: sendable.clone(),
+            texts_from: state.texts.total,
+            confirmed: 0,
+            refused: 0,
+            unanswered: 0,
+            waiting: sendable.len(),
+            settled_at: None,
+            closed: false,
+            texts: Vec::new(),
+        });
+        for (name, value) in sendable {
             self.sent.insert(name.clone(), value);
             commands.push(Command::SetParam { name, value });
         }
@@ -383,6 +467,12 @@ fn draw(ui: &mut egui::Ui, cx: &mut ViewCtx, st: &mut State, debug: bool) {
     let connected = cx.now.is_some();
     let blocked = status::configure_blocked(cx.access);
     st.prune(table);
+    if let Some(batch) = &mut st.batch {
+        batch.update(cx.state, cx.now);
+        if !batch.closed {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+    }
 
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -406,7 +496,7 @@ fn draw(ui: &mut egui::Ui, cx: &mut ViewCtx, st: &mut State, debug: bool) {
                     write.clone().on_disabled_hover_text(reason);
                 }
                 if write.clicked() {
-                    st.write(table, debug, cx.commands);
+                    st.write(cx.state, debug, cx.commands);
                 }
                 if ui
                     .add_enabled(!st.edits.is_empty(), egui::Button::new("Discard changes"))
@@ -454,6 +544,28 @@ fn draw(ui: &mut egui::Ui, cx: &mut ViewCtx, st: &mut State, debug: bool) {
         }
         for problem in &st.problems {
             ui.colored_label(status::YELLOW, problem);
+        }
+        if let Some(batch) = &st.batch {
+            if batch.waiting == 0 {
+                let colour = (batch.refused + batch.unanswered > 0).then_some(status::RED);
+                match colour {
+                    Some(c) => ui.colored_label(c, batch.summary()),
+                    None => ui.label(batch.summary()),
+                };
+            } else {
+                ui.label(format!(
+                    "Writing: {} waiting for the vehicle",
+                    batch.waiting
+                ));
+            }
+            for (severity, text) in &batch.texts {
+                let colour = if *severity <= Severity::Error {
+                    status::RED
+                } else {
+                    status::YELLOW
+                };
+                ui.colored_label(colour, format!("Vehicle {}: {text}", severity.name()));
+            }
         }
         let withheld = if debug {
             0

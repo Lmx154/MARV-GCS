@@ -25,6 +25,9 @@ Commands:
   watch [--for <s>]                device changes and texts (default 30 s)
   param list | get <NAME> | set <NAME> <VALUE>
                                    a sensor field a preset sets needs --debug
+  param dump <FILE> [--force]      write the vehicle's parameters to FILE (NAME,VALUE lines); an existing file is kept without --force
+  param load <FILE> [--dry-run]    write the values of FILE that differ from the vehicle, check every echo and wait 3 s for warning
+                                   texts; --dry-run only lists the differences; nothing is stored in flash (use param save)
   param save | reload              store the parameters / read them back from flash
   param reset-all --yes            all parameters to their defaults
   param reset-calibration --yes    the calibration parameters to their defaults
@@ -98,7 +101,8 @@ Options:
   --json <file>          log report: also write the report as JSON
   --json                 log tune: print the analysis as JSON on stdout instead of text (a flag, no file)
   --return-height <m>    mission upload: the return height, m above home, for a file with no command-20 row
-  --force                let logs get, mission download and log survey overwrite an existing file
+  --force                let logs get, mission download, param dump and log survey overwrite an existing file
+  --dry-run              param load: list the differences and write nothing
   --fast, --mavlink      logs get: ask for the fast USB mode on any link / never (default: on a serial link)
   --alt <m>, --channel <n>  log survey: the height of the points above take-off (default 5), the RC channel (default 9)
   --from <s>, --to <s>   log tune: only the part of the log between these log times (TimeUS seconds)
@@ -148,6 +152,14 @@ pub enum Command {
     ParamSet {
         name: String,
         value_meas: f64,
+    },
+    ParamDump {
+        file: PathBuf,
+        force: bool,
+    },
+    ParamLoad {
+        file: PathBuf,
+        dry_run: bool,
     },
     Param(Storage),
     Calibrate(Calibration),
@@ -302,6 +314,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut debug = false;
     let mut output = None;
     let mut force = false;
+    let mut dry_run = false;
     let mut return_height = None;
     let mut logs_route = LogsRoute::Auto;
     let mut words: Vec<&str> = Vec::new();
@@ -335,6 +348,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             "--debug" => debug = true,
             "-o" | "--output" => output = Some(PathBuf::from(value(arg)?)),
             "--force" => force = true,
+            "--dry-run" => dry_run = true,
             "--fast" | "--mavlink" => {
                 let route = if arg == "--fast" {
                     LogsRoute::Fast
@@ -374,10 +388,19 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             *forced = force;
         }
         Command::MissionDownload { force: forced, .. } if output.is_none() => *forced = force,
+        Command::ParamDump { force: forced, .. } if output.is_none() => *forced = force,
         _ if output.is_some() => return Err("-o only applies to logs get".to_string()),
         _ if force => {
-            return Err("--force only applies to logs get and mission download".to_string());
+            return Err(
+                "--force only applies to logs get and mission download, and to param dump"
+                    .to_string(),
+            );
         }
+        _ => {}
+    }
+    match &mut command {
+        Command::ParamLoad { dry_run: dry, .. } => *dry = dry_run,
+        _ if dry_run => return Err("--dry-run only applies to param load".to_string()),
         _ => {}
     }
     match &command {
@@ -656,7 +679,7 @@ fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
         "param" => {
             let Some((&sub, rest)) = rest.split_first() else {
                 return Err(
-                    "param needs list, get, set, save, reload, reset-all or reset-calibration"
+                    "param needs list, get, set, dump, load, save, reload, reset-all or reset-calibration"
                         .to_string(),
                 );
             };
@@ -675,6 +698,22 @@ fn command(words: &[&str], yes: bool) -> Result<(Command, bool), String> {
                     _ => Err(format!("param set needs a number as VALUE, not {value:?}")),
                 },
                 ("set", _) => Err("param set needs a NAME and a VALUE".to_string()),
+                ("dump", [file]) => Ok((
+                    Command::ParamDump {
+                        file: PathBuf::from(file),
+                        force: false,
+                    },
+                    false,
+                )),
+                ("dump", _) => Err("param dump needs exactly one FILE".to_string()),
+                ("load", [file]) => Ok((
+                    Command::ParamLoad {
+                        file: PathBuf::from(file),
+                        dry_run: false,
+                    },
+                    false,
+                )),
+                ("load", _) => Err("param load needs exactly one FILE".to_string()),
                 ("save", _) => none(Command::Param(Storage::Save), rest),
                 ("reload", _) => none(Command::Param(Storage::Reload), rest),
                 ("reset-all", _) | ("reset-calibration", _) => {

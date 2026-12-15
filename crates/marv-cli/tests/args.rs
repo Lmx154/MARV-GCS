@@ -547,3 +547,42 @@ fn logs_get_takes_fast_or_mavlink_and_auto_asks_fast_on_serial_only() {
     );
     assert!(USAGE.contains("--fast | --mavlink"));
 }
+
+#[test]
+fn param_dump_and_load_parse_with_their_options() {
+    assert_eq!(
+        command("param dump a.param"),
+        Command::ParamDump {
+            file: PathBuf::from("a.param"),
+            force: false
+        }
+    );
+    assert_eq!(
+        command("param dump --force a.param"),
+        Command::ParamDump {
+            file: PathBuf::from("a.param"),
+            force: true
+        }
+    );
+    assert_eq!(
+        command("param load a.param"),
+        Command::ParamLoad {
+            file: PathBuf::from("a.param"),
+            dry_run: false
+        }
+    );
+    assert_eq!(
+        command("param load a.param --dry-run"),
+        Command::ParamLoad {
+            file: PathBuf::from("a.param"),
+            dry_run: true
+        }
+    );
+    assert!(USAGE.contains("param dump") && USAGE.contains("param load"));
+    let e = |words: &str| error(&format!("--connect tcp:127.0.0.1:5760 {words}"));
+    assert!(e("param dump").contains("exactly one FILE"));
+    assert!(e("param load a b").contains("exactly one FILE"));
+    assert!(e("param load a --force").contains("only applies to"));
+    assert!(e("param dump a --dry-run").contains("only applies to param load"));
+    assert!(e("status --dry-run").contains("only applies to param load"));
+}
