@@ -6,7 +6,7 @@ pub struct ParamInfo {
     pub range: &'static str,
 }
 
-pub const COUNT: usize = 93;
+pub const COUNT: usize = 103;
 
 const fn p(
     name: &'static str,
@@ -30,7 +30,7 @@ const IMU_ODR_RANGE: &str = "25, 50, 100, 200, 400 or 800";
 const OSR_RANGE: &str = "1, 2, 4, 8, 16, 32, 64 or 128";
 const IIR_RANGE: &str = "0 (off), 1, 3, 7, 15, 31, 63 or 127";
 
-pub static GENERAL: [ParamInfo; 40] = [
+pub static GENERAL: [ParamInfo; 50] = [
     p(
         "BARO_ODR_HZ",
         "Barometer output rate; the chip runs at its nearest rate (50 is 50.056 Hz).",
@@ -255,6 +255,66 @@ pub static GENERAL: [ParamInfo; 40] = [
         "Status LED brightness: 0 off, 1 dim, 2 medium, 3 bright.",
         "",
         "0 to 3",
+    ),
+    p(
+        "PSC_POSZ_P",
+        "Altitude hold: height error to climb rate. Applies live, takes effect only while disarmed.",
+        "1/s",
+        "0.333 to 3.00",
+    ),
+    p(
+        "PSC_VELZ_P",
+        "Altitude hold: climb rate error to vertical acceleration; PSC_POSZ_P may be at most 0.6 times and PSC_VELZ_I at most 0.8 times this value. Applies live, takes effect only while disarmed.",
+        "1/s",
+        "1.33 to 12.0",
+    ),
+    p(
+        "PSC_VELZ_I",
+        "Altitude hold: integral of the climb rate error. Applies live, takes effect only while disarmed.",
+        "1/s^2",
+        "0.666 to 6.00",
+    ),
+    p(
+        "PSC_VELZ_IMAX",
+        "Altitude hold: limit of that integral. Applies live, takes effect only while disarmed.",
+        "m/s^2",
+        "6.02 to 29.4",
+    ),
+    p(
+        "PSC_POSXY_P",
+        "Position hold: position error to speed. Applies live, takes effect only while disarmed.",
+        "1/s",
+        "0.316 to 1.80",
+    ),
+    p(
+        "PSC_VELXY_P",
+        "Position hold: speed error to horizontal acceleration; PSC_POSXY_P may be at most 0.6 times and PSC_VELXY_I at most 0.8 times this value. Applies live, takes effect only while disarmed.",
+        "1/s",
+        "0.60 to 5.40",
+    ),
+    p(
+        "PSC_VELXY_I",
+        "Position hold: integral of the speed error. Applies live, takes effect only while disarmed.",
+        "1/s^2",
+        "0.133 to 1.20",
+    ),
+    p(
+        "EXC_AXIS",
+        "Excitation for identification flights, started by channel 7 in Angle mode: 0 off, 1 roll, 2 pitch, 3 yaw, 4 thrust, 5 next axis at each flick. Applies live, takes effect only while disarmed.",
+        "",
+        "0 to 5",
+    ),
+    p(
+        "EXC_WAVE",
+        "Excitation waveform: 0 doublet, 1 chirp. Applies live, takes effect only while disarmed.",
+        "",
+        "0 to 1",
+    ),
+    p(
+        "EXC_SCALE",
+        "Excitation amplitude as a fraction of the design value. Applies live, takes effect only while disarmed.",
+        "",
+        "0.25 to 1.0",
     ),
 ];
 

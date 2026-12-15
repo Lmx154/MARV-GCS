@@ -1,6 +1,6 @@
 use super::*;
 
-const FIRMWARE_NAMES: [&str; 93] = [
+const FIRMWARE_NAMES: [&str; 103] = [
     "BARO_ODR_HZ",
     "BARO_OSR_P",
     "BARO_OSR_T",
@@ -81,6 +81,16 @@ const FIRMWARE_NAMES: [&str; 93] = [
     "MAG_ORIENT",
     "MOT_POLES",
     "LED_BRIGHT",
+    "PSC_POSZ_P",
+    "PSC_VELZ_P",
+    "PSC_VELZ_I",
+    "PSC_VELZ_IMAX",
+    "PSC_POSXY_P",
+    "PSC_VELXY_P",
+    "PSC_VELXY_I",
+    "EXC_AXIS",
+    "EXC_WAVE",
+    "EXC_SCALE",
     "GPS_RATE_MS",
     "MAG_DIAGX",
     "MAG_DIAGY",
@@ -98,7 +108,7 @@ const FIRMWARE_NAMES: [&str; 93] = [
 
 #[test]
 fn the_table_has_exactly_the_firmwares_80_names() {
-    assert_eq!(COUNT, 93);
+    assert_eq!(COUNT, 103);
     assert_eq!(FIRMWARE_NAMES.len(), COUNT);
     let mut have: Vec<&str> = entries().map(|i| i.name).collect();
     assert_eq!(have.len(), COUNT);
